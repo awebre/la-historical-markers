@@ -19,7 +19,7 @@ final class LocationManager: NSObject, ObservableObject {
         self.authorizationStatus = manager.authorizationStatus
         super.init()
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
         manager.distanceFilter = Double(Locations.shared.LOCATION_WATCH_DISTANCE_METERS)
     }
 

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -95,6 +96,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import com.austinwebre.lahistoricalmarkers.AppContainer
 import com.austinwebre.lahistoricalmarkers.android.ExploreContextualAction
+import com.austinwebre.lahistoricalmarkers.android.components.CenteredTargetMapPin
 import com.austinwebre.lahistoricalmarkers.android.components.DetachedFloatingOrb
 import com.austinwebre.lahistoricalmarkers.android.components.EdgeToEdgeDialogWindowEffect
 import com.austinwebre.lahistoricalmarkers.android.components.EditorialKicker
@@ -200,6 +202,8 @@ fun ExploreScreen(
             SheetDetent.EXPANDED -> expanded
         }
     }
+
+    var isManualPinMoving by remember { mutableStateOf(false) }
 
     fun navigateToLocation(
         loc: UserLocationDto?,
@@ -314,6 +318,32 @@ fun ExploreScreen(
         onContextualActionChange(action)
     }
 
+    fun visiblePinTargetYDp(
+        isAddingMode: Boolean = isAdding,
+        isCompactSubmit: Boolean = submitSheetCompact,
+        detent: SheetDetent = sheetDetent,
+    ): Float {
+        val h = viewportHeightDp
+        val sheetH = estimatedSheetHeightDp(
+            isAddingMode = isAddingMode,
+            isCompactSubmit = isCompactSubmit,
+            isDetailMode = isAddingMode || selectedMarker != null,
+            detent = detent,
+        )
+        val visibleTop = statusBarTop.value + 6f
+        val visibleBottom = maxOf(visibleTop + 56f, h - sheetH)
+        return (visibleTop + visibleBottom) / 2f + 18f
+    }
+
+    fun pinLocationForCameraRegion(updatedRegion: RegionDto): UserLocationDto {
+        val h = viewportHeightDp
+        val targetAnchorY = visiblePinTargetYDp()
+        val shiftFraction = ((h / 2f - targetAnchorY) / h.coerceAtLeast(1f)).coerceAtLeast(0f)
+        val pinLat = (updatedRegion.latitude + shiftFraction * updatedRegion.latitudeDelta)
+            .coerceIn(-90.0, 90.0)
+        return UserLocationDto(latitude = pinLat, longitude = updatedRegion.longitude)
+    }
+
     // Request foreground location permission on mount and animate to user location
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -323,40 +353,33 @@ fun ExploreScreen(
         if (granted) {
             fetchCurrentLocation(context) { loc ->
                 userLocation = loc
-                animateMapTo(
-                    RegionDto(
-                        latitude = loc.latitude,
-                        longitude = loc.longitude,
-                        latitudeDelta = Locations.USER_ZOOM_DELTA,
-                        longitudeDelta = Locations.USER_ZOOM_DELTA,
-                    ),
+                navigateToLocation(
+                    loc = loc,
+                    zoomDelta = Locations.USER_ZOOM_DELTA,
+                    saveLastRegion = false,
                 )
             }
         }
     }
 
     fun recenterOnUserLocation() {
+        val applyRecenter: (UserLocationDto) -> Unit = { loc ->
+            if (isAdding && isManualLocationStep) {
+                newMarkerLocation = loc
+            }
+            navigateToLocation(
+                loc = loc,
+                zoomDelta = Locations.USER_ZOOM_DELTA,
+                saveLastRegion = false,
+            )
+        }
         val existing = userLocation
         if (existing != null) {
-            animateMapTo(
-                RegionDto(
-                    latitude = existing.latitude,
-                    longitude = existing.longitude,
-                    latitudeDelta = Locations.USER_ZOOM_DELTA,
-                    longitudeDelta = Locations.USER_ZOOM_DELTA,
-                ),
-            )
+            applyRecenter(existing)
         } else if (hasLocationPermission(context)) {
             fetchCurrentLocation(context) { loc ->
                 userLocation = loc
-                animateMapTo(
-                    RegionDto(
-                        latitude = loc.latitude,
-                        longitude = loc.longitude,
-                        latitudeDelta = Locations.USER_ZOOM_DELTA,
-                        longitudeDelta = Locations.USER_ZOOM_DELTA,
-                    ),
-                )
+                applyRecenter(loc)
             }
         } else {
             locationPermissionLauncher.launch(LOCATION_PERMISSIONS)
@@ -368,13 +391,10 @@ fun ExploreScreen(
             locationPermissionGranted = true
             fetchCurrentLocation(context) { loc ->
                 userLocation = loc
-                animateMapTo(
-                    RegionDto(
-                        latitude = loc.latitude,
-                        longitude = loc.longitude,
-                        latitudeDelta = Locations.USER_ZOOM_DELTA,
-                        longitudeDelta = Locations.USER_ZOOM_DELTA,
-                    ),
+                navigateToLocation(
+                    loc = loc,
+                    zoomDelta = Locations.USER_ZOOM_DELTA,
+                    saveLastRegion = false,
                 )
             }
         } else {
@@ -467,20 +487,19 @@ fun ExploreScreen(
             region = targetRegion,
             regionVersion = mapRegionVersion,
             pins = mapPins,
-            singlePin = if (isAdding && showNewMarkerPin) newMarkerLocation else null,
-            singlePinDraggable = isAdding && isManualLocationStep,
-            onSinglePinDragEnd = if (isAdding && isManualLocationStep) {
-                { dragged -> newMarkerLocation = dragged }
-            } else {
-                null
-            },
-            onMapClick = if (isAdding && isManualLocationStep) {
-                { tapped -> newMarkerLocation = tapped }
-            } else {
-                null
-            },
+            singlePin = if (isAdding && showNewMarkerPin && !isManualLocationStep) newMarkerLocation else null,
             showsUserLocation = true,
             userLocation = userLocation,
+            onCameraMovingChange = { moving ->
+                if (isAdding && isManualLocationStep) {
+                    isManualPinMoving = moving
+                }
+            },
+            onCameraMove = { movingRegion ->
+                if (isAdding && isManualLocationStep) {
+                    newMarkerLocation = pinLocationForCameraRegion(movingRegion)
+                }
+            },
             onRegionChangeComplete = { updatedRegion ->
                 region = updatedRegion
             },
@@ -494,6 +513,18 @@ fun ExploreScreen(
                 .fillMaxSize()
                 .testTag(TestIds.EXPLORE_MAP),
         )
+
+        if (isAdding && isManualLocationStep) {
+            val pinOffsetY = (visiblePinTargetYDp() - viewportHeightDp / 2f).dp
+            CenteredTargetMapPin(
+                type = MarkerType.OFFICIAL,
+                isMoving = isManualPinMoving,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset(y = pinOffsetY)
+                    .zIndex(8f),
+            )
+        }
 
         // 2. Top-right Floating Recenter Location Button
         Surface(

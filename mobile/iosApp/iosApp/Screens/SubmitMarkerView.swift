@@ -477,8 +477,7 @@ struct SubmitMarkerView: View {
     @State private var isEditingLocationFromReview = false
     @State private var locationBeforeReviewEdit: UserLocationDto? = nil
     @State private var useDeviceLocation = true
-    @State private var latText = ""
-    @State private var lngText = ""
+    @State private var coordinatesValid = true
     @State private var isSubmitting = false
     @State private var error = ""
     @State private var name = ""
@@ -541,7 +540,7 @@ struct SubmitMarkerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 18)
                     .padding(.top, 10)
-                    .padding(.bottom, floatingBarBottomPadding + 84)
+                    .padding(.bottom, floatingBarBottomPadding + (step == .manualLocation ? 124 : 84))
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
@@ -559,15 +558,10 @@ struct SubmitMarkerView: View {
             onStepPresentationChange(true, false, false, nil)
             if let existing = location ?? locationManager.currentLocation {
                 location = existing
-                syncCoordinateFields(from: existing)
             }
             if useDeviceLocation {
                 requestDeviceLocation(focusAfterFetch: false)
             }
-        }
-        .onChange(of: location) { _, updated in
-            guard let updated else { return }
-            syncCoordinateFields(from: updated)
         }
         .onChange(of: useDeviceLocation) { _, isDevice in
             if isDevice {
@@ -575,7 +569,6 @@ struct SubmitMarkerView: View {
             } else if location == nil {
                 let fallback = locationManager.currentLocation ?? Locations.shared.center
                 location = fallback
-                syncCoordinateFields(from: fallback)
             }
         }
         .alert("Confirm", isPresented: $showCancelConfirm) {
@@ -637,46 +630,19 @@ struct SubmitMarkerView: View {
             .padding(.top, 2)
 
         case .manualLocation:
-            Text("Tap the map above to move the pin, or enter coordinates below.")
+            Text("Move the map above to position the pin, or enter coordinates below.")
                 .font(.system(size: 14))
                 .foregroundColor(LahmColors.textSecondary)
 
-            HStack(spacing: 10) {
-                FormGroup(
-                    label: "Latitude:",
-                    text: $latText,
-                    keyboardType: .numbersAndPunctuation,
-                    testId: TestIds.shared.MANUAL_LAT_INPUT
-                )
-                .onChange(of: latText) { _, newValue in
-                    let trimmed = newValue.trimmingCharacters(in: .whitespaces)
-                    if let lat = Double(trimmed), (-90.0...90.0).contains(lat) {
-                        let lng = location?.longitude ?? Locations.shared.center.longitude
-                        if location?.latitude != lat {
-                            let updated = UserLocationDto(latitude: lat, longitude: lng)
-                            location = updated
-                            scheduleCoordinateFocus(updated)
-                        }
-                    }
-                }
-
-                FormGroup(
-                    label: "Longitude:",
-                    text: $lngText,
-                    keyboardType: .numbersAndPunctuation,
-                    testId: TestIds.shared.MANUAL_LNG_INPUT
-                )
-                .onChange(of: lngText) { _, newValue in
-                    let trimmed = newValue.trimmingCharacters(in: .whitespaces)
-                    if let lng = Double(trimmed), (-180.0...180.0).contains(lng) {
-                        let lat = location?.latitude ?? Locations.shared.center.latitude
-                        if location?.longitude != lng {
-                            let updated = UserLocationDto(latitude: lat, longitude: lng)
-                            location = updated
-                            scheduleCoordinateFocus(updated)
-                        }
-                    }
-                }
+            let activeLocation = location ?? locationManager.currentLocation ?? Locations.shared.center
+            CoordinateInputFields(
+                latitude: activeLocation.latitude,
+                longitude: activeLocation.longitude,
+                onValidityChange: { coordinatesValid = $0 }
+            ) { lat, lng in
+                let updated = UserLocationDto(latitude: lat, longitude: lng)
+                location = updated
+                scheduleCoordinateFocus(updated)
             }
 
         case .photos:
@@ -885,7 +851,7 @@ struct SubmitMarkerView: View {
                 color: LahmColors.primary,
                 style: .solid,
                 floating: true,
-                disabled: photoStore.hasPendingUpload
+                disabled: photoStore.hasPendingUpload || !coordinatesValid
             ) {
                 transitionToStep(
                     .review,
@@ -936,7 +902,11 @@ struct SubmitMarkerView: View {
                 } label: {
                     Text("Skip")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(LahmColors.primary)
+                        .foregroundColor(
+                            (step == .manualLocation && !coordinatesValid)
+                                ? LahmColors.textSecondary.opacity(0.45)
+                                : LahmColors.primary
+                        )
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 13)
@@ -944,6 +914,7 @@ struct SubmitMarkerView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(step == .manualLocation && !coordinatesValid)
                 .accessibilityIdentifier(TestIds.shared.TUTORIAL_SKIP_BUTTON)
             }
 
@@ -966,6 +937,7 @@ struct SubmitMarkerView: View {
                     color: LahmColors.primary,
                     style: .solid,
                     floating: true,
+                    disabled: step == .manualLocation && !coordinatesValid,
                     testId: TestIds.shared.TUTORIAL_NEXT_BUTTON
                 ) {
                     advanceWizardStep()
@@ -1019,7 +991,6 @@ struct SubmitMarkerView: View {
             } else {
                 let initial = location ?? locationManager.currentLocation ?? Locations.shared.center
                 location = initial
-                syncCoordinateFields(from: initial)
                 transitionToStep(
                     .manualLocation,
                     editingFromReview: false,
@@ -1042,6 +1013,7 @@ struct SubmitMarkerView: View {
     }
 
     private func skipToReview() {
+        guard !(step == .manualLocation && !coordinatesValid) else { return }
         if location == nil {
             if let cached = locationManager.currentLocation {
                 location = cached
@@ -1065,6 +1037,7 @@ struct SubmitMarkerView: View {
         focusZoomDelta: Double? = nil
     ) {
         dismissActiveKeyboard()
+        coordinatesValid = true
         isEditingLocationFromReview = editingFromReview
         withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
             step = next
@@ -1074,7 +1047,6 @@ struct SubmitMarkerView: View {
             if location == nil {
                 location = effective
             }
-            syncCoordinateFields(from: effective)
         }
         onStepPresentationChange(
             next.isCompact,
@@ -1084,33 +1056,10 @@ struct SubmitMarkerView: View {
         )
     }
 
-    private func syncCoordinateFields(from coords: UserLocationDto) {
-        if Double(latText.trimmingCharacters(in: .whitespaces)) != coords.latitude {
-            latText = Self.formatCoordinate(coords.latitude)
-        }
-        if Double(lngText.trimmingCharacters(in: .whitespaces)) != coords.longitude {
-            lngText = Self.formatCoordinate(coords.longitude)
-        }
-    }
-
-    private static func formatCoordinate(_ value: Double) -> String {
-        let formatted = String(format: "%.6f", value)
-        // Trim trailing zeros while preserving clean readability
-        var result = formatted
-        while result.contains(".") && result.hasSuffix("0") {
-            result.removeLast()
-        }
-        if result.hasSuffix(".") {
-            result.removeLast()
-        }
-        return result
-    }
-
     private func requestDeviceLocation(focusAfterFetch: Bool) {
         locationManager.requestOneShotLocation { loc in
             guard useDeviceLocation else { return }
             location = loc
-            syncCoordinateFields(from: loc)
             if focusAfterFetch {
                 let delta = step == .confirmLocation
                     ? Self.confirmZoomDelta

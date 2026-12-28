@@ -54,6 +54,9 @@ describe('06 - Auth & Moderation Dashboard (Passkey + Policies)', () => {
       await devLoginBtn.tap();
 
       await screen.scrollTo('bottom');
+      await expect(screen.getByTestId(TestIds.TAB_MODERATION)).toBeVisible({
+        timeout: 15_000,
+      });
       const modDashboardBtn = screen.getByTestId(TestIds.MODERATION_DASHBOARD_BUTTON);
       await expect(modDashboardBtn).toBeVisible({ timeout: 15_000 });
       await modDashboardBtn.tap();
@@ -119,11 +122,7 @@ describe('06 - Auth & Moderation Dashboard (Passkey + Policies)', () => {
     });
 
     await test.step('Return to More tab and sign out cleanly', async () => {
-      if (device.unstable_raw.platform === 'android') {
-        await device.back();
-      } else {
-        await screen.getByText('Back').first().tap();
-      }
+      await screen.getByTestId(TestIds.TAB_MORE).tap();
       await screen.scrollTo('bottom');
       const signOutBtn = screen.getByTestId(TestIds.AUTH_SIGN_OUT_BUTTON);
       await expect(signOutBtn).toBeVisible({ timeout: 10_000 });
@@ -131,6 +130,7 @@ describe('06 - Auth & Moderation Dashboard (Passkey + Policies)', () => {
       await expect(screen.getByTestId(TestIds.MORE_ACCOUNT_ROW)).toBeVisible({
         timeout: 10_000,
       });
+      await expect(screen.getByTestId(TestIds.TAB_MODERATION)).toBeHidden();
     });
   });
 });

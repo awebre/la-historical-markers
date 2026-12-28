@@ -23,6 +23,46 @@ object Locations {
     const val LOCATION_WATCH_DISTANCE_METERS = 500f
 }
 
+object CoordinateUtils {
+    private const val SCALE = 1_000_000L
+
+    fun format(value: Double): String {
+        if (!value.isFinite()) return "0"
+        val scaled = (value * SCALE.toDouble()).roundToLong()
+        if (scaled == 0L) return "0"
+        val negative = scaled < 0L
+        val absScaled = if (negative) -scaled else scaled
+        val whole = absScaled / SCALE
+        val frac = (absScaled % SCALE).toString().padStart(6, '0').trimEnd('0')
+        val prefix = if (negative) "-" else ""
+        return if (frac.isEmpty()) "$prefix$whole" else "$prefix$whole.$frac"
+    }
+
+    fun parseLatitude(input: String): Double? {
+        val value = input.trim().toDoubleOrNull() ?: return null
+        return if (value.isFinite() && value in -90.0..90.0) value else null
+    }
+
+    fun parseLongitude(input: String): Double? {
+        val value = input.trim().toDoubleOrNull() ?: return null
+        return if (value.isFinite() && value in -180.0..180.0) value else null
+    }
+
+    fun parsePair(input: String): UserLocationDto? {
+        val cleaned = input.trim().trim('(', ')', '[', ']')
+        if (cleaned.isEmpty()) return null
+        val parts = if (cleaned.contains(',')) {
+            cleaned.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        } else {
+            cleaned.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        }
+        if (parts.size != 2) return null
+        val lat = parseLatitude(parts[0]) ?: return null
+        val lng = parseLongitude(parts[1]) ?: return null
+        return UserLocationDto(latitude = lat, longitude = lng)
+    }
+}
+
 object DistanceFormatter {
     private const val MILES_PER_METER = 0.000621371192
 
@@ -215,6 +255,7 @@ object TestIds {
     // Tabs
     const val TAB_EXPLORE = "tab_explore"
     const val TAB_MY_MARKERS = "tab_my_markers"
+    const val TAB_MODERATION = "tab_moderation"
     const val TAB_MORE = "tab_more"
 
     // Terms modal

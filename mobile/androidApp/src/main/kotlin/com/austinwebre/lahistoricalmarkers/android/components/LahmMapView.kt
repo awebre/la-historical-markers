@@ -54,9 +54,11 @@ import com.google.android.gms.maps.model.BitmapDescriptor
 import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
+import com.google.maps.android.compose.CameraMoveStartedReason
 import com.google.maps.android.compose.DragState
 import com.google.maps.android.compose.GoogleMap
 import com.google.maps.android.compose.MapProperties
+import com.google.maps.android.compose.MapType
 import com.google.maps.android.compose.MapUiSettings
 import com.google.maps.android.compose.Marker
 import com.google.maps.android.compose.rememberCameraPositionState
@@ -255,9 +257,12 @@ fun LahmMapView(
     onSinglePinDragEnd: ((UserLocationDto) -> Unit)? = null,
     onMapClick: ((UserLocationDto) -> Unit)? = null,
     onPinCalloutClick: ((MapPin) -> Unit)? = null,
+    onCameraMove: ((RegionDto) -> Unit)? = null,
+    onCameraMovingChange: ((Boolean) -> Unit)? = null,
     onRegionChangeComplete: ((RegionDto) -> Unit)? = null,
     showsUserLocation: Boolean = false,
     userLocation: UserLocationDto? = null,
+    isHybrid: Boolean = false,
 ) {
     val context = LocalContext.current
     val useGoogleMaps = remember(context) { hasGoogleMapsApiKey(context) }
@@ -272,8 +277,11 @@ fun LahmMapView(
             onSinglePinDragEnd = onSinglePinDragEnd,
             onMapClick = onMapClick,
             onPinCalloutClick = onPinCalloutClick,
+            onCameraMove = onCameraMove,
+            onCameraMovingChange = onCameraMovingChange,
             onRegionChangeComplete = onRegionChangeComplete,
             showsUserLocation = showsUserLocation,
+            isHybrid = isHybrid,
             modifier = modifier,
         )
     } else {
@@ -286,6 +294,8 @@ fun LahmMapView(
             onSinglePinDragEnd = onSinglePinDragEnd,
             onMapClick = onMapClick,
             onPinCalloutClick = onPinCalloutClick,
+            onCameraMove = onCameraMove,
+            onCameraMovingChange = onCameraMovingChange,
             onRegionChangeComplete = onRegionChangeComplete,
             showsUserLocation = showsUserLocation,
             userLocation = userLocation,
@@ -305,9 +315,12 @@ fun MapWithBorder(
     onSinglePinDragEnd: ((UserLocationDto) -> Unit)? = null,
     onMapClick: ((UserLocationDto) -> Unit)? = null,
     onPinCalloutClick: ((MapPin) -> Unit)? = null,
+    onCameraMove: ((RegionDto) -> Unit)? = null,
+    onCameraMovingChange: ((Boolean) -> Unit)? = null,
     onRegionChangeComplete: ((RegionDto) -> Unit)? = null,
     showsUserLocation: Boolean = false,
     userLocation: UserLocationDto? = null,
+    isHybrid: Boolean = false,
 ) {
     val palette = lahmPalette
     Box(
@@ -324,9 +337,12 @@ fun MapWithBorder(
             onSinglePinDragEnd = onSinglePinDragEnd,
             onMapClick = onMapClick,
             onPinCalloutClick = onPinCalloutClick,
+            onCameraMove = onCameraMove,
+            onCameraMovingChange = onCameraMovingChange,
             onRegionChangeComplete = onRegionChangeComplete,
             showsUserLocation = showsUserLocation,
             userLocation = userLocation,
+            isHybrid = isHybrid,
             modifier = Modifier.fillMaxSize(),
         )
     }
@@ -342,8 +358,11 @@ private fun GoogleMapsImpl(
     onSinglePinDragEnd: ((UserLocationDto) -> Unit)?,
     onMapClick: ((UserLocationDto) -> Unit)?,
     onPinCalloutClick: ((MapPin) -> Unit)?,
+    onCameraMove: ((RegionDto) -> Unit)?,
+    onCameraMovingChange: ((Boolean) -> Unit)?,
     onRegionChangeComplete: ((RegionDto) -> Unit)?,
     showsUserLocation: Boolean,
+    isHybrid: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -375,29 +394,54 @@ private fun GoogleMapsImpl(
         }
     }
 
+    val latestOnCameraMove by rememberUpdatedState(onCameraMove)
+    val latestOnCameraMovingChange by rememberUpdatedState(onCameraMovingChange)
     val latestOnRegionChange by rememberUpdatedState(onRegionChangeComplete)
+    var isUserCameraGesture by remember { mutableStateOf(false) }
+
+    fun currentCameraRegion(): RegionDto {
+        val bounds = cameraPositionState.projection?.visibleRegion?.latLngBounds
+        val center = cameraPositionState.position.target
+        val latDelta = if (bounds != null) {
+            abs(bounds.northeast.latitude - bounds.southwest.latitude).coerceAtLeast(0.001)
+        } else {
+            region.latitudeDelta
+        }
+        val lngDelta = if (bounds != null) {
+            abs(bounds.northeast.longitude - bounds.southwest.longitude).coerceAtLeast(0.001)
+        } else {
+            region.longitudeDelta
+        }
+        return RegionDto(
+            latitude = center.latitude,
+            longitude = center.longitude,
+            latitudeDelta = latDelta,
+            longitudeDelta = lngDelta,
+        )
+    }
+
+    LaunchedEffect(cameraPositionState.position) {
+        if (cameraPositionState.isMoving && isUserCameraGesture) {
+            latestOnCameraMove?.invoke(currentCameraRegion())
+        }
+    }
+
     LaunchedEffect(cameraPositionState.isMoving) {
-        if (!cameraPositionState.isMoving) {
-            val bounds = cameraPositionState.projection?.visibleRegion?.latLngBounds
-            val center = cameraPositionState.position.target
-            val latDelta = if (bounds != null) {
-                abs(bounds.northeast.latitude - bounds.southwest.latitude).coerceAtLeast(0.001)
-            } else {
-                region.latitudeDelta
+        if (cameraPositionState.isMoving) {
+            val fromGesture = cameraPositionState.cameraMoveStartedReason == CameraMoveStartedReason.GESTURE
+            isUserCameraGesture = fromGesture
+            if (fromGesture) {
+                latestOnCameraMovingChange?.invoke(true)
             }
-            val lngDelta = if (bounds != null) {
-                abs(bounds.northeast.longitude - bounds.southwest.longitude).coerceAtLeast(0.001)
-            } else {
-                region.longitudeDelta
+        } else {
+            val settled = currentCameraRegion()
+            val wasUserGesture = isUserCameraGesture
+            isUserCameraGesture = false
+            if (wasUserGesture) {
+                latestOnCameraMovingChange?.invoke(false)
+                latestOnCameraMove?.invoke(settled)
             }
-            latestOnRegionChange?.invoke(
-                RegionDto(
-                    latitude = center.latitude,
-                    longitude = center.longitude,
-                    latitudeDelta = latDelta,
-                    longitudeDelta = lngDelta,
-                ),
-            )
+            latestOnRegionChange?.invoke(settled)
         }
     }
 
@@ -407,7 +451,10 @@ private fun GoogleMapsImpl(
     GoogleMap(
         modifier = modifier,
         cameraPositionState = cameraPositionState,
-        properties = MapProperties(isMyLocationEnabled = locationEnabled),
+        properties = MapProperties(
+            isMyLocationEnabled = locationEnabled,
+            mapType = if (isHybrid) MapType.HYBRID else MapType.NORMAL,
+        ),
         uiSettings = MapUiSettings(
             myLocationButtonEnabled = false,
             zoomControlsEnabled = false,
@@ -468,6 +515,8 @@ private fun MapLibreMapImpl(
     onSinglePinDragEnd: ((UserLocationDto) -> Unit)?,
     onMapClick: ((UserLocationDto) -> Unit)?,
     onPinCalloutClick: ((MapPin) -> Unit)?,
+    onCameraMove: ((RegionDto) -> Unit)?,
+    onCameraMovingChange: ((Boolean) -> Unit)?,
     onRegionChangeComplete: ((RegionDto) -> Unit)?,
     showsUserLocation: Boolean,
     userLocation: UserLocationDto?,
@@ -491,6 +540,8 @@ private fun MapLibreMapImpl(
     val latestSingleDraggable by rememberUpdatedState(singlePinDraggable)
     val latestOnSinglePinDragEnd by rememberUpdatedState(onSinglePinDragEnd)
     val latestOnMapClick by rememberUpdatedState(onMapClick)
+    val latestOnCameraMove by rememberUpdatedState(onCameraMove)
+    val latestOnCameraMovingChange by rememberUpdatedState(onCameraMovingChange)
     val latestOnRegionChange by rememberUpdatedState(onRegionChangeComplete)
 
     DisposableEffect(lifecycleOwner, mapView) {
@@ -559,12 +610,23 @@ private fun MapLibreMapImpl(
                 styleReady = true
             }
 
-            map.addOnCameraIdleListener {
+            var isUserCameraGesture = false
+
+            map.addOnCameraMoveStartedListener { reason ->
+                isUserCameraGesture =
+                    reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE
+                if (isUserCameraGesture) {
+                    latestOnCameraMovingChange?.invoke(true)
+                }
+            }
+
+            map.addOnCameraMoveListener {
+                if (!isUserCameraGesture) return@addOnCameraMoveListener
                 val bounds = map.projection.visibleRegion.latLngBounds
-                val center = map.cameraPosition.target ?: return@addOnCameraIdleListener
+                val center = map.cameraPosition.target ?: return@addOnCameraMoveListener
                 val latDelta = abs(bounds.latitudeNorth - bounds.latitudeSouth).coerceAtLeast(0.001)
                 val lngDelta = abs(bounds.longitudeEast - bounds.longitudeWest).coerceAtLeast(0.001)
-                latestOnRegionChange?.invoke(
+                latestOnCameraMove?.invoke(
                     RegionDto(
                         latitude = center.latitude,
                         longitude = center.longitude,
@@ -572,6 +634,26 @@ private fun MapLibreMapImpl(
                         longitudeDelta = lngDelta,
                     ),
                 )
+            }
+
+            map.addOnCameraIdleListener {
+                val wasUserGesture = isUserCameraGesture
+                isUserCameraGesture = false
+                val bounds = map.projection.visibleRegion.latLngBounds
+                val center = map.cameraPosition.target ?: return@addOnCameraIdleListener
+                val latDelta = abs(bounds.latitudeNorth - bounds.latitudeSouth).coerceAtLeast(0.001)
+                val lngDelta = abs(bounds.longitudeEast - bounds.longitudeWest).coerceAtLeast(0.001)
+                val settled = RegionDto(
+                    latitude = center.latitude,
+                    longitude = center.longitude,
+                    latitudeDelta = latDelta,
+                    longitudeDelta = lngDelta,
+                )
+                if (wasUserGesture) {
+                    latestOnCameraMovingChange?.invoke(false)
+                    latestOnCameraMove?.invoke(settled)
+                }
+                latestOnRegionChange?.invoke(settled)
             }
 
             map.addOnMapClickListener { latLng ->

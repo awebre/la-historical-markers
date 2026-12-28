@@ -66,6 +66,13 @@ private struct MainShellView: View {
                     .allowsHitTesting(appState.selectedTab == .myMarkers)
                     .accessibilityHidden(appState.selectedTab != .myMarkers)
 
+                if appState.showModerationTab {
+                    ModerationDashboardView(embeddedInTab: true, onDismiss: {})
+                        .opacity(appState.selectedTab == .moderate ? 1 : 0)
+                        .allowsHitTesting(appState.selectedTab == .moderate)
+                        .accessibilityHidden(appState.selectedTab != .moderate)
+                }
+
                 SettingScreen()
                     .opacity(appState.selectedTab == .more ? 1 : 0)
                     .allowsHitTesting(appState.selectedTab == .more)
@@ -79,6 +86,7 @@ private struct MainShellView: View {
 
                 FloatingLiquidDock(
                     selectedTab: $appState.selectedTab,
+                    showModerationTab: appState.showModerationTab,
                     contextualOrb: activeContextualOrb,
                     onAddMarker: {
                         appState.triggerAddMarker()
@@ -103,6 +111,11 @@ private struct MainShellView: View {
         }
         .onChange(of: appState.authSheetRequest) { _, _ in
             syncPresentedAuthSheet()
+        }
+        .onChange(of: appState.showModerationTab) { _, canModerate in
+            if !canModerate && appState.selectedTab == .moderate {
+                appState.selectedTab = .explore
+            }
         }
         .fullScreenCover(item: $presentedCover, onDismiss: {
             if appState.termsAccepted, let queuedAdmin = appState.adminDestination {
@@ -162,6 +175,7 @@ private struct MainShellView: View {
 
 private struct FloatingLiquidDock: View {
     @Binding var selectedTab: AppTab
+    let showModerationTab: Bool
     let contextualOrb: ContextualOrbMode
     let onAddMarker: () -> Void
 
@@ -203,6 +217,21 @@ private struct FloatingLiquidDock: View {
                 } action: {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                         selectedTab = .myMarkers
+                    }
+                }
+
+                if showModerationTab {
+                    TabBarButton(
+                        title: "Moderate",
+                        isSelected: selectedTab == .moderate,
+                        testId: TestIds.shared.TAB_MODERATION
+                    ) {
+                        Image(systemName: selectedTab == .moderate ? "checkmark.shield.fill" : "checkmark.shield")
+                            .font(.system(size: 18, weight: selectedTab == .moderate ? .semibold : .medium))
+                    } action: {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                            selectedTab = .moderate
+                        }
                     }
                 }
 
@@ -288,6 +317,7 @@ private struct TabBarButton<Icon: View>: View {
                 Text(title)
                     .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .foregroundColor(isSelected ? LahmColors.primary : LahmColors.textSecondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

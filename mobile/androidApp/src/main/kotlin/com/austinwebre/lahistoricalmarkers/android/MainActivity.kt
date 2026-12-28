@@ -38,8 +38,10 @@ import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Pending
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Pending
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -100,6 +102,7 @@ private enum class MainTab(
 ) {
     EXPLORE("Explore", Icons.Filled.Explore, Icons.Filled.Explore, TestIds.TAB_EXPLORE),
     MY_MARKERS("My Markers", Icons.Filled.Bookmarks, Icons.Outlined.Bookmarks, TestIds.TAB_MY_MARKERS),
+    MODERATE("Moderate", Icons.Filled.Shield, Icons.Outlined.Shield, TestIds.TAB_MODERATION),
     MORE("More", Icons.Filled.Pending, Icons.Outlined.Pending, TestIds.TAB_MORE),
 }
 
@@ -162,6 +165,10 @@ private fun LahmAppRoot(
     onDeepLinkConsumed: () -> Unit,
 ) {
     val palette = lahmPalette
+    val authState by container.authSession.state.collectAsState()
+    val showModerationTab = authState.isSignedIn &&
+        (authState.user?.isModerator == true || authState.user?.isAdmin == true)
+
     var selectedTab by remember { mutableStateOf(MainTab.EXPLORE) }
     var activeAdminRoute by remember { mutableStateOf<AdminRoute?>(null) }
     var showModerationDashboard by remember { mutableStateOf(false) }
@@ -170,6 +177,12 @@ private fun LahmAppRoot(
     var authModalLaunch by remember { mutableStateOf<AuthModalLaunch?>(null) }
     var exploreContextualAction by remember {
         mutableStateOf<ExploreContextualAction>(ExploreContextualAction.None)
+    }
+
+    LaunchedEffect(showModerationTab) {
+        if (!showModerationTab && selectedTab == MainTab.MODERATE) {
+            selectedTab = MainTab.EXPLORE
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -263,12 +276,14 @@ private fun LahmAppRoot(
             .semantics { testTagsAsResourceId = true },
     ) {
         val admin = activeAdminRoute
-        BackHandler(enabled = admin != null || showModerationDashboard) {
+        BackHandler(enabled = admin != null || showModerationDashboard || selectedTab != MainTab.EXPLORE) {
             if (activeAdminRoute != null) {
                 activeAdminRoute = null
                 moderationRefreshKey++
             } else if (showModerationDashboard) {
                 showModerationDashboard = false
+            } else if (selectedTab != MainTab.EXPLORE) {
+                selectedTab = MainTab.EXPLORE
             }
         }
 
@@ -300,6 +315,16 @@ private fun LahmAppRoot(
                         onContextualActionChange = { exploreContextualAction = it },
                     )
                     MainTab.MY_MARKERS -> MyMarkersScreen(container = container)
+                    MainTab.MODERATE -> ModerationDashboardScreen(
+                        container = container,
+                        initialTab = moderationInitialTab,
+                        externalRefreshKey = moderationRefreshKey,
+                        embeddedInTab = true,
+                        onEditMarker = { markerId ->
+                            activeAdminRoute = AdminRoute(markerId = markerId, otp = null)
+                        },
+                        onNavigateBack = { selectedTab = MainTab.EXPLORE },
+                    )
                     MainTab.MORE -> SettingScreen(
                         container = container,
                         onOpenAuthModal = {
@@ -307,7 +332,12 @@ private fun LahmAppRoot(
                         },
                         onOpenModerationDashboard = { tab ->
                             moderationInitialTab = tab
-                            showModerationDashboard = true
+                            if (showModerationTab) {
+                                moderationRefreshKey++
+                                selectedTab = MainTab.MODERATE
+                            } else {
+                                showModerationDashboard = true
+                            }
                         },
                     )
                 }
@@ -315,9 +345,14 @@ private fun LahmAppRoot(
                 // Floating Material 3 Expressive Pill Dock + Detached Contextual Squircle FAB
                 FloatingExpressiveDock(
                     selectedTab = selectedTab,
+                    showModerationTab = showModerationTab,
                     onSelectTab = { tab ->
                         if (tab != MainTab.EXPLORE) {
                             exploreContextualAction = ExploreContextualAction.None
+                        }
+                        if (tab == MainTab.MODERATE) {
+                            moderationInitialTab = ModerationTab.PENDING
+                            moderationRefreshKey++
                         }
                         selectedTab = tab
                     },
@@ -357,12 +392,20 @@ private fun LahmAppRoot(
 @Composable
 private fun FloatingExpressiveDock(
     selectedTab: MainTab,
+    showModerationTab: Boolean,
     onSelectTab: (MainTab) -> Unit,
     contextualAction: ExploreContextualAction,
     modifier: Modifier = Modifier,
 ) {
     val palette = lahmPalette
     val context = LocalContext.current
+    val visibleTabs = remember(showModerationTab) {
+        if (showModerationTab) {
+            MainTab.entries
+        } else {
+            MainTab.entries.filter { it != MainTab.MODERATE }
+        }
+    }
 
     // Preserve last visible action during smooth exit animation
     var lastVisibleAction by remember {
@@ -398,7 +441,7 @@ private fun FloatingExpressiveDock(
                     .padding(horizontal = 6.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                MainTab.entries.forEach { tab ->
+                visibleTabs.forEach { tab ->
                     val isSelected = selectedTab == tab
                     val interactionSource = remember { MutableInteractionSource() }
                     Box(

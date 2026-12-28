@@ -41,7 +41,11 @@ struct ExploreScreen: View {
     @State private var regionDebounceTask: Task<Void, Never>? = nil
     @State private var locationDebounceTask: Task<Void, Never>? = nil
     @State private var fetchTask: Task<Void, Never>? = nil
+    @State private var suppressManualPinTask: Task<Void, Never>? = nil
     @State private var didInitializeLocation = false
+    @State private var cameraNudgeSign: Double = 1
+    @State private var isManualPinMoving = false
+    @State private var suppressManualPinUpdates = false
 
     private var selectedFilterTypes: [MarkerType] {
         filters.filter { $0.isSelected }.map { $0.type }
@@ -55,80 +59,95 @@ struct ExploreScreen: View {
         filters.contains { !$0.isSelected }
     }
 
+    private var visiblePinAnchorPoint: CGPoint {
+        let screenW = max(1, mapScreenSize.width)
+        let screenH = max(1, mapScreenSize.height)
+        let sheetH = estimatedSheetHeight(
+            isAddingMode: isAdding,
+            isCompactSubmit: submitSheetCompact,
+            isDetailMode: isAdding || selectedMarker != nil,
+            detent: sheetDetent
+        )
+        let visibleTop = mapSafeTop + 6
+        let visibleBottom = max(visibleTop + 56, screenH - sheetH)
+        let targetAnchorY = (visibleTop + visibleBottom) / 2.0 + 18.0
+        return CGPoint(x: screenW / 2.0, y: targetAnchorY)
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             // Full-bleed edge-to-edge Map (isolated from sheet drag state so 120Hz drags never re-diff pins)
             MapReader { proxy in
-                Map(position: $cameraPosition) {
-                    UserAnnotation()
+                ZStack {
+                    Map(position: $cameraPosition) {
+                        UserAnnotation()
 
-                    if !isAdding, let markers = cachedMarkers {
-                        ForEach(markers, id: \.id) { marker in
-                            Annotation(marker.name, coordinate: marker.coordinate, anchor: .bottom) {
-                                PlaqueMapPin(
-                                    type: marker.type,
-                                    isSelected: selectedMarker?.id == marker.id
-                                )
-                                .onTapGesture {
-                                    selectMarkerAndNavigate(marker)
+                        if !isAdding, let markers = cachedMarkers {
+                            ForEach(markers, id: \.id) { marker in
+                                Annotation(marker.name, coordinate: marker.coordinate, anchor: .bottom) {
+                                    PlaqueMapPin(
+                                        type: marker.type,
+                                        isSelected: selectedMarker?.id == marker.id
+                                    )
+                                    .onTapGesture {
+                                        selectMarkerAndNavigate(marker)
+                                    }
+                                    .accessibilityLabel(marker.name)
+                                    .accessibilityAddTraits(.isButton)
                                 }
-                                .accessibilityLabel(marker.name)
-                                .accessibilityAddTraits(.isButton)
+                                .annotationTitles(.hidden)
+                            }
+                        }
+
+                        if isAdding, showNewMarkerPin, !isManualLocationStep, let loc = newMarkerLocation {
+                            Annotation("New Marker", coordinate: loc.coordinate, anchor: .bottom) {
+                                PlaqueMapPin(type: .official, isSelected: true)
                             }
                             .annotationTitles(.hidden)
                         }
                     }
-
-                    if isAdding, showNewMarkerPin, let loc = newMarkerLocation {
-                        Annotation("New Marker", coordinate: loc.coordinate, anchor: .bottom) {
-                            PlaqueMapPin(type: .official, isSelected: true)
+                    .mapStyle(.standard(elevation: .realistic))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier(TestIds.shared.EXPLORE_MAP)
+                    .onMapCameraChange(frequency: .continuous) { _ in
+                        guard isAdding && isManualLocationStep && !suppressManualPinUpdates else { return }
+                        if !isManualPinMoving {
+                            isManualPinMoving = true
+                            dismissActiveKeyboard()
                         }
-                        .annotationTitles(.hidden)
+                        if let coord = proxy.convert(visiblePinAnchorPoint, from: .named("exploreMapSpace")) {
+                            newMarkerLocation = UserLocationDto(
+                                latitude: coord.latitude,
+                                longitude: coord.longitude
+                            )
+                        }
+                    }
+                    .onMapCameraChange(frequency: .onEnd) { context in
+                        let newRegion = RegionDto.from(context.region)
+                        currentRegion = newRegion
+                        scheduleRegionDebounce(newRegion)
+
+                        if isAdding && isManualLocationStep && !suppressManualPinUpdates {
+                            if isManualPinMoving {
+                                isManualPinMoving = false
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                            if let coord = proxy.convert(visiblePinAnchorPoint, from: .named("exploreMapSpace")) {
+                                newMarkerLocation = UserLocationDto(
+                                    latitude: coord.latitude,
+                                    longitude: coord.longitude
+                                )
+                            }
+                        }
+                    }
+
+                    if isAdding && isManualLocationStep {
+                        CenteredTargetMapPin(type: .official, isMoving: isManualPinMoving)
+                            .position(visiblePinAnchorPoint)
                     }
                 }
-                .mapStyle(.standard(elevation: .realistic))
+                .coordinateSpace(name: "exploreMapSpace")
                 .ignoresSafeArea()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityIdentifier(TestIds.shared.EXPLORE_MAP)
-                .onMapCameraChange(frequency: .onEnd) { context in
-                    let newRegion = RegionDto.from(context.region)
-                    currentRegion = newRegion
-                    scheduleRegionDebounce(newRegion)
-                }
-                .simultaneousGesture(
-                    SpatialTapGesture().onEnded { value in
-                        guard isAdding && isManualLocationStep,
-                              let coord = proxy.convert(value.location, from: .local) else { return }
-                        dismissActiveKeyboard()
-                        newMarkerLocation = UserLocationDto(
-                            latitude: coord.latitude,
-                            longitude: coord.longitude
-                        )
-                    },
-                    including: (isAdding && isManualLocationStep) ? .all : .none
-                )
-            }
-
-            // Top-right Floating Recenter Location Orb
-            VStack {
-                HStack {
-                    Spacer()
-                    Button {
-                        recenterOnUserLocation()
-                    } label: {
-                        Image(systemName: "location.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(LahmColors.primary)
-                            .frame(width: 40, height: 40)
-                            .lahmGlassCircle(interactive: true)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Recenter Map")
-                }
-                .padding(.top, 8)
-                .padding(.trailing, 14)
-
-                Spacer()
             }
 
             // Isolated draggable bottom overlay (Floating Search & Filter + Field Guide Sheet)
@@ -241,6 +260,29 @@ struct ExploreScreen: View {
                     )
                 }
             }
+
+            // Top-right Floating Recenter Location Orb (placed above overlay so touches are never occluded)
+            VStack {
+                HStack {
+                    Spacer()
+                    Button {
+                        recenterOnUserLocation()
+                    } label: {
+                        Image(systemName: "location.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(LahmColors.primary)
+                            .frame(width: 40, height: 40)
+                            .lahmGlassCircle(interactive: true)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Recenter Map")
+                }
+                .padding(.top, 8)
+                .padding(.trailing, 14)
+
+                Spacer()
+            }
         }
         .background(
             GeometryReader { geo in
@@ -273,9 +315,11 @@ struct ExploreScreen: View {
                     )
                     currentRegion = target
                     debouncedRegion = target
-                    withAnimation {
-                        cameraPosition = .region(target.mkRegion)
-                    }
+                    navigateToLocation(
+                        loc,
+                        zoomDelta: Locations.shared.USER_ZOOM_DELTA,
+                        saveLastRegion: false
+                    )
                     fetchMarkers()
                 }
                 locationManager.startWatchingLocation()
@@ -367,28 +411,54 @@ struct ExploreScreen: View {
     }
 
     private func recenterOnUserLocation() {
-        if let loc = locationManager.currentLocation {
-            let target = RegionDto(
-                latitude: loc.latitude,
-                longitude: loc.longitude,
-                latitudeDelta: Locations.shared.USER_ZOOM_DELTA,
-                longitudeDelta: Locations.shared.USER_ZOOM_DELTA
-            )
-            withAnimation(.easeInOut(duration: 0.35)) {
-                cameraPosition = .region(target.mkRegion)
+        let applyRecenter: (UserLocationDto) -> Void = { loc in
+            if isAdding && isManualLocationStep {
+                newMarkerLocation = loc
             }
+            navigateToLocation(
+                loc,
+                zoomDelta: Locations.shared.USER_ZOOM_DELTA,
+                saveLastRegion: false
+            )
+        }
+        if let loc = locationManager.currentLocation {
+            applyRecenter(loc)
         } else {
             locationManager.requestOneShotLocation { loc in
-                let target = RegionDto(
-                    latitude: loc.latitude,
-                    longitude: loc.longitude,
-                    latitudeDelta: Locations.shared.USER_ZOOM_DELTA,
-                    longitudeDelta: Locations.shared.USER_ZOOM_DELTA
-                )
-                withAnimation(.easeInOut(duration: 0.35)) {
-                    cameraPosition = .region(target.mkRegion)
-                }
+                applyRecenter(loc)
             }
+        }
+    }
+
+    private func applyCameraRegion(_ region: MKCoordinateRegion, animated: Bool = true) {
+        // Alternate a tiny 1e-6° span nudge so SwiftUI Map(position:) never coalesces
+        // a repeated recenter to the same coordinate as a no-op after user panning.
+        let nudge = cameraNudgeSign * 1e-6
+        cameraNudgeSign *= -1
+        let nudged = MKCoordinateRegion(
+            center: region.center,
+            span: MKCoordinateSpan(
+                latitudeDelta: max(0.0002, region.span.latitudeDelta + nudge),
+                longitudeDelta: max(0.0002, region.span.longitudeDelta + nudge)
+            )
+        )
+        if animated {
+            withAnimation(.easeInOut(duration: 0.35)) {
+                cameraPosition = .region(nudged)
+            }
+        } else {
+            cameraPosition = .region(nudged)
+        }
+    }
+
+    private func suppressManualPinSyncBriefly() {
+        suppressManualPinTask?.cancel()
+        suppressManualPinUpdates = true
+        suppressManualPinTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            suppressManualPinUpdates = false
+            isManualPinMoving = false
         }
     }
 
@@ -528,13 +598,12 @@ struct ExploreScreen: View {
                 center: shiftedCenter,
                 span: MKCoordinateSpan(latitudeDelta: delta, longitudeDelta: delta)
             )
-            withAnimation(.easeInOut(duration: 0.35)) {
-                cameraPosition = .region(zoomed)
+            if isAdding && isManualLocationStep {
+                suppressManualPinSyncBriefly()
             }
+            applyCameraRegion(zoomed, animated: true)
         } else {
-            withAnimation(.easeInOut(duration: 0.35)) {
-                cameraPosition = .region(lastRegion.mkRegion)
-            }
+            applyCameraRegion(lastRegion.mkRegion, animated: true)
         }
     }
 }

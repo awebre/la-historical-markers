@@ -660,6 +660,207 @@ struct LocationEntrySwitch: View {
     }
 }
 
+// MARK: - Centered Target Map Pin (fixed overlay while panning map underneath)
+
+struct CenteredTargetMapPin: View {
+    let type: MarkerType
+    var isMoving: Bool = false
+
+    var body: some View {
+        ZStack {
+            // Ground crosshair target dot anchored directly at the view's center (0, 0)
+            ZStack {
+                Circle()
+                    .fill(LahmColors.primary.opacity(isMoving ? 0.24 : 0.14))
+                    .frame(width: isMoving ? 18 : 12, height: isMoving ? 18 : 12)
+                Circle()
+                    .fill(LahmColors.primary)
+                    .frame(width: 5, height: 5)
+            }
+
+            // Pin anchored so its bottom post tip lands directly on (0, 0) when resting,
+            // lifting slightly while the map is being dragged underneath.
+            PlaqueMapPin(type: type, isSelected: true)
+                .offset(y: -21 + (isMoving ? -8 : 0))
+        }
+        .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isMoving)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Coordinate Input Fields (shared by SubmitMarkerView & AdminScreen)
+
+struct CoordinateInputFields: View {
+    let latitude: Double
+    let longitude: Double
+    var disabled: Bool = false
+    var onValidityChange: ((Bool) -> Void)? = nil
+    let onCoordinateChange: (_ latitude: Double, _ longitude: Double) -> Void
+
+    @State private var latText: String
+    @State private var lngText: String
+    @State private var lastEmittedLat: Double? = nil
+    @State private var lastEmittedLng: Double? = nil
+    @State private var isValid = true
+    @State private var pasteFeedback: String? = nil
+    @State private var pasteFeedbackTask: Task<Void, Never>? = nil
+
+    init(
+        latitude: Double,
+        longitude: Double,
+        disabled: Bool = false,
+        onValidityChange: ((Bool) -> Void)? = nil,
+        onCoordinateChange: @escaping (_ latitude: Double, _ longitude: Double) -> Void
+    ) {
+        self.latitude = latitude
+        self.longitude = longitude
+        self.disabled = disabled
+        self.onValidityChange = onValidityChange
+        self.onCoordinateChange = onCoordinateChange
+        _latText = State(initialValue: CoordinateUtils.shared.format(value: latitude))
+        _lngText = State(initialValue: CoordinateUtils.shared.format(value: longitude))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                FormGroup(
+                    label: "Latitude:",
+                    text: Binding(
+                        get: { latText },
+                        set: { handleUserEdit(newLatText: $0, newLngText: lngText) }
+                    ),
+                    disabled: disabled,
+                    keyboardType: .numbersAndPunctuation,
+                    testId: TestIds.shared.MANUAL_LAT_INPUT
+                )
+
+                FormGroup(
+                    label: "Longitude:",
+                    text: Binding(
+                        get: { lngText },
+                        set: { handleUserEdit(newLatText: latText, newLngText: $0) }
+                    ),
+                    disabled: disabled,
+                    keyboardType: .numbersAndPunctuation,
+                    testId: TestIds.shared.MANUAL_LNG_INPUT
+                )
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    pasteCoordinatePairFromClipboard()
+                } label: {
+                    Label("Paste lat, lng", systemImage: "doc.on.clipboard")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(LahmColors.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(LahmColors.surfaceSecondary, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(LahmColors.separator, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(disabled)
+                .fixedSize(horizontal: true, vertical: false)
+
+                if let pasteFeedback {
+                    Text(pasteFeedback)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(LahmColors.textSecondary)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 0)
+            }
+
+            if !isValid {
+                Text("Enter a valid latitude (-90 to 90) and longitude (-180 to 180).")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(LahmColors.alert)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onChange(of: latitude) { _, _ in
+            syncFromExternalIfNeeded()
+        }
+        .onChange(of: longitude) { _, _ in
+            syncFromExternalIfNeeded()
+        }
+        .onDisappear {
+            pasteFeedbackTask?.cancel()
+        }
+    }
+
+    private func handleUserEdit(newLatText: String, newLngText: String) {
+        latText = newLatText
+        lngText = newLngText
+
+        let parsedLat = CoordinateUtils.shared.parseLatitude(input: newLatText)?.doubleValue
+        let parsedLng = CoordinateUtils.shared.parseLongitude(input: newLngText)?.doubleValue
+        let valid = parsedLat != nil && parsedLng != nil
+        if isValid != valid {
+            isValid = valid
+            onValidityChange?(valid)
+        }
+
+        if let parsedLat, let parsedLng {
+            lastEmittedLat = parsedLat
+            lastEmittedLng = parsedLng
+            if abs(parsedLat - latitude) > 1e-7 || abs(parsedLng - longitude) > 1e-7 {
+                onCoordinateChange(parsedLat, parsedLng)
+            }
+        }
+    }
+
+    private func syncFromExternalIfNeeded() {
+        if let emittedLat = lastEmittedLat,
+           let emittedLng = lastEmittedLng,
+           abs(latitude - emittedLat) < 1e-7,
+           abs(longitude - emittedLng) < 1e-7 {
+            return
+        }
+        lastEmittedLat = nil
+        lastEmittedLng = nil
+        latText = CoordinateUtils.shared.format(value: latitude)
+        lngText = CoordinateUtils.shared.format(value: longitude)
+        if !isValid {
+            isValid = true
+            onValidityChange?(true)
+        }
+    }
+
+    private func pasteCoordinatePairFromClipboard() {
+        let raw = UIPasteboard.general.string ?? ""
+        guard let pair = CoordinateUtils.shared.parsePair(input: raw) else {
+            showTemporaryPasteFeedback("Clipboard doesn't contain a valid lat, lng pair")
+            return
+        }
+        latText = CoordinateUtils.shared.format(value: pair.latitude)
+        lngText = CoordinateUtils.shared.format(value: pair.longitude)
+        lastEmittedLat = pair.latitude
+        lastEmittedLng = pair.longitude
+        if !isValid {
+            isValid = true
+            onValidityChange?(true)
+        }
+        onCoordinateChange(pair.latitude, pair.longitude)
+        showTemporaryPasteFeedback("Coordinates pasted")
+    }
+
+    private func showTemporaryPasteFeedback(_ message: String) {
+        pasteFeedbackTask?.cancel()
+        pasteFeedback = message
+        pasteFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            pasteFeedback = nil
+        }
+    }
+}
+
 // MARK: - Navigation Dialog Helper (shared by Explore Contextual GO Orb & AdminScreen)
 
 struct MapNavigationDialogModifier: ViewModifier {

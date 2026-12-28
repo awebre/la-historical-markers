@@ -6,6 +6,7 @@ import Shared
 enum AppTab: Hashable {
     case explore
     case myMarkers
+    case moderate
     case more
 }
 
@@ -44,9 +45,14 @@ final class AppState: ObservableObject {
     // Shared Explore contextual dock orb state
     @Published var contextualOrb: ContextualOrbMode = .addMarker
     @Published var addMarkerTrigger: Int = 0
+    @Published var moderationResetToPendingTrigger: Int = 0
 
     func triggerAddMarker() {
         addMarkerTrigger += 1
+    }
+
+    var showModerationTab: Bool {
+        authSession.isSignedIn && (authSession.user?.isModerator == true || authSession.user?.isAdmin == true)
     }
 
     var isLocalDevEnvironment: Bool {

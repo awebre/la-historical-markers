@@ -123,4 +123,40 @@ class DomainUtilsTest {
             legacyOnly.displayPhotoUrls("http://localhost:10000/marker-photos"),
         )
     }
+
+    @Test
+    fun coordinateUtilsFormatsAndValidatesCoordinatesAndPairs() {
+        assertEquals("30.4515", CoordinateUtils.format(30.451500))
+        assertEquals("-91.1871", CoordinateUtils.format(-91.187100))
+        assertEquals("0", CoordinateUtils.format(-0.0000001))
+        assertEquals("-0.000001", CoordinateUtils.format(-0.000001))
+        assertEquals("30", CoordinateUtils.format(30.0))
+
+        assertEquals(30.4515, CoordinateUtils.parseLatitude(" 30.4515 "))
+        assertNull(CoordinateUtils.parseLatitude("95"))
+        assertNull(CoordinateUtils.parseLatitude("-90.1"))
+        assertNull(CoordinateUtils.parseLatitude(""))
+        assertNull(CoordinateUtils.parseLatitude("-"))
+
+        assertEquals(-91.1871, CoordinateUtils.parseLongitude("-91.1871"))
+        assertNull(CoordinateUtils.parseLongitude("181"))
+        assertNull(CoordinateUtils.parseLongitude("-180.5"))
+
+        val commaPair = CoordinateUtils.parsePair("30.4515, -91.1871")
+        assertEquals(30.4515, commaPair?.latitude)
+        assertEquals(-91.1871, commaPair?.longitude)
+
+        val wrappedPair = CoordinateUtils.parsePair("(30.4515, -91.1871)")
+        assertEquals(30.4515, wrappedPair?.latitude)
+        assertEquals(-91.1871, wrappedPair?.longitude)
+
+        val spacePair = CoordinateUtils.parsePair("30.4515 -91.1871")
+        assertEquals(30.4515, spacePair?.latitude)
+        assertEquals(-91.1871, spacePair?.longitude)
+
+        assertNull(CoordinateUtils.parsePair("95, -91.1871"))
+        assertNull(CoordinateUtils.parsePair("30.4515, -91.1871, 10"))
+        assertNull(CoordinateUtils.parsePair("30.4515 30.4600, -91.2000"))
+        assertNull(CoordinateUtils.parsePair("not coordinates"))
+    }
 }

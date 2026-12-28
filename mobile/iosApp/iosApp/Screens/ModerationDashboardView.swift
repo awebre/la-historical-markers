@@ -1,3 +1,4 @@
+import MapKit
 import SwiftUI
 import UIKit
 import Shared
@@ -45,6 +46,7 @@ enum ModerationTab: String, CaseIterable, Identifiable {
 struct ModerationDashboardView: View {
     @EnvironmentObject private var appState: AppState
     let initialTab: ModerationTab
+    let embeddedInTab: Bool
     let onDismiss: () -> Void
 
     @State private var selectedTab: ModerationTab
@@ -87,8 +89,13 @@ struct ModerationDashboardView: View {
     @State private var deviceLinkCode: DeviceLinkCodeResponse? = nil
     @State private var passkeyToRevoke: PasskeySummaryDto? = nil
 
-    init(initialTab: ModerationTab = .pending, onDismiss: @escaping () -> Void) {
+    init(
+        initialTab: ModerationTab = .pending,
+        embeddedInTab: Bool = false,
+        onDismiss: @escaping () -> Void = {}
+    ) {
         self.initialTab = initialTab
+        self.embeddedInTab = embeddedInTab
         self.onDismiss = onDismiss
         _selectedTab = State(initialValue: initialTab)
     }
@@ -134,11 +141,27 @@ struct ModerationDashboardView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if embeddedInTab {
+                    Color.clear.frame(height: 84)
+                }
+            }
             .background(LahmColors.mediumBackground.ignoresSafeArea())
         }
         .onAppear {
             if !availableTabs.contains(selectedTab) {
                 selectedTab = availableTabs.first ?? .passkeys
+            }
+        }
+        .onChange(of: appState.selectedTab) { _, newTab in
+            if embeddedInTab && newTab == .moderate {
+                Task { await loadCurrentTab() }
+            }
+        }
+        .onChange(of: appState.moderationResetToPendingTrigger) { _, _ in
+            if embeddedInTab && availableTabs.contains(.pending) {
+                selectedTab = .pending
+                Task { await loadPending() }
             }
         }
         .task(id: selectedTab) {
@@ -187,18 +210,31 @@ struct ModerationDashboardView: View {
     private var headerBar: some View {
         ZStack {
             HStack {
-                Button(action: onDismiss) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
-                        Text("Back")
-                            .font(.system(size: 16, weight: .medium))
+                if !embeddedInTab {
+                    Button(action: onDismiss) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 16, weight: .semibold))
+                            Text("Back")
+                                .font(.system(size: 16, weight: .medium))
+                        }
+                        .foregroundColor(LahmColors.lightText)
                     }
-                    .foregroundColor(LahmColors.lightText)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
 
                 Spacer()
+
+                Button {
+                    Task { await loadCurrentTab() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(LahmColors.lightText)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Refresh")
             }
 
             VStack(spacing: 1) {
@@ -333,15 +369,16 @@ struct ModerationDashboardView: View {
     }
 
     private func pendingMarkerRow(_ marker: MarkerDto) -> some View {
-        let photoCount = marker.displayPhotoUrls(photosBaseUrl: appState.container.config.photosUrl).count
+        let photoUrls = marker.displayPhotoUrls(photosBaseUrl: appState.container.config.photosUrl)
+        let photoCount = photoUrls.count
         return HStack(alignment: .top, spacing: 12) {
-            MarkerIconPlaque(type: marker.type, size: 30)
-                .padding(.top, 2)
+            pendingMarkerThumbnail(marker, photoUrls: photoUrls)
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(marker.name)
+                Text(marker.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled Marker #\(marker.id)" : marker.name)
                     .font(LahmTypography.serifRowTitle(16.5, weight: .bold))
                     .foregroundColor(LahmColors.textPrimary)
+                    .lineLimit(2)
                     .multilineTextAlignment(.leading)
 
                 if !marker.description_.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -352,20 +389,33 @@ struct ModerationDashboardView: View {
                         .multilineTextAlignment(.leading)
                 }
 
-                HStack(spacing: 10) {
-                    Label("\(photoCount) photo\(photoCount == 1 ? "" : "s")", systemImage: "photo")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(LahmColors.textSecondary)
+                HStack(spacing: 8) {
+                    Label(
+                        String(format: "%.4f, %.4f", marker.latitude, marker.longitude),
+                        systemImage: "mappin.and.ellipse"
+                    )
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(LahmColors.textSecondary)
+                    .lineLimit(1)
 
-                    if !marker.createdTimestamp.isEmpty {
+                    if photoCount > 0 {
                         Text("•")
                             .foregroundColor(LahmColors.textSecondary.opacity(0.6))
-                        Text(Self.formatDate(marker.createdTimestamp))
-                            .font(.system(size: 12))
-                            .foregroundColor(LahmColors.textSecondary)
+                        Label(
+                            photoCount == 1 ? "1 photo" : "\(photoCount) photos",
+                            systemImage: "photo"
+                        )
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(LahmColors.textSecondary)
                     }
                 }
-                .padding(.top, 2)
+                .padding(.top, 1)
+
+                if !marker.createdTimestamp.isEmpty {
+                    Text(Self.formatDate(marker.createdTimestamp))
+                        .font(.system(size: 11.5))
+                        .foregroundColor(LahmColors.textSecondary.opacity(0.85))
+                }
             }
 
             Spacer(minLength: 4)
@@ -381,6 +431,79 @@ struct ModerationDashboardView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(LahmColors.separator, lineWidth: 1)
         )
+    }
+
+    @ViewBuilder
+    private func pendingMarkerThumbnail(_ marker: MarkerDto, photoUrls: [String]) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        ZStack {
+            if let first = photoUrls.first, let url = URL(string: first) {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    case .empty:
+                        ZStack {
+                            LahmColors.surfaceSecondary
+                            ProgressView()
+                                .scaleEffect(0.75)
+                                .tint(LahmColors.primary)
+                        }
+                    case .failure:
+                        ZStack {
+                            LahmColors.surfaceSecondary
+                            Image(systemName: "photo")
+                                .font(.system(size: 20, weight: .medium))
+                                .foregroundColor(LahmColors.textSecondary.opacity(0.65))
+                        }
+                    @unknown default:
+                        LahmColors.surfaceSecondary
+                    }
+                }
+            } else {
+                pendingMapFallback(marker)
+            }
+        }
+        .frame(width: 68, height: 68)
+        .clipShape(shape)
+        .overlay(alignment: .topLeading) {
+            if !photoUrls.isEmpty {
+                MarkerIconPlaque(type: marker.type, size: 20)
+                    .padding(4)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if photoUrls.count > 1 {
+                Text("+\(photoUrls.count - 1)")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Color.black.opacity(0.68), in: Capsule())
+                    .padding(4)
+            }
+        }
+        .overlay(
+            shape.strokeBorder(LahmColors.separator, lineWidth: 1)
+        )
+    }
+
+    private func pendingMapFallback(_ marker: MarkerDto) -> some View {
+        let coord = CLLocationCoordinate2D(latitude: marker.latitude, longitude: marker.longitude)
+        let region = MKCoordinateRegion(
+            center: coord,
+            span: MKCoordinateSpan(latitudeDelta: 0.015, longitudeDelta: 0.015)
+        )
+        return Map(initialPosition: .region(region), interactionModes: []) {
+            Annotation("", coordinate: coord) {
+                MarkerIconPlaque(type: marker.type, size: 22)
+            }
+        }
+        .id("\(marker.id)-\(marker.latitude)-\(marker.longitude)")
+        .mapStyle(.standard(elevation: .flat, pointsOfInterest: .excludingAll))
+        .allowsHitTesting(false)
     }
 
     // MARK: - Reports Tab

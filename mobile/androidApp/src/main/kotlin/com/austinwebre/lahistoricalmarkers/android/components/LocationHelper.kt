@@ -45,25 +45,44 @@ fun fetchCurrentLocation(
     if (!hasLocationPermission(context)) return
     val client = LocationServices.getFusedLocationProviderClient(context)
     val cancellation = CancellationTokenSource()
-    runCatching {
-        client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cancellation.token)
-            .addOnSuccessListener { location ->
-                if (location != null) {
-                    onLocation(UserLocationDto(location.latitude, location.longitude))
-                } else {
+
+    fun requestFreshFix() {
+        runCatching {
+            client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cancellation.token)
+                .addOnSuccessListener { location ->
+                    if (location != null) {
+                        onLocation(UserLocationDto(location.latitude, location.longitude))
+                    } else {
+                        client.lastLocation.addOnSuccessListener { last ->
+                            if (last != null) {
+                                onLocation(UserLocationDto(last.latitude, last.longitude))
+                            }
+                        }
+                    }
+                }
+                .addOnFailureListener {
                     client.lastLocation.addOnSuccessListener { last ->
                         if (last != null) {
                             onLocation(UserLocationDto(last.latitude, last.longitude))
                         }
                     }
                 }
+        }
+    }
+
+    // Use a recent cached fix (< 2 min old) immediately so recentering never stalls indoors.
+    runCatching {
+        client.lastLocation
+            .addOnSuccessListener { last ->
+                val ageMs = if (last != null) System.currentTimeMillis() - last.time else Long.MAX_VALUE
+                if (last != null && ageMs in 0..120_000L) {
+                    onLocation(UserLocationDto(last.latitude, last.longitude))
+                } else {
+                    requestFreshFix()
+                }
             }
             .addOnFailureListener {
-                client.lastLocation.addOnSuccessListener { last ->
-                    if (last != null) {
-                        onLocation(UserLocationDto(last.latitude, last.longitude))
-                    }
-                }
+                requestFreshFix()
             }
     }
 }

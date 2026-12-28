@@ -6,6 +6,7 @@ export const TestIds = {
   // Tabs
   TAB_EXPLORE: 'tab_explore',
   TAB_MY_MARKERS: 'tab_my_markers',
+  TAB_MODERATION: 'tab_moderation',
   TAB_MORE: 'tab_more',
 
   // Terms modal

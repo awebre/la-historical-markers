@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -43,13 +42,13 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.austinwebre.lahistoricalmarkers.AppContainer
 import com.austinwebre.lahistoricalmarkers.android.components.ConfirmDialog
+import com.austinwebre.lahistoricalmarkers.android.components.CoordinateInputFields
 import com.austinwebre.lahistoricalmarkers.android.components.DetachedFloatingCluster
 import com.austinwebre.lahistoricalmarkers.android.components.DetachedFloatingOrb
 import com.austinwebre.lahistoricalmarkers.android.components.EditorialKicker
@@ -75,7 +74,6 @@ import com.austinwebre.lahistoricalmarkers.model.SubmitMarkerRequestDto
 import com.austinwebre.lahistoricalmarkers.model.UserLocationDto
 import com.austinwebre.lahistoricalmarkers.photos.PhotoUploadStatus
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 private const val CONFIRM_ZOOM_DELTA = 0.003
 
@@ -115,14 +113,6 @@ private enum class SubmitStep {
     }
 }
 
-private fun formatCoordinate(value: Double): String {
-    var formatted = String.format(Locale.US, "%.6f", value)
-    if (formatted.contains('.')) {
-        formatted = formatted.trimEnd('0').trimEnd('.')
-    }
-    return formatted
-}
-
 @Composable
 fun SubmitMarkerView(
     container: AppContainer,
@@ -153,8 +143,7 @@ fun SubmitMarkerView(
     var isEditingLocationFromReview by remember { mutableStateOf(false) }
     var locationBeforeReviewEdit by remember { mutableStateOf<UserLocationDto?>(null) }
     var useDeviceLocation by remember { mutableStateOf(true) }
-    var latText by remember { mutableStateOf(location?.latitude?.let(::formatCoordinate).orEmpty()) }
-    var lngText by remember { mutableStateOf(location?.longitude?.let(::formatCoordinate).orEmpty()) }
+    var coordinatesValid by remember { mutableStateOf(true) }
     var isSubmitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
@@ -163,21 +152,13 @@ fun SubmitMarkerView(
     var cancelConfirmVisible by remember { mutableStateOf(false) }
     var permissionGranted by remember { mutableStateOf(hasLocationPermission(context)) }
 
-    fun syncCoordinateFields(coords: UserLocationDto) {
-        if (latText.trim().toDoubleOrNull() != coords.latitude) {
-            latText = formatCoordinate(coords.latitude)
-        }
-        if (lngText.trim().toDoubleOrNull() != coords.longitude) {
-            lngText = formatCoordinate(coords.longitude)
-        }
-    }
-
     fun transitionToStep(
         next: SubmitStep,
         editingFromReview: Boolean = false,
         focusZoomDelta: Double? = null,
     ) {
         focusManager.clearFocus()
+        coordinatesValid = true
         isEditingLocationFromReview = editingFromReview
         step = next
         if (next == SubmitStep.MANUAL_LOCATION) {
@@ -185,7 +166,6 @@ fun SubmitMarkerView(
             if (location == null) {
                 onLocationChange(effective, false, null)
             }
-            syncCoordinateFields(effective)
         }
         onStepPresentationChange(
             next.isCompact,
@@ -200,7 +180,6 @@ fun SubmitMarkerView(
             permissionGranted = true
             fetchCurrentLocation(context) { loc ->
                 if (useDeviceLocation) {
-                    syncCoordinateFields(loc)
                     val delta = if (step == SubmitStep.CONFIRM_LOCATION) {
                         CONFIRM_ZOOM_DELTA
                     } else {
@@ -236,16 +215,10 @@ fun SubmitMarkerView(
         val initial = location ?: initialUserLocation
         if (initial != null) {
             onLocationChange(initial, false, null)
-            syncCoordinateFields(initial)
         }
         if (useDeviceLocation) {
             requestLocationWithPermission(focusAfterFetch = false)
         }
-    }
-
-    // Keep Lat/Lng fields in sync whenever map tap/drag or GPS updates location
-    LaunchedEffect(location) {
-        location?.let(::syncCoordinateFields)
     }
 
     LaunchedEffect(useDeviceLocation) {
@@ -254,7 +227,6 @@ fun SubmitMarkerView(
         } else if (location == null) {
             val fallback = initialUserLocation ?: Locations.center
             onLocationChange(fallback, false, null)
-            syncCoordinateFields(fallback)
         }
     }
 
@@ -322,7 +294,6 @@ fun SubmitMarkerView(
                 } else {
                     val initial = location ?: initialUserLocation ?: Locations.center
                     onLocationChange(initial, false, null)
-                    syncCoordinateFields(initial)
                     transitionToStep(
                         next = SubmitStep.MANUAL_LOCATION,
                         editingFromReview = false,
@@ -348,11 +319,11 @@ fun SubmitMarkerView(
     }
 
     fun skipToReview() {
+        if (step == SubmitStep.MANUAL_LOCATION && !coordinatesValid) return
         if (location == null) {
             val fallback = initialUserLocation ?: if (!useDeviceLocation) Locations.center else null
             if (fallback != null) {
                 onLocationChange(fallback, false, null)
-                syncCoordinateFields(fallback)
             }
         }
         transitionToStep(
@@ -457,7 +428,7 @@ fun SubmitMarkerView(
                         start = 18.dp,
                         end = 18.dp,
                         top = 12.dp,
-                        bottom = floatingBottomPadding + 88.dp,
+                        bottom = floatingBottomPadding + if (step == SubmitStep.MANUAL_LOCATION) 128.dp else 88.dp,
                     ),
             ) {
                 when (step) {
@@ -531,54 +502,25 @@ fun SubmitMarkerView(
 
                     SubmitStep.MANUAL_LOCATION -> {
                         Text(
-                            text = "Tap the map or drag the pin, or enter coordinates below.",
+                            text = "Move the map above to position the pin, or enter coordinates below.",
                             fontSize = 14.5.sp,
                             lineHeight = 20.sp,
                             color = palette.textSecondary,
                         )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            FormGroup(
-                                label = "Latitude:",
-                                value = latText,
-                                onValueChange = { input ->
-                                    latText = input
-                                    val parsed = input.trim().toDoubleOrNull()
-                                    if (parsed != null && parsed in -90.0..90.0) {
-                                        val updated = UserLocationDto(
-                                            latitude = parsed,
-                                            longitude = (location ?: Locations.center).longitude,
-                                        )
-                                        onLocationChange(updated, true, Locations.MARKER_ZOOM_DELTA)
-                                    }
-                                },
-                                inputTestTag = TestIds.MANUAL_LAT_INPUT,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                modifier = Modifier.weight(1f),
-                            )
-
-                            FormGroup(
-                                label = "Longitude:",
-                                value = lngText,
-                                onValueChange = { input ->
-                                    lngText = input
-                                    val parsed = input.trim().toDoubleOrNull()
-                                    if (parsed != null && parsed in -180.0..180.0) {
-                                        val updated = UserLocationDto(
-                                            latitude = (location ?: Locations.center).latitude,
-                                            longitude = parsed,
-                                        )
-                                        onLocationChange(updated, true, Locations.MARKER_ZOOM_DELTA)
-                                    }
-                                },
-                                inputTestTag = TestIds.MANUAL_LNG_INPUT,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                        val activeLocation = location ?: initialUserLocation ?: Locations.center
+                        CoordinateInputFields(
+                            latitude = activeLocation.latitude,
+                            longitude = activeLocation.longitude,
+                            onValidityChange = { coordinatesValid = it },
+                            onCoordinateChange = { newLat, newLng ->
+                                onLocationChange(
+                                    UserLocationDto(newLat, newLng),
+                                    true,
+                                    Locations.MARKER_ZOOM_DELTA,
+                                )
+                            },
+                        )
                     }
 
                     SubmitStep.PHOTOS -> {
@@ -784,7 +726,7 @@ fun SubmitMarkerView(
                     LahmButton(
                         text = "Save",
                         color = palette.primary,
-                        enabled = !hasPendingPhotoUpload,
+                        enabled = !hasPendingPhotoUpload && coordinatesValid,
                         elevated = true,
                         onClick = {
                             transitionToStep(
@@ -840,17 +782,18 @@ fun SubmitMarkerView(
                                     .background(palette.divider),
                             )
                         }
+                        val skipEnabled = !(step == SubmitStep.MANUAL_LOCATION && !coordinatesValid)
                         Box(
                             modifier = Modifier
                                 .height(48.dp)
-                                .clickable { skipToReview() }
+                                .clickable(enabled = skipEnabled) { skipToReview() }
                                 .padding(horizontal = 16.dp)
                                 .testTag(TestIds.TUTORIAL_SKIP_BUTTON),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = "Skip",
-                                color = palette.primary,
+                                color = if (skipEnabled) palette.primary else palette.textSecondary.copy(alpha = 0.45f),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -860,10 +803,12 @@ fun SubmitMarkerView(
                     }
 
                     val isDescriptionStep = step == SubmitStep.DESCRIPTION
+                    val isManualStep = step == SubmitStep.MANUAL_LOCATION
                     LahmButton(
                         text = if (isDescriptionStep) "Review" else "Next",
                         color = palette.primary,
-                        enabled = !isDescriptionStep || hasNameAndDescription,
+                        enabled = (!isDescriptionStep || hasNameAndDescription) &&
+                            (!isManualStep || coordinatesValid),
                         elevated = true,
                         onClick = { advanceWizardStep() },
                         modifier = Modifier.testTag(TestIds.TUTORIAL_NEXT_BUTTON),

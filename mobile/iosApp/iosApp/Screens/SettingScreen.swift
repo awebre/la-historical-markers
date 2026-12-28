@@ -210,7 +210,12 @@ struct SettingScreen: View {
                             fullWidth: true,
                             testId: TestIds.shared.MODERATION_DASHBOARD_BUTTON
                         ) {
-                            moderationInitialTab = .pending
+                            if appState.showModerationTab {
+                                appState.moderationResetToPendingTrigger += 1
+                                appState.selectedTab = .moderate
+                            } else {
+                                moderationInitialTab = .pending
+                            }
                         }
                         .padding(.horizontal, 14)
                         .padding(.bottom, 12)

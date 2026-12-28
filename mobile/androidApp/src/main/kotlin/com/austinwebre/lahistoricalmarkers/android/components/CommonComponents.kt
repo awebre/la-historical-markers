@@ -1,10 +1,13 @@
 package com.austinwebre.lahistoricalmarkers.android.components
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.view.WindowManager
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -38,6 +42,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -57,10 +62,12 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -88,11 +95,17 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.austinwebre.lahistoricalmarkers.domain.CoordinateUtils
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
@@ -534,6 +547,230 @@ fun MarkerTypeSelector(
 }
 
 @Composable
+fun CenteredTargetMapPin(
+    type: MarkerType,
+    isMoving: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = lahmPalette
+    val liftOffset by animateDpAsState(
+        targetValue = if (isMoving) (-8).dp else 0.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "centerPinLift",
+    )
+    val haloSize by animateDpAsState(
+        targetValue = if (isMoving) 18.dp else 12.dp,
+        label = "centerPinHalo",
+    )
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        // Target crosshair dot anchored directly at the center point (0, 0)
+        Box(
+            modifier = Modifier
+                .size(haloSize)
+                .clip(CircleShape)
+                .background(palette.primary.copy(alpha = if (isMoving) 0.24f else 0.14f)),
+        )
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(palette.primary),
+        )
+
+        // Heritage roadside sign pin anchored with its post tip directly over the center dot
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.offset(y = (-21).dp + liftOffset),
+        ) {
+            MarkerIconPlaque(type = type, size = 34.dp)
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(bottomStart = 2.dp, bottomEnd = 2.dp))
+                    .background(palette.primary),
+            )
+        }
+    }
+}
+
+@Composable
+fun CoordinateInputFields(
+    latitude: Double,
+    longitude: Double,
+    onCoordinateChange: (latitude: Double, longitude: Double) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onValidityChange: ((Boolean) -> Unit)? = null,
+) {
+    val palette = lahmPalette
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var latText by remember { mutableStateOf(CoordinateUtils.format(latitude)) }
+    var lngText by remember { mutableStateOf(CoordinateUtils.format(longitude)) }
+    var lastEmittedLat by remember { mutableStateOf<Double?>(null) }
+    var lastEmittedLng by remember { mutableStateOf<Double?>(null) }
+    var isValid by remember { mutableStateOf(true) }
+    var pasteFeedback by remember { mutableStateOf<String?>(null) }
+    var pasteFeedbackJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(latitude, longitude) {
+        val emittedLat = lastEmittedLat
+        val emittedLng = lastEmittedLng
+        if (emittedLat != null &&
+            emittedLng != null &&
+            abs(latitude - emittedLat) < 1e-7 &&
+            abs(longitude - emittedLng) < 1e-7
+        ) {
+            return@LaunchedEffect
+        }
+        lastEmittedLat = null
+        lastEmittedLng = null
+        latText = CoordinateUtils.format(latitude)
+        lngText = CoordinateUtils.format(longitude)
+        if (!isValid) {
+            isValid = true
+            onValidityChange?.invoke(true)
+        }
+    }
+
+    fun handleUserEdit(newLatText: String, newLngText: String) {
+        latText = newLatText
+        lngText = newLngText
+        val parsedLat = CoordinateUtils.parseLatitude(newLatText)
+        val parsedLng = CoordinateUtils.parseLongitude(newLngText)
+        val valid = parsedLat != null && parsedLng != null
+        if (isValid != valid) {
+            isValid = valid
+            onValidityChange?.invoke(valid)
+        }
+        if (parsedLat != null && parsedLng != null) {
+            lastEmittedLat = parsedLat
+            lastEmittedLng = parsedLng
+            if (abs(parsedLat - latitude) > 1e-7 || abs(parsedLng - longitude) > 1e-7) {
+                onCoordinateChange(parsedLat, parsedLng)
+            }
+        }
+    }
+
+    fun showPasteFeedback(message: String) {
+        pasteFeedbackJob?.cancel()
+        pasteFeedback = message
+        pasteFeedbackJob = scope.launch {
+            delay(2500)
+            pasteFeedback = null
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FormGroup(
+                label = "Latitude:",
+                value = latText,
+                onValueChange = { input -> handleUserEdit(input, lngText) },
+                inputTestTag = TestIds.MANUAL_LAT_INPUT,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+            )
+
+            FormGroup(
+                label = "Longitude:",
+                value = lngText,
+                onValueChange = { input -> handleUserEdit(latText, input) },
+                inputTestTag = TestIds.MANUAL_LNG_INPUT,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val raw = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                    val pair = CoordinateUtils.parsePair(raw)
+                    if (pair == null) {
+                        showPasteFeedback("Clipboard doesn't contain a valid lat, lng pair")
+                    } else {
+                        latText = CoordinateUtils.format(pair.latitude)
+                        lngText = CoordinateUtils.format(pair.longitude)
+                        lastEmittedLat = pair.latitude
+                        lastEmittedLng = pair.longitude
+                        if (!isValid) {
+                            isValid = true
+                            onValidityChange?.invoke(true)
+                        }
+                        onCoordinateChange(pair.latitude, pair.longitude)
+                        showPasteFeedback("Coordinates pasted")
+                    }
+                },
+                enabled = enabled,
+                shape = CircleShape,
+                color = palette.surfaceSecondary,
+                border = BorderStroke(1.dp, palette.borderSubtle),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ContentPaste,
+                        contentDescription = "Paste coordinates",
+                        tint = palette.primary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "Paste lat, lng",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.primary,
+                    )
+                }
+            }
+
+            if (pasteFeedback != null) {
+                Text(
+                    text = pasteFeedback!!,
+                    fontSize = 11.5.sp,
+                    color = palette.textSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        if (!isValid) {
+            Text(
+                text = "Enter a valid latitude (-90 to 90) and longitude (-180 to 180).",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.alert,
+            )
+        }
+    }
+}
+
+@Composable
 fun LocationEntrySwitch(
     useDeviceLocation: Boolean,
     onToggle: (Boolean) -> Unit,
@@ -625,6 +862,28 @@ fun openExternalNavigation(context: Context, latitude: Double, longitude: Double
 
     if (!openedGeo) {
         runCatching { context.startActivity(webIntent) }
+    }
+}
+
+fun openGoogleStreetView(context: Context, latitude: Double, longitude: Double) {
+    val streetViewUri = Uri.parse("google.streetview:cbll=$latitude,$longitude")
+    val appIntent = Intent(Intent.ACTION_VIEW, streetViewUri).apply {
+        setPackage("com.google.android.apps.maps")
+    }
+    val openedApp = runCatching {
+        if (appIntent.resolveActivity(context.packageManager) != null) {
+            context.startActivity(appIntent)
+            true
+        } else {
+            false
+        }
+    }.getOrDefault(false)
+
+    if (!openedApp) {
+        val webUri = Uri.parse(
+            "https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=$latitude,$longitude",
+        )
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, webUri)) }
     }
 }
 

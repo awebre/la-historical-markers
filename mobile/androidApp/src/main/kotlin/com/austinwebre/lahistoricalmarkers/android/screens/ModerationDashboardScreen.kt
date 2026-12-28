@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.PersistableBundle
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
@@ -72,8 +74,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -83,6 +87,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
 import androidx.compose.ui.unit.sp
 import com.austinwebre.lahistoricalmarkers.AppContainer
 import com.austinwebre.lahistoricalmarkers.android.auth.AndroidPasskeyProvider
@@ -135,6 +140,7 @@ fun ModerationDashboardScreen(
     container: AppContainer,
     initialTab: ModerationTab = ModerationTab.PENDING,
     externalRefreshKey: Int = 0,
+    embeddedInTab: Boolean = false,
     onEditMarker: (Int) -> Unit,
     onNavigateBack: () -> Unit,
 ) {
@@ -201,12 +207,14 @@ fun ModerationDashboardScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = ModerationTopBarText,
-                        )
+                    if (!embeddedInTab) {
+                        IconButton(onClick = onNavigateBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = ModerationTopBarText,
+                            )
+                        }
                     }
                 },
                 actions = {
@@ -246,7 +254,8 @@ fun ModerationDashboardScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .padding(bottom = if (embeddedInTab) 84.dp else 0.dp),
                 ) {
                     when (selectedTab) {
                         ModerationTab.PENDING -> PendingMarkersTab(
@@ -408,7 +417,8 @@ private fun PendingMarkersTab(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(markers, key = { it.id }) { marker ->
-                val photoCount = marker.displayPhotoUrls(container.config.photosUrl).size
+                val photoUrls = marker.displayPhotoUrls(container.config.photosUrl)
+                val photoCount = photoUrls.size
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = { value ->
                         if (value == SwipeToDismissBoxValue.EndToStart) {
@@ -470,9 +480,12 @@ private fun PendingMarkersTab(
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Top,
                             ) {
-                                MarkerIconPlaque(type = marker.type, size = 28.dp)
+                                PendingMarkerThumbnail(
+                                    marker = marker,
+                                    photoUrls = photoUrls,
+                                )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -484,26 +497,24 @@ private fun PendingMarkersTab(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Spacer(modifier = Modifier.height(2.dp))
+                                    if (marker.description.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = marker.description,
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 19.sp,
+                                            color = palette.textSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = formatIsoDate(marker.createdTimestamp).ifBlank { "Marker #${marker.id}" },
                                         fontSize = 12.sp,
                                         color = palette.textSecondary,
                                     )
                                 }
-                                LahmCardBadge(text = "Review")
-                            }
-
-                            if (marker.description.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = marker.description,
-                                    fontSize = 14.sp,
-                                    lineHeight = 20.sp,
-                                    color = palette.textSecondary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
                             }
 
                             Spacer(modifier = Modifier.height(12.dp))
@@ -515,23 +526,45 @@ private fun PendingMarkersTab(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Filled.PhotoLibrary,
-                                        contentDescription = null,
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (photoCount == 1) "1 photo" else "$photoCount photos",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = palette.textSecondary,
-                                    )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Filled.LocationOn,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = String.format(Locale.US, "%.4f, %.4f", marker.latitude, marker.longitude),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.textSecondary,
+                                        )
+                                    }
+                                    if (photoCount > 0) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.PhotoLibrary,
+                                                contentDescription = null,
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = if (photoCount == 1) "1 photo" else "$photoCount photos",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = palette.textSecondary,
+                                            )
+                                        }
+                                    }
                                 }
                                 Text(
-                                    text = "Tap to edit & approve →",
+                                    text = "Review →",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = palette.primary,
@@ -541,6 +574,76 @@ private fun PendingMarkersTab(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PendingMarkerThumbnail(
+    marker: MarkerDto,
+    photoUrls: List<String>,
+) {
+    val palette = lahmPalette
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier = Modifier
+            .size(68.dp)
+            .clip(shape)
+            .background(palette.surfaceSecondary)
+            .border(1.dp, palette.borderSubtle, shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (photoUrls.isNotEmpty()) {
+            var loadFailed by remember(photoUrls.first()) { mutableStateOf(false) }
+            if (loadFailed) {
+                Icon(
+                    imageVector = Icons.Filled.PhotoLibrary,
+                    contentDescription = null,
+                    tint = palette.textSecondary.copy(alpha = 0.6f),
+                    modifier = Modifier.size(24.dp),
+                )
+            } else {
+                AsyncImage(
+                    model = photoUrls.first(),
+                    contentDescription = marker.name,
+                    contentScale = ContentScale.Crop,
+                    onError = { loadFailed = true },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp),
+            ) {
+                MarkerIconPlaque(type = marker.type, size = 20.dp)
+            }
+            if (photoUrls.size > 1) {
+                Text(
+                    text = "+${photoUrls.size - 1}",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.68f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+        } else {
+            // Subtle miniature map grid fallback when a pending submission has no photo yet
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val gridColor = palette.borderSubtle.copy(alpha = 0.55f)
+                val step = size.width / 4f
+                for (i in 1..3) {
+                    val p = step * i
+                    drawLine(gridColor, Offset(p, 0f), Offset(p, size.height), strokeWidth = 1f)
+                    drawLine(gridColor, Offset(0f, p), Offset(size.width, p), strokeWidth = 1f)
+                }
+            }
+            MarkerIconPlaque(type = marker.type, size = 28.dp)
         }
     }
 }
