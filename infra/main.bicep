@@ -39,6 +39,12 @@ param workersImageRepository string = 'awebre/lahm-queue-workers'
 @description('Docker image tag for the Queue Workers.')
 param workersImageTag string
 
+@description('Immutable image tag of the database migration job.')
+param migratorImageTag string
+
+@description('Deploy the migration job first, leaving both live Container Apps unchanged in incremental mode.')
+param migrationOnly bool = false
+
 @description('Sender email address for Resend notifications and invites.')
 param fromEmail string = 'noreply@lahistoricalmarkers.com'
 
@@ -155,7 +161,48 @@ resource queues 'Microsoft.Storage/storageAccounts/queueServices/queues@2023-05-
   }
 ]
 
-resource apiApp 'Microsoft.App/containerApps@2025-01-01' = {
+resource migrator 'Microsoft.App/jobs@2025-01-01' = {
+  name: 'lahm-migrator-prod'
+  location: location
+  properties: {
+    environmentId: managedEnvironment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 600
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      secrets: [
+        {
+          name: 'sql'
+          value: sqlConnectionString
+        }
+      ]
+    }
+    template: {
+      containers: [
+        {
+          name: 'migrator'
+          image: 'awebre/lahm-migrator:${migratorImageTag}'
+          resources: {
+            cpu: json('0.25')
+            memory: '0.5Gi'
+          }
+          env: [
+            {
+              name: 'ConnectionStrings__DefaultConnection'
+              secretRef: 'sql'
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
+
+resource apiApp 'Microsoft.App/containerApps@2025-01-01' = if (!migrationOnly) {
   name: apiAppName
   location: location
   identity: {
@@ -167,7 +214,7 @@ resource apiApp 'Microsoft.App/containerApps@2025-01-01' = {
       activeRevisionsMode: 'Single'
       ingress: {
         external: true
-        targetPort: 80
+        targetPort: 8080
         transport: 'Auto'
         allowInsecure: false
         customDomains: [
@@ -238,7 +285,7 @@ resource apiApp 'Microsoft.App/containerApps@2025-01-01' = {
             }
             {
               name: 'AuthSettings__BootstrapAdminEmail'
-              value: bootstrapAdminEmail
+              value: trim(bootstrapAdminEmail)
             }
             {
               name: 'NotificationSettings__DeepLinkBaseUrl'
@@ -258,7 +305,7 @@ resource apiApp 'Microsoft.App/containerApps@2025-01-01' = {
   ]
 }
 
-resource workersApp 'Microsoft.App/containerApps@2025-01-01' = {
+resource workersApp 'Microsoft.App/containerApps@2025-01-01' = if (!migrationOnly) {
   name: workersAppName
   location: location
   identity: {
@@ -335,6 +382,7 @@ resource workersApp 'Microsoft.App/containerApps@2025-01-01' = {
       scale: {
         minReplicas: 0
         maxReplicas: 1
+        pollingInterval: 10
         rules: [
           {
             name: 'approval'
@@ -381,6 +429,6 @@ resource workersApp 'Microsoft.App/containerApps@2025-01-01' = {
   ]
 }
 
-output apiFqdn string = apiApp.properties.configuration.ingress.fqdn
-output apiPrincipalId string = apiApp.identity.principalId
-output workersPrincipalId string = workersApp.identity.principalId
+output apiFqdn string = migrationOnly ? '' : apiApp!.properties.configuration.ingress.fqdn
+output apiPrincipalId string = migrationOnly ? '' : apiApp!.identity.principalId
+output workersPrincipalId string = migrationOnly ? '' : workersApp!.identity.principalId

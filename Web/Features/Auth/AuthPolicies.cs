@@ -16,6 +16,19 @@ public static class AuthPolicies
     public const string ManageUsers = nameof(ManageUsers);
 }
 
+internal sealed record AuthError(string Code, string Message);
+
+internal static class AuthResponses
+{
+    public static Task WriteReauthRequiredAsync(this HttpResponse response, CancellationToken ct)
+    {
+        response.StatusCode = StatusCodes.Status403Forbidden;
+        return response.WriteAsJsonAsync(
+            new AuthError("reauth_required", "Please verify your passkey again to continue."),
+            WebJsonContext.Default.AuthError, contentType: null, cancellationToken: ct);
+    }
+}
+
 public static class ClaimsPrincipalExtensions
 {
     public static readonly TimeSpan DefaultStepUpMaxAge = TimeSpan.FromMinutes(5);

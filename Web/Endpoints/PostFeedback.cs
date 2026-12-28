@@ -60,7 +60,7 @@ public class PostFeedback : PublicApiEndpoint<FeedbackRequest, EmptyResponse>
         req.Email = email;
         req.Feedback = feedback;
         await moderationService.RecordUserFeedbackAsync(email, feedback, ct);
-        await queueService.SendMessage(req, queueSettings.UserFeedbackEmailQueue);
+        await queueService.SendMessage<UserFeedbackDto>(req, queueSettings.UserFeedbackEmailQueue);
         await Send.OkAsync(ct);
     }
 }

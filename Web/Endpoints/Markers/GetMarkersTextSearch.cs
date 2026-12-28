@@ -1,17 +1,17 @@
 using FastEndpoints;
+using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Features.Markers;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
-using MediatR;
 
 namespace LAHistoricalMarkers.Web.Endpoints.Markers;
 
 public class GetMarkersTextSearch : PublicApiEndpoint<MarkerTextSearchRequest, IEnumerable<MarkerDto>>
 {
-    private readonly IMediator mediator;
+    private readonly GetMarkerTextSearchRequestHandler handler;
 
-    public GetMarkersTextSearch(IMediator mediator)
+    public GetMarkersTextSearch(GetMarkerTextSearchRequestHandler handler)
     {
-        this.mediator = mediator;
+        this.handler = handler;
     }
 
     public override void Configure()
@@ -22,7 +22,7 @@ public class GetMarkersTextSearch : PublicApiEndpoint<MarkerTextSearchRequest, I
 
     public override async Task<IEnumerable<MarkerDto>> ExecuteAsync(MarkerTextSearchRequest req, CancellationToken ct)
     {
-        var markers = await mediator.Send(new GetMarkerTextSearchRequest(req.Search, req.UserLocation), ct);
+        var markers = await handler.Send(new GetMarkerTextSearchRequest(req.Search, req.UserLocation), ct);
         return markers;
     }
 }

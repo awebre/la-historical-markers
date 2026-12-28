@@ -63,10 +63,7 @@ public sealed class DeleteMyPasskeyEndpoint : Endpoint<DeleteMyPasskeyRequest, E
 
         if (!User.HasRecentPasskeyAuth())
         {
-            HttpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
-            await HttpContext.Response.WriteAsJsonAsync(
-                new { code = "reauth_required", message = "Please verify your passkey again to continue." },
-                ct);
+            await HttpContext.Response.WriteReauthRequiredAsync(ct);
             return;
         }
 
@@ -135,10 +132,7 @@ public sealed class CreateDeviceLinkCodeEndpoint : EndpointWithoutRequest<Device
 
         if (!User.HasRecentPasskeyAuth())
         {
-            HttpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
-            await HttpContext.Response.WriteAsJsonAsync(
-                new { code = "reauth_required", message = "Please verify your passkey again to continue." },
-                ct);
+            await HttpContext.Response.WriteReauthRequiredAsync(ct);
             return;
         }
 

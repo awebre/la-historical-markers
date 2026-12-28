@@ -1,17 +1,17 @@
 using FastEndpoints;
+using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Features.Markers;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
-using MediatR;
 
 namespace LAHistoricalMarkers.Web.Endpoints.Markers;
 
 public class GetMarkerCount : PublicApiEndpoint<EmptyRequest, int>
 {
-    private readonly IMediator mediator;
+    private readonly GetMarkerCountQueryHandler handler;
 
-    public GetMarkerCount(IMediator mediator)
+    public GetMarkerCount(GetMarkerCountQueryHandler handler)
     {
-        this.mediator = mediator;
+        this.handler = handler;
     }
 
     public override void Configure()
@@ -22,6 +22,6 @@ public class GetMarkerCount : PublicApiEndpoint<EmptyRequest, int>
 
     public override Task<int> ExecuteAsync(EmptyRequest req, CancellationToken ct)
     {
-        return mediator.Send(new GetMarkerCountQuery(), ct);
+        return handler.Send(new GetMarkerCountQuery(), ct);
     }
 }

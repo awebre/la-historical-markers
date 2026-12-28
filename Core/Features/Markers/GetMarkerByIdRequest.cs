@@ -2,13 +2,13 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Dapper;
+using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Data;
-using MediatR;
 using Microsoft.Data.SqlClient;
 
 namespace LaHistoricalMarkers.Core.Features.Markers;
 
-public class GetMarkerByIdRequest : IRequest<MarkerDto>
+public class GetMarkerByIdRequest
 {
     public int Id { get; set; }
 }
@@ -26,7 +26,7 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
     {
         await using var connection = new SqlConnection(connectionStringProvider.GetConnectionString());
         await connection.OpenAsync(cancellationToken);
-        var marker = await connection.QuerySingleAsync<MarkerDto>(@"
+        var marker = await connection.QueryFirstAsync<MarkerDto>(@"
             SELECT TOP (1) [Id]
                 ,[Name]
                 ,[Description]

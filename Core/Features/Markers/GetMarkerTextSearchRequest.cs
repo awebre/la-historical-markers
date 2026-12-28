@@ -6,23 +6,21 @@ using Dapper;
 using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Data;
 using LaHistoricalMarkers.Core.Features.MarkerPhotos;
-using MediatR;
 using Microsoft.Data.SqlClient;
 
 namespace LaHistoricalMarkers.Core.Features.Markers;
 
 public record GetMarkerTextSearchRequest(string? Search, UserLocationDto? UserLocation)
-    : IRequest<IEnumerable<MarkerDto>>, IIgnoreTransaction;
+    : IIgnoreTransaction;
 
 public class GetMarkerTextSearchRequestHandler : IRequestHandler<GetMarkerTextSearchRequest, IEnumerable<MarkerDto>>
 {
     private readonly IConnectionStringProvider connectionStringProvider;
 
-    private readonly IRequestHandler<GetMarkerPhotosByMarkerIdsQuery, List<MarkerPhotoDto>>
-        handleMarkerPhotosRequest;
+    private readonly GetMarkerPhotosByMarkerIdsQueryHandler handleMarkerPhotosRequest;
 
     public GetMarkerTextSearchRequestHandler(IConnectionStringProvider connectionStringProvider,
-        IRequestHandler<GetMarkerPhotosByMarkerIdsQuery, List<MarkerPhotoDto>> handleMarkerPhotosRequest)
+        GetMarkerPhotosByMarkerIdsQueryHandler handleMarkerPhotosRequest)
     {
         this.connectionStringProvider = connectionStringProvider;
         this.handleMarkerPhotosRequest = handleMarkerPhotosRequest;

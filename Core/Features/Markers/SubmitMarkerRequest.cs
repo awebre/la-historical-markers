@@ -1,16 +1,16 @@
-using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Dapper;
+using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Data;
 using LaHistoricalMarkers.Core.Features.FileStorage;
 using LaHistoricalMarkers.Core.Infrastructure;
 using LAHistoricalMarkers.Core.Settings;
-using MediatR;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
+using System;
 
 namespace LaHistoricalMarkers.Core.Features.Markers;
 
@@ -21,7 +21,7 @@ public sealed class DuplicateMarkerPhotoException : Exception
     }
 }
 
-public class SubmitMarkerRequest : MarkerSubmissionDto, IRequest<PendingSubmissionDto>
+public class SubmitMarkerRequest : MarkerSubmissionDto
 {
     public List<Guid> ImageGuids { get; set; } = new();
 }
@@ -76,14 +76,13 @@ public class SubmitMarkerRequestHandler : IRequestHandler<SubmitMarkerRequest, P
                 .ToArray();
 
             var alreadyAttached = await connection.ExecuteScalarAsync<int>(
-                new CommandDefinition(@"
+                @"
                     SELECT CASE
                         WHEN EXISTS (SELECT 1 FROM [dbo].[MarkerPhotos] WHERE [FileGuid] IN @Candidates)
                           OR EXISTS (SELECT 1 FROM [dbo].[Marker] WHERE [ImageFileName] IN @Candidates)
                         THEN 1 ELSE 0
                     END",
-                    new { Candidates = candidateValues },
-                    cancellationToken: cancellationToken)) == 1;
+                new { Candidates = candidateValues, cancellationToken }) == 1;
 
             if (alreadyAttached)
             {

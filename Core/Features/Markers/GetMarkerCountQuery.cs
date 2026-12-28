@@ -1,14 +1,13 @@
 using System.Threading;
 using System.Threading.Tasks;
-using System.Transactions;
 using Dapper;
+using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Data;
-using MediatR;
 using Microsoft.Data.SqlClient;
 
 namespace LaHistoricalMarkers.Core.Features.Markers;
 
-public class GetMarkerCountQuery : IRequest<int>
+public class GetMarkerCountQuery
 {
 }
 

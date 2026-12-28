@@ -5,6 +5,7 @@ on:
     branches:
       - main
     paths:
+      - Migrator/**
       - Core/**
       - QueueWorkers/**
       - Web/**
@@ -19,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       rebuild_images:
-        description: 'Build and push new API & Worker Docker images before running Bicep'
+        description: 'Build and push new API, Worker and Migrator Docker images before running Bicep'
         type: boolean
         default: false
       api_image_tag:
@@ -48,6 +49,7 @@ jobs:
 
       - name: Build and lint Bicep templates
         env:
+          MIGRATOR_IMAGE_TAG: 'validation'
           API_IMAGE_TAG: '0.0.0-validation'
           WORKERS_IMAGE_TAG: '0.0.0-validation'
           SQL_CONNECTION_STRING: 'validation-placeholder'
@@ -65,6 +67,7 @@ jobs:
     permissions:
       contents: write
     outputs:
+      migrator-tag: ${{ steps.changes.outputs.migrator_tag }}
       api-tag: ${{ steps.resolve-tags.outputs.api-tag }}
       workers-tag: ${{ steps.resolve-tags.outputs.workers-tag }}
     steps:
@@ -76,6 +79,9 @@ jobs:
       - name: Detect app code changes
         id: changes
         run: |
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "${{ inputs.rebuild_images }}" = "true" ]; then
+            echo "migrator_tag=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             if [ "${{ inputs.rebuild_images }}" = "true" ]; then
               echo "build_api=true" >> "$GITHUB_OUTPUT"
@@ -99,8 +105,14 @@ jobs:
           fi
 
       - name: Login to DockerHub
-        if: steps.changes.outputs.build_api == 'true' || steps.changes.outputs.build_workers == 'true'
+        if: steps.changes.outputs.migrator_tag != ''
         run: echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u awebre --password-stdin
+
+      - name: Build and Push Migrator Image
+        if: steps.changes.outputs.migrator_tag != ''
+        run: |
+          docker build -f ./Migrator/Dockerfile . -t "awebre/lahm-migrator:$GITHUB_SHA"
+          docker push "awebre/lahm-migrator:$GITHUB_SHA"
 
       # Version and publish the API
       - uses: paulhatch/semantic-version@v5.0.2
@@ -199,6 +211,13 @@ jobs:
       - name: Resolve image tags for Bicep deployment
         id: tags
         run: |
+          MIGRATOR_TAG="${{ needs.publish.outputs.migrator-tag }}"
+          if [ -z "$MIGRATOR_TAG" ]; then
+            CURRENT_JOB_IMAGE=$(az containerapp job show -g lahistoricalmarkersprod -n lahm-migrator-prod --query "properties.template.containers[0].image" -o tsv)
+            MIGRATOR_TAG="${CURRENT_JOB_IMAGE##*:}"
+          fi
+          test -n "$MIGRATOR_TAG"
+          echo "migrator-tag=$MIGRATOR_TAG" >> "$GITHUB_OUTPUT"
           API_TAG="${{ needs.publish.outputs.api-tag }}"
           WORKERS_TAG="${{ needs.publish.outputs.workers-tag }}"
 
@@ -223,6 +242,7 @@ jobs:
 
       - name: Preview Bicep Changes (What-If)
         env:
+          MIGRATOR_IMAGE_TAG: ${{ steps.tags.outputs.migrator-tag }}
           API_IMAGE_TAG: ${{ steps.tags.outputs.api-tag }}
           WORKERS_IMAGE_TAG: ${{ steps.tags.outputs.workers-tag }}
           BOOTSTRAP_ADMIN_EMAIL: ${{ vars.BOOTSTRAP_ADMIN_EMAIL }}
@@ -237,8 +257,46 @@ jobs:
             --parameters infra/main.bicepparam \
             --no-pretty-print
 
+      - name: Deploy and run database migrations
+        env:
+          MIGRATION_ONLY: 'true'
+          MIGRATOR_IMAGE_TAG: ${{ steps.tags.outputs.migrator-tag }}
+          API_IMAGE_TAG: ${{ steps.tags.outputs.api-tag }}
+          WORKERS_IMAGE_TAG: ${{ steps.tags.outputs.workers-tag }}
+          BOOTSTRAP_ADMIN_EMAIL: ${{ vars.BOOTSTRAP_ADMIN_EMAIL }}
+          ANDROID_SHA256_FINGERPRINTS: ${{ vars.ANDROID_SHA256_FINGERPRINTS }}
+          SQL_CONNECTION_STRING: ${{ secrets.SQL_CONNECTION_STRING }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          JWT_SIGNING_KEY: ${{ secrets.JWT_SIGNING_KEY }}
+        run: |
+          az deployment group create \
+            --resource-group lahistoricalmarkersprod \
+            --name "lahm-migrate-${{ github.run_number }}-${{ github.run_attempt }}" \
+            --mode Incremental \
+            --template-file infra/main.bicep \
+            --parameters infra/main.bicepparam \
+            --query "properties.outputs" \
+            -o table
+
+          job=lahm-migrator-prod
+          group=lahistoricalmarkersprod
+          execution=$(az containerapp job start -g "$group" -n "$job" --query name -o tsv)
+          test -n "$execution"
+          for _ in {1..150}; do
+            status=$(az containerapp job execution list -g "$group" -n "$job" \
+              --query "[?name=='$execution'].properties.status | [0]" -o tsv)
+            case "$status" in
+              Succeeded) exit 0 ;;
+              Failed|Stopped|Degraded) echo "::error::Migration $execution $status"; exit 1 ;;
+            esac
+            sleep 5
+          done
+          echo "::error::Migration $execution timed out"
+          exit 1
+
       - name: Deploy Bicep to Production
         env:
+          MIGRATOR_IMAGE_TAG: ${{ steps.tags.outputs.migrator-tag }}
           API_IMAGE_TAG: ${{ steps.tags.outputs.api-tag }}
           WORKERS_IMAGE_TAG: ${{ steps.tags.outputs.workers-tag }}
           BOOTSTRAP_ADMIN_EMAIL: ${{ vars.BOOTSTRAP_ADMIN_EMAIL }}

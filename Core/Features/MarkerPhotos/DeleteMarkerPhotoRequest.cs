@@ -1,11 +1,11 @@
-using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Dapper;
+using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Data;
 using LaHistoricalMarkers.Core.Features.FileStorage;
-using MediatR;
 using Microsoft.Data.SqlClient;
+using System;
 
 namespace LaHistoricalMarkers.Core.Features.MarkerPhotos;
 
@@ -15,7 +15,7 @@ public enum DeleteMarkerPhotoOutcome
     Forbidden
 }
 
-public class DeleteMarkerPhotoRequest : IRequest<DeleteMarkerPhotoOutcome>
+public class DeleteMarkerPhotoRequest
 {
     public Guid PhotoHandle { get; set; }
     public bool IsModerator { get; set; }
@@ -39,13 +39,13 @@ public class DeleteMarkerPhotoRequestHandler : IRequestHandler<DeleteMarkerPhoto
         var fileGuid = request.PhotoHandle.ToString("D");
         var fileGuidPng = $"{fileGuid}.png";
         var fileGuidCompact = request.PhotoHandle.ToString("N");
-        var parameters = new { fileGuid, fileGuidPng, fileGuidCompact };
+        var parameters = new { fileGuid, fileGuidPng, fileGuidCompact, cancellationToken };
 
         await using var connection = new SqlConnection(connectionStringProvider.GetConnectionString());
         await connection.OpenAsync(cancellationToken);
 
         var isAttached = await connection.ExecuteScalarAsync<int>(
-            new CommandDefinition(@"
+            @"
 SELECT CASE
     WHEN EXISTS (
         SELECT 1
@@ -58,7 +58,8 @@ SELECT CASE
         WHERE [ImageFileName] IN (@fileGuid, @fileGuidPng, @fileGuidCompact)
     )
     THEN 1 ELSE 0
-END", parameters, cancellationToken: cancellationToken)) == 1;
+END",
+            parameters) == 1;
 
         if (isAttached && !request.IsModerator)
         {
@@ -68,15 +69,14 @@ END", parameters, cancellationToken: cancellationToken)) == 1;
         if (isAttached)
         {
             await connection.ExecuteAsync(
-                new CommandDefinition(@"
+                @"
 DELETE FROM [dbo].[MarkerPhotos]
 WHERE [FileGuid] IN (@fileGuid, @fileGuidPng, @fileGuidCompact);
 
 UPDATE [dbo].[Marker]
 SET [ImageFileName] = NULL
 WHERE [ImageFileName] IN (@fileGuid, @fileGuidPng, @fileGuidCompact);",
-                    parameters,
-                    cancellationToken: cancellationToken));
+                parameters);
         }
 
         await imageStorageService.Delete(request.PhotoHandle);

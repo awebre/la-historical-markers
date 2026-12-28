@@ -41,27 +41,25 @@ public class BootstrapInviteSeeder : BaseSqlService
         Guid? inviteIdToEnqueue = null;
         var createdNew = false;
 
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
         try
         {
             var hasAdmin = await connection.ExecuteScalarAsync<int>(
-                new CommandDefinition(@"
+                @"
                     SELECT CASE
                         WHEN EXISTS (SELECT 1 FROM [dbo].[UserRoles] WITH (UPDLOCK, HOLDLOCK) WHERE [Role] = @AdminRole)
                         THEN 1
                         ELSE 0
                     END",
-                    new { AdminRole = AuthRoles.Admin },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                new { AdminRole = AuthRoles.Admin, cancellationToken }, transaction);
 
             if (hasAdmin == 0)
             {
                 var existingInvite = await connection.QueryFirstOrDefaultAsync<BootstrapInviteCandidate>(
-                    new CommandDefinition(@"
+                    @"
                         SELECT TOP (1) [Id], [SentAt]
                         FROM [dbo].[Invites] WITH (UPDLOCK, HOLDLOCK)
                         WHERE [Email] = @Email
@@ -70,15 +68,13 @@ public class BootstrapInviteSeeder : BaseSqlService
                           AND [UsedAt] IS NULL
                           AND [RevokedAt] IS NULL
                         ORDER BY [CreatedAt] DESC",
-                        new { Email = email, AdminRole = AuthRoles.Admin },
-                        transaction: transaction,
-                        cancellationToken: cancellationToken));
+                    new { Email = email, AdminRole = AuthRoles.Admin, cancellationToken }, transaction);
 
                 if (existingInvite is null)
                 {
                     var inviteId = Guid.NewGuid();
                     await connection.ExecuteAsync(
-                        new CommandDefinition(@"
+                        @"
                             INSERT INTO [dbo].[Invites] (
                                 [Id], [Email], [TargetRole], [TargetUserId], [CreatedByUserId],
                                 [CodeHash], [ResendCount], [SentAt], [ExpiresAt], [UsedAt], [RevokedAt], [CreatedAt]
@@ -87,9 +83,7 @@ public class BootstrapInviteSeeder : BaseSqlService
                                 @Id, @Email, @AdminRole, NULL, NULL,
                                 NULL, 0, NULL, NULL, NULL, NULL, SYSUTCDATETIME()
                             )",
-                            new { Id = inviteId, Email = email, AdminRole = AuthRoles.Admin },
-                            transaction: transaction,
-                            cancellationToken: cancellationToken));
+                        new { Id = inviteId, Email = email, AdminRole = AuthRoles.Admin, cancellationToken }, transaction);
 
                     inviteIdToEnqueue = inviteId;
                     createdNew = true;
@@ -126,7 +120,7 @@ public class BootstrapInviteSeeder : BaseSqlService
         }
     }
 
-    private sealed class BootstrapInviteCandidate
+    internal sealed class BootstrapInviteCandidate
     {
         public Guid Id { get; set; }
         public DateTimeOffset? SentAt { get; set; }

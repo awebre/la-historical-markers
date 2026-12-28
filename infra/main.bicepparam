@@ -15,6 +15,8 @@ param photosBaseUrl = 'https://photos.lahistoricalmarkers.com/marker-photos'
 param deepLinkBaseUrl = 'lahm:///admin/marker/'
 param enableCloudflareIpRestrictions = true
 
+param migratorImageTag = readEnvironmentVariable('MIGRATOR_IMAGE_TAG')
+param migrationOnly = readEnvironmentVariable('MIGRATION_ONLY', 'false') == 'true'
 param apiImageTag = readEnvironmentVariable('API_IMAGE_TAG')
 param workersImageTag = readEnvironmentVariable('WORKERS_IMAGE_TAG')
 param bootstrapAdminEmail = readEnvironmentVariable('BOOTSTRAP_ADMIN_EMAIL', '')

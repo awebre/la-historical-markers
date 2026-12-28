@@ -1,22 +1,19 @@
-﻿FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS base
-WORKDIR /app
-ENV ASPNETCORE_HTTP_PORTS=80
-EXPOSE 80
-EXPOSE 443
-
-FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0-resolute-aot AS build
 WORKDIR /src
-COPY ["Web/LAHistoricalMarkers.Web.csproj", "Web/"]
-COPY ["Core/LaHistoricalMarkers.Core.csproj", "Core/"]
-RUN dotnet restore "Web/LAHistoricalMarkers.Web.csproj"
-COPY . .
-WORKDIR "/src/Web/"
-RUN dotnet build "LAHistoricalMarkers.Web.csproj" -c Release -o /app/build
+ENV DOTNET_ROLL_FORWARD=Major
+COPY Core/*.csproj Core/
+COPY Web/*.csproj Web/
+RUN dotnet restore Web -r linux-x64 -p:PublishAot=true
+COPY Core/ Core/
+COPY Web/ Web/
+RUN dotnet publish Web --no-restore -c Release -r linux-x64 -p:PublishAot=true -o /out \
+    && test -s /out/wwwroot/openapi/v1.json \
+    && find /out -type f \( -name '*.dbg' -o -name '*.pdb' \) -delete
 
-FROM build AS publish
-RUN dotnet publish "LAHistoricalMarkers.Web.csproj" -c Release -o /app/publish
-
-FROM base AS final
+FROM mcr.microsoft.com/dotnet/runtime-deps:11.0-resolute-chiseled-extra
 WORKDIR /app
-COPY --from=publish /app/publish .
-ENTRYPOINT ["dotnet", "LAHistoricalMarkers.Web.dll"]
+COPY --from=build /out .
+USER $APP_UID
+ENV ASPNETCORE_HTTP_PORTS=8080 TMPDIR=/tmp
+EXPOSE 8080
+ENTRYPOINT ["./LAHistoricalMarkers.Web"]

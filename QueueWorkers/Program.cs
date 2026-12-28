@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using LaHistoricalMarkers.Core.Data;
 using LaHistoricalMarkers.Core.Features.Authentication;
 using LaHistoricalMarkers.Core.Features.Emails;
@@ -7,6 +8,7 @@ using LaHistoricalMarkers.Core.Infrastructure;
 using LAHistoricalMarkers.Core.Settings;
 using LAHistoricalMarkers.QueueWorkers.Workers;
 
+var startup = Stopwatch.StartNew();
 var host = Host.CreateDefaultBuilder(args)
     .ConfigureServices((context, services) =>
     {
@@ -93,4 +95,8 @@ var host = Host.CreateDefaultBuilder(args)
     })
     .Build();
 
+var logger = host.Services.GetRequiredService<ILogger<Program>>();
+logger.LogInformation("Host built at {ElapsedMs} ms", startup.ElapsedMilliseconds);
+host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStarted.Register(() =>
+    logger.LogInformation("ApplicationStarted at {ElapsedMs} ms", startup.ElapsedMilliseconds));
 host.Run();

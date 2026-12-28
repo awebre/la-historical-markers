@@ -1,17 +1,16 @@
 using FastEndpoints;
-using LaHistoricalMarkers.Core.Features.MarkerPhotos;
+using LaHistoricalMarkers.Core.Behaviors;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
-using MediatR;
 
 namespace LAHistoricalMarkers.Web.Endpoints.MarkerPhotos;
 
 public class PostMarkerPhoto : PublicApiEndpoint<PostPhotoRequest, PostPhotoResponse>
 {
-    private readonly IMediator mediator;
+    private readonly UploadPhotoRequestHandler handler;
 
-    public PostMarkerPhoto(IMediator mediator)
+    public PostMarkerPhoto(UploadPhotoRequestHandler handler)
     {
-        this.mediator = mediator;
+        this.handler = handler;
     }
 
     public override void Configure()
@@ -32,7 +31,7 @@ public class PostMarkerPhoto : PublicApiEndpoint<PostPhotoRequest, PostPhotoResp
             {
                 await firstFormSection.Section.Body.CopyToAsync(fs, 1024 * 64, ct);
                 fs.Position = 0;
-                var result = await mediator.Send(new UploadPhotoRequest(fs), ct);
+                var result = await handler.Send(new UploadPhotoRequest(fs), ct);
                 return new PostPhotoResponse
                 {
                     PhotoGuid = result

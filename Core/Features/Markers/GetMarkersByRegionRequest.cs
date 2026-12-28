@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -8,13 +7,13 @@ using Dapper;
 using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Data;
 using LaHistoricalMarkers.Core.Features.MarkerPhotos;
-using MediatR;
 using Microsoft.Data.SqlClient;
+using System;
 
 namespace LaHistoricalMarkers.Core.Features.Markers;
 
 public record GetMarkersByRegionRequest
-    (RegionDto Region, UserLocationDto? UserLocation, MarkerType[]? TypeFilters) : IRequest<IEnumerable<MarkerDto>>, IIgnoreTransaction
+    (RegionDto Region, UserLocationDto? UserLocation, MarkerType[]? TypeFilters) : IIgnoreTransaction
 {
 }
 
@@ -22,11 +21,10 @@ public class GetMarkersByRegionRequestHandler : IRequestHandler<GetMarkersByRegi
 {
     private readonly IConnectionStringProvider connectionStringProvider;
 
-    private readonly IRequestHandler<GetMarkerPhotosByMarkerIdsQuery, List<MarkerPhotoDto>>
-        handleMarkerPhotosRequest;
+    private readonly GetMarkerPhotosByMarkerIdsQueryHandler handleMarkerPhotosRequest;
 
     public GetMarkersByRegionRequestHandler(IConnectionStringProvider connectionStringProvider,
-        IRequestHandler<GetMarkerPhotosByMarkerIdsQuery, List<MarkerPhotoDto>> handleMarkerPhotosRequest)
+        GetMarkerPhotosByMarkerIdsQueryHandler handleMarkerPhotosRequest)
     {
         this.connectionStringProvider = connectionStringProvider;
         this.handleMarkerPhotosRequest = handleMarkerPhotosRequest;

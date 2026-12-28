@@ -6,7 +6,7 @@ using DbUp.Engine.Output;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 
-namespace LaHistoricalMarkers.Core.Data;
+namespace LAHistoricalMarkers.Migrator;
 
 public static class DatabaseMigrator
 {

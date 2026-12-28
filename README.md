@@ -24,7 +24,7 @@ There are two data stores, Azure SQL and Azure Storage Blobs/Queues. This projec
 
 ### SQL Server & Local Development
 
-Local development runs against a local SQL Server container and Azurite via .NET Aspire (`AppHost/LAHistoricalMarkers.AppHost.csproj`), with `DbUp` automatically applying the embedded SQL migrations under `Core/Migrations/` on API startup. **Do not point `ASPNETCORE_ENVIRONMENT=local` at the production SQL Server.**
+Local development runs against a local SQL Server container and Azurite via .NET Aspire (`AppHost/LAHistoricalMarkers.AppHost.csproj`), which starts the Migrator after SQL setup. The API waits for the Migrator to finish successfully before starting. Workers wait for the API. **Do not point `ASPNETCORE_ENVIRONMENT=local` at the production SQL Server.**
 
 ```bash
 dotnet run --project AppHost/LAHistoricalMarkers.AppHost.csproj --launch-profile http
@@ -32,29 +32,15 @@ dotnet run --project AppHost/LAHistoricalMarkers.AppHost.csproj --launch-profile
 
 ### Backend
 
-The backend is a combination of an ASP.NET Core web api (utilizing FastEndpoints) and a console app for processing queues. Currently, each of these apps needs the required `appsettings.local.json` for local development:
+Web and QueueWorkers publish as .NET 11 Native AOT linux-x64 executables. Build from the repository root with `docker build --platform linux/amd64 -f Web/Dockerfile .` or the corresponding QueueWorkers or Migrator Dockerfile. Web uses port 8080, writes temporary multipart files under `/tmp`, and serves Swagger UI at `/swagger`. The publish build exports the public document at `/openapi/v1.json` and `/swagger/v1/swagger.json`.
 
-```json
-{
-  "ConnectionStrings": {
-    "DefaultConnection": "<YOUR_SQL_SERVER_CONNECTION_STRING>"
-  },
-  "SendGrid": "<YOUR_SENDGRID_API_KEY",
-  "FromEmail": "<FROM_EMAIL>",
-  "ToEmails": "<TO_EMAIL>",
-  "Template": "<SENDGRID_EMAIL_TEMPLATE",
-  "StorageSettings": {
-    "Key": "<STORAGE_KEY>",
-    "Account": "lahmphotos",
-    "Uri": "<STORAGE_URI>"
-  },
-  "QueueSettings": {
-    "Uri": "<QUEUE_URI>"
-  }
-}
-```
+Add new numbered SQL scripts under `Migrator/Migrations/`. Keep existing names and contents unchanged. DbUp uses the original `LaHistoricalMarkers.Core.Migrations.` resource prefix in `SchemaVersions`. To migrate a standalone development database, set `ConnectionStrings__DefaultConnection` and run `dotnet run --project Migrator`. Only the framework-dependent Migrator runs DbUp.
 
-With those settings in place, you're ready to run the app locally. For convenience, there is a `docker-compose.yml` file that can be used to run all of the dotnet apps at once. Hopefully this will be expanded to include local SQL and Azurite.
+Production CI updates the manual `lahm-migrator-prod` job in incremental mode, starts it, and waits for that execution to succeed before updating either app. Keep migrations compatible with the previous revision while it serves traffic. Clear the optional `BOOTSTRAP_ADMIN_EMAIL` deployment variable after provisioning the first admin to skip seeding on subsequent API starts.
+
+### Docker Compose
+
+For standalone Compose, export `ConnectionStrings__DefaultConnection` for an existing local SQL Server database reachable from Docker. The Migrator runs before both apps. Compose mounts `Web/appsettings.local.json` and `QueueWorkers/appsettings.local.json` read-only. Set `StorageSettings` and `QueueSettings` to your development storage endpoints and credentials, and `NotificationSettings:ToEmails` to the test recipients. Aspire provides these settings automatically when using AppHost instead.
 
 In order for SSL to work with `docker-compose.yml`, there are a few steps to set up.
 
