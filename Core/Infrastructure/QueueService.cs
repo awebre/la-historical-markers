@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Concurrent;
-using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Azure;
@@ -55,7 +54,7 @@ public class QueueService
             queueName = $"{queueName}-poison";
         }
         var queueClient = await GetQueueClient(queueName);
-        var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message));
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(message, MessageJsonContext.For<T>());
         await queueClient.SendMessageAsync(Convert.ToBase64String(bytes));
     }
 

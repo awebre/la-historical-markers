@@ -3,14 +3,14 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Dapper;
+using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Data;
 using LaHistoricalMarkers.Core.Features.Markers;
-using MediatR;
 using Microsoft.Data.SqlClient;
 
 namespace LaHistoricalMarkers.Core.Features.MarkerPhotos;
 
-public record GetMarkerPhotosByMarkerIdsQuery(IList<int> MarkerIds) : IRequest<List<MarkerPhotoDto>>;
+public record GetMarkerPhotosByMarkerIdsQuery(IList<int> MarkerIds);
 
 public class GetMarkerPhotosByMarkerIdsQueryHandler
     : IRequestHandler<GetMarkerPhotosByMarkerIdsQuery, List<MarkerPhotoDto>>

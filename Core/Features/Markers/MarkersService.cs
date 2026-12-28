@@ -46,7 +46,10 @@ public class MarkersService : BaseSqlService
         var userLatitude = userLocation?.Latitude ?? latitude;
         var userLongitude = userLocation?.Longitude ?? longitude;
 
-        return (await QueryAsync<MarkerDto>(@"
+        using var connection = GetConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+        var result = await connection.QueryAsync<MarkerDto>(@"
             SELECT TOP (1000) [Id]
                 ,[Name]
                 ,[Description]
@@ -73,13 +76,18 @@ public class MarkersService : BaseSqlService
                 userLatitude,
                 userLongitude,
                 typeFilters = typeFilters.Select(x => x.ToString())
-            })).AsList();
+            }, transaction);
+        transaction.Commit();
+        return result.AsList();
     }
 
     [Obsolete("This should only be used by the legacy Azure Functions")]
     public async Task<PendingSubmissionDto> AddMarkerSubmission(MarkerSubmissionDto submission, string fileHandle)
     {
-        var id = await QuerySingleAsync<int>(@"
+        using var connection = GetConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+        var id = await connection.QuerySingleAsync<int>(@"
             INSERT INTO [Marker] (
                 [Name], 
                 [Description], 
@@ -107,7 +115,8 @@ public class MarkersService : BaseSqlService
                 longitude = submission.Longitude,
                 imageFileName = fileHandle,
                 type = submission.Type.ToString()
-            });
+            }, transaction);
+        transaction.Commit();
 
         return new PendingSubmissionDto
         {
@@ -125,7 +134,10 @@ public class MarkersService : BaseSqlService
     [Obsolete("This should only be used by the legacy Azure Functions")]
     public async Task<MarkerDto> GetMarkerById(int id)
     {
-        var marker = await QuerySingleOrDefaultAsync<MarkerDto>(@"
+        using var connection = GetConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+        var result = await connection.QueryFirstOrDefaultAsync<MarkerDto>(@"
             SELECT TOP (1) [Id]
                 ,[Name]
                 ,[Description]
@@ -137,9 +149,9 @@ public class MarkersService : BaseSqlService
                 ,[Type]
             FROM [Marker]
             WHERE [Id] = @id
-            ", new { id });
-
-        return marker;
+            ", new { id }, transaction);
+        transaction.Commit();
+        return result;
     }
 
     [Obsolete("This should only be used by the legacy Azure Functions")]
@@ -217,7 +229,10 @@ public class MarkersService : BaseSqlService
     [Obsolete("This should only be used by the legacy Azure Functions")]
     public async Task<IEnumerable<MarkerDto>> GetMarkersBySearchTerm(string search, UserLocationDto userLocation)
     {
-        return (await QueryAsync<MarkerDto>(@"
+        using var connection = GetConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+        var result = await connection.QueryAsync<MarkerDto>(@"
             SELECT TOP (50)
                  [Id]
                 ,[Name]
@@ -237,6 +252,8 @@ public class MarkersService : BaseSqlService
                 search = $"%{search}%",
                 userLatitude = userLocation.Latitude,
                 userLongitude = userLocation.Longitude
-            })).ToList();
+            }, transaction);
+        transaction.Commit();
+        return result.ToList();
     }
 }

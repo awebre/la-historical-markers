@@ -76,7 +76,8 @@ public abstract class QueueProcessingBackgroundService<TQueueMessage> : Backgrou
                     await Task.Delay(IdlePollDelay, stoppingToken);
                     continue;
                 }
-                var pending = JsonSerializer.Deserialize<TQueueMessage>(json);
+                var pending = JsonSerializer.Deserialize(json, MessageJsonContext.For<TQueueMessage>())
+                    ?? throw new JsonException("Queue payload was null.");
                 if (response is { Value: { DequeueCount: > 5 } })
                 {
                     logger.LogWarning("{name}: Sending to poison queue", WorkerName);

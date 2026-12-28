@@ -1,20 +1,25 @@
 using System.Threading;
 using System.Threading.Tasks;
 using System.Transactions;
-using MediatR;
 
 namespace LaHistoricalMarkers.Core.Behaviors;
 
-public class TransactionScopePipelineBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
+public interface IRequestHandler<TRequest, TResponse>
 {
-    public async Task<TResponse> Handle(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken)
+    Task<TResponse> Handle(TRequest request, CancellationToken cancellationToken);
+}
+
+public static class TransactionScopePipelineBehavior
+{
+    public static async Task<TResponse> Send<TRequest, TResponse>(
+        this IRequestHandler<TRequest, TResponse> handler, TRequest request, CancellationToken cancellationToken)
     {
         if (request is IIgnoreTransaction)
         {
-            return await next();
+            return await handler.Handle(request, cancellationToken);
         }
         using var transactionScope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
-        var response = await next();
+        var response = await handler.Handle(request, cancellationToken);
         transactionScope.Complete();
         return response;
     }

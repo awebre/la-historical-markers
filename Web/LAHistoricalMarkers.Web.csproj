@@ -2,6 +2,13 @@
 
     <PropertyGroup>
         <TargetFramework>net11.0</TargetFramework>
+        <IsAotCompatible>true</IsAotCompatible>
+        <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
+        <GenerateSerializerContexts>true</GenerateSerializerContexts>
+        <GeneratorCliVersion>9.0.0</GeneratorCliVersion>
+        <SerializerContextOutputPath>$(BaseIntermediateOutputPath)FastEndpoints</SerializerContextOutputPath>
+        <ExportOpenApiDocs>true</ExportOpenApiDocs>
+        <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
         <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
@@ -11,15 +18,19 @@
         <Content Include="..\.dockerignore">
             <Link>.dockerignore</Link>
         </Content>
-        <Content Update="appsettings.local.json">
+        <Content Update="dotnet-tools.json" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
+        <Content Update="appsettings.local.json" CopyToPublishDirectory="Never">
             <CopyToOutputDirectory>Always</CopyToOutputDirectory>
         </Content>
     </ItemGroup>
 
     <ItemGroup>
         <PackageReference Include="FastEndpoints" Version="9.0.0" />
-        <PackageReference Include="FastEndpoints.Swagger" Version="9.0.0" />
-        <PackageReference Include="MediatR" Version="12.5.0" />
+        <PackageReference Include="FastEndpoints.Generator" Version="9.0.0" PrivateAssets="all" />
+        <PackageReference Include="FastEndpoints.OpenApi" Version="9.0.0" />
+        <PackageReference Include="Swashbuckle.AspNetCore.SwaggerUI" Version="11.0.1" />
+        <PackageReference Include="Magick.NET-Q8-AnyCPU" Version="15.1.2" />
+        <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" />
         <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.0" />
     </ItemGroup>
 
@@ -27,4 +38,18 @@
         <ProjectReference Include="..\Core\LaHistoricalMarkers.Core.csproj" />
     </ItemGroup>
 
+    <ItemGroup>
+        <RuntimeHostConfigurationOption Include="Switch.Microsoft.Data.SqlClient.EnableAppConfig" Value="false" Trim="true" />
+        <RuntimeHostConfigurationOption Include="Switch.Microsoft.Data.SqlClient.EnableAzureExtensionDiscovery" Value="false" Trim="true" />
+    </ItemGroup>
+    <Target Name="IncludeGeneratedContexts" AfterTargets="GenerateFastEndpointsSerializerContexts">
+        <ItemGroup>
+            <Compile Include="$(SerializerContextOutputPath)/**/*.cs" />
+        </ItemGroup>
+    </Target>
+    <!-- .NET 11 Native AOT skips PrepareForILLink, the default FastEndpoints export hook. -->
+    <Target Name="PublishApiDocument" AfterTargets="Publish" Condition="'$(PublishAot)' == 'true'"
+            DependsOnTargets="ExportOpenApiArtifactsBeforeAotPublish">
+        <Error Condition="!Exists('$(PublishDir)wwwroot/openapi/v1.json')" Text="Missing public OpenAPI document." />
+    </Target>
 </Project>

@@ -1,8 +1,8 @@
 using FastEndpoints;
+using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Features.MarkerPhotos;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
 using LAHistoricalMarkers.Web.Features.Moderation;
-using MediatR;
 using Microsoft.AspNetCore.Authorization;
 
 namespace LAHistoricalMarkers.Web.Endpoints.MarkerPhotos;
@@ -14,12 +14,12 @@ public class DeleteMarkerPhotoEndpointRequest
 
 public class DeleteMarkerPhoto : PublicApiEndpoint<DeleteMarkerPhotoEndpointRequest, EmptyResponse>
 {
-    private readonly IMediator mediator;
+    private readonly DeleteMarkerPhotoRequestHandler handler;
     private readonly IAuthorizationService authorizationService;
 
-    public DeleteMarkerPhoto(IMediator mediator, IAuthorizationService authorizationService)
+    public DeleteMarkerPhoto(DeleteMarkerPhotoRequestHandler handler, IAuthorizationService authorizationService)
     {
-        this.mediator = mediator;
+        this.handler = handler;
         this.authorizationService = authorizationService;
     }
 
@@ -34,7 +34,7 @@ public class DeleteMarkerPhoto : PublicApiEndpoint<DeleteMarkerPhotoEndpointRequ
         var isModerator = User.Identity?.IsAuthenticated == true &&
             (await authorizationService.AuthorizeAsync(User, ModerationPolicies.ModerateMarkers)).Succeeded;
 
-        var outcome = await mediator.Send(
+        var outcome = await handler.Send(
             new DeleteMarkerPhotoRequest
             {
                 PhotoHandle = req.PhotoHandle,

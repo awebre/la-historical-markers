@@ -1,4 +1,3 @@
-using System.Text.Json;
 using LAHistoricalMarkers.Core.Settings;
 
 namespace LAHistoricalMarkers.Web.Features.Auth;
@@ -9,30 +8,10 @@ public static class WellKnownEndpoints
     {
         app.MapGet("/.well-known/apple-app-site-association", (PasskeySettings settings) =>
         {
-            var payload = new
-            {
-                applinks = new
-                {
-                    details = new[]
-                    {
-                        new
-                        {
-                            appIDs = settings.AppleAppIds,
-                            components = new[]
-                            {
-                                new Dictionary<string, string> { ["/"] = "/invite" },
-                                new Dictionary<string, string> { ["/"] = "/invite/*" }
-                            }
-                        }
-                    }
-                },
-                webcredentials = new
-                {
-                    apps = settings.AppleAppIds
-                }
-            };
-            var json = JsonSerializer.Serialize(payload);
-            return Results.Content(json, "application/json");
+            var details = new AppleDetails(settings.AppleAppIds,
+                [new() { ["/"] = "/invite" }, new() { ["/"] = "/invite/*" }]);
+            var payload = new AppleAssociation(new AppleLinks([details]), new WebCredentials(settings.AppleAppIds));
+            return TypedResults.Json(payload, WebJsonContext.Default.AppleAssociation);
         }).AllowAnonymous();
 
         app.MapGet("/invite", () =>
@@ -64,25 +43,11 @@ public static class WellKnownEndpoints
 
         app.MapGet("/.well-known/assetlinks.json", (PasskeySettings settings) =>
         {
-            var payload = new[]
-            {
-                new
-                {
-                    relation = new[]
-                    {
-                        "delegate_permission/common.handle_all_urls",
-                        "delegate_permission/common.get_login_creds"
-                    },
-                    target = new
-                    {
-                        @namespace = "android_app",
-                        package_name = settings.AndroidPackageName,
-                        sha256_cert_fingerprints = settings.AndroidSha256Fingerprints ?? Array.Empty<string>()
-                    }
-                }
-            };
-            var json = JsonSerializer.Serialize(payload);
-            return Results.Content(json, "application/json");
+            var target = new AndroidTarget("android_app", settings.AndroidPackageName,
+                settings.AndroidSha256Fingerprints ?? []);
+            AssetLink[] payload = [new(
+                ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"], target)];
+            return TypedResults.Json(payload, WebJsonContext.Default.AssetLinkArray);
         }).AllowAnonymous();
 
         return app;

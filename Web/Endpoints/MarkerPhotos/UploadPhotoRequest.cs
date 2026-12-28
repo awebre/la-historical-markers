@@ -1,4 +1,3 @@
-using System;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -6,11 +5,11 @@ using System.Threading.Tasks;
 using ImageMagick;
 using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Features.FileStorage;
-using MediatR;
+using System;
 
-namespace LaHistoricalMarkers.Core.Features.MarkerPhotos;
+namespace LAHistoricalMarkers.Web.Endpoints.MarkerPhotos;
 
-public class UploadPhotoRequest : IRequest<Guid>, IIgnoreTransaction
+public class UploadPhotoRequest : IIgnoreTransaction
 {
     public UploadPhotoRequest(Stream photoStream)
     {

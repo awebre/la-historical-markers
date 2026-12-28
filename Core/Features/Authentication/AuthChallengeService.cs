@@ -31,37 +31,37 @@ public class AuthChallengeService : BaseSqlService
         var id = Guid.NewGuid();
         var expiresAt = DateTimeOffset.UtcNow.Add(lifetime ?? TimeSpan.FromMinutes(5));
 
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         await connection.ExecuteAsync(
-            new CommandDefinition(@"
+            @"
                 INSERT INTO [dbo].[AuthChallenges] (
                     [Id], [Purpose], [UserId], [InviteId], [UserName], [DisplayName], [StateJson], [ExpiresAt], [CreatedAt]
                 )
                 VALUES (
                     @Id, @Purpose, @UserId, @InviteId, @UserName, @DisplayName, @StateJson, @ExpiresAt, SYSUTCDATETIME()
                 )",
-                new
-                {
-                    Id = id,
-                    Purpose = purpose,
-                    UserId = userId,
-                    InviteId = inviteId,
-                    UserName = userName,
-                    DisplayName = displayName,
-                    StateJson = stateJson,
-                    ExpiresAt = expiresAt
-                },
-                cancellationToken: cancellationToken));
+            new
+            {
+                Id = id,
+                Purpose = purpose,
+                UserId = userId,
+                InviteId = inviteId,
+                UserName = userName,
+                DisplayName = displayName,
+                StateJson = stateJson,
+                ExpiresAt = expiresAt,
+                cancellationToken
+            });
 
         if (ShouldRunPeriodicCleanup())
         {
             await connection.ExecuteAsync(
-                new CommandDefinition(@"
+                @"
                     DELETE TOP (500) FROM [dbo].[AuthChallenges]
                     WHERE [ExpiresAt] <= SYSUTCDATETIME()",
-                    cancellationToken: cancellationToken));
+                new { cancellationToken });
         }
 
         return id;
@@ -84,11 +84,11 @@ public class AuthChallengeService : BaseSqlService
         string expectedPurpose,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         return await connection.QuerySingleOrDefaultAsync<AuthChallengeRecord>(
-            new CommandDefinition(@"
+            @"
                 DELETE FROM [dbo].[AuthChallenges]
                 OUTPUT DELETED.[Id], DELETED.[Purpose], DELETED.[UserId], DELETED.[InviteId],
                        DELETED.[UserName], DELETED.[DisplayName], DELETED.[StateJson],
@@ -96,7 +96,6 @@ public class AuthChallengeService : BaseSqlService
                 WHERE [Id] = @Id
                   AND [Purpose] = @Purpose
                   AND [ExpiresAt] > SYSUTCDATETIME()",
-                new { Id = id, Purpose = expectedPurpose },
-                cancellationToken: cancellationToken));
+            new { Id = id, Purpose = expectedPurpose, cancellationToken });
     }
 }

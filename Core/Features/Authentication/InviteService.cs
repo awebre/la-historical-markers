@@ -62,11 +62,11 @@ public class InviteService : BaseSqlService
         var trimmedEmail = email.Trim();
         var id = Guid.NewGuid();
 
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         var record = await connection.QuerySingleAsync<InviteRecord>(
-            new CommandDefinition(@"
+            @"
                 INSERT INTO [dbo].[Invites] (
                     [Id], [Email], [TargetRole], [TargetUserId], [CreatedByUserId],
                     [CodeHash], [ResendCount], [SentAt], [ExpiresAt], [UsedAt], [RevokedAt], [CreatedAt]
@@ -79,14 +79,14 @@ public class InviteService : BaseSqlService
                     @Id, @Email, @TargetRole, NULL, @CreatedByUserId,
                     NULL, 0, NULL, NULL, NULL, NULL, SYSUTCDATETIME()
                 )",
-                new
-                {
-                    Id = id,
-                    Email = trimmedEmail,
-                    TargetRole = normalizedRole,
-                    CreatedByUserId = createdByUserId
-                },
-                cancellationToken: cancellationToken));
+            new
+            {
+                Id = id,
+                Email = trimmedEmail,
+                TargetRole = normalizedRole,
+                CreatedByUserId = createdByUserId,
+                cancellationToken
+            });
 
         await queueService.SendMessage(new InviteEmailQueueMessage { InviteId = id }, InviteQueueName);
 
@@ -95,18 +95,18 @@ public class InviteService : BaseSqlService
 
     public async Task<IReadOnlyList<InviteSummaryDto>> ListInvitesAsync(CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         var rows = await connection.QueryAsync<InviteRecord>(
-            new CommandDefinition(@"
+            @"
                 SELECT [Id], [Email], [TargetRole], [TargetUserId], [CreatedByUserId],
                        [CodeHash], [ResendCount], [SentAt], [ExpiresAt],
                        [UsedAt], [RevokedAt], [CreatedAt]
                 FROM [dbo].[Invites]
                 WHERE [TargetUserId] IS NULL
                 ORDER BY [CreatedAt] DESC",
-                cancellationToken: cancellationToken));
+            new { cancellationToken });
 
         var now = DateTimeOffset.UtcNow;
         return rows.Select(r => MapSummary(r, now)).ToList();
@@ -116,18 +116,17 @@ public class InviteService : BaseSqlService
         Guid inviteId,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         var invite = await connection.QuerySingleOrDefaultAsync<InviteRecord>(
-            new CommandDefinition(@"
+            @"
                 SELECT [Id], [Email], [TargetRole], [TargetUserId], [CreatedByUserId],
                        [CodeHash], [ResendCount], [SentAt], [ExpiresAt],
                        [UsedAt], [RevokedAt], [CreatedAt]
                 FROM [dbo].[Invites]
                 WHERE [Id] = @Id",
-                new { Id = inviteId },
-                cancellationToken: cancellationToken));
+            new { Id = inviteId, cancellationToken });
 
         if (invite is null)
         {
@@ -163,7 +162,7 @@ public class InviteService : BaseSqlService
 
         var cooldownSeconds = (int)ResendCooldown.TotalSeconds;
         var updated = await connection.QuerySingleOrDefaultAsync<InviteRecord>(
-            new CommandDefinition(@"
+            @"
                 UPDATE [dbo].[Invites]
                 SET [ResendCount] = [ResendCount] + 1,
                     [SentAt] = SYSUTCDATETIME()
@@ -177,8 +176,7 @@ public class InviteService : BaseSqlService
                   AND [RevokedAt] IS NULL
                   AND [ResendCount] < @MaxResendCount
                   AND ([SentAt] IS NULL OR [SentAt] <= DATEADD(SECOND, -@CooldownSeconds, SYSUTCDATETIME()))",
-                new { Id = inviteId, MaxResendCount, CooldownSeconds = cooldownSeconds },
-                cancellationToken: cancellationToken));
+            new { Id = inviteId, MaxResendCount, CooldownSeconds = cooldownSeconds, cancellationToken });
 
         if (updated is null)
         {
@@ -192,16 +190,15 @@ public class InviteService : BaseSqlService
 
     public async Task<bool> RevokeInviteAsync(Guid inviteId, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         var affected = await connection.ExecuteAsync(
-            new CommandDefinition(@"
+            @"
                 UPDATE [dbo].[Invites]
                 SET [RevokedAt] = SYSUTCDATETIME()
                 WHERE [Id] = @Id AND [UsedAt] IS NULL AND [RevokedAt] IS NULL",
-                new { Id = inviteId },
-                cancellationToken: cancellationToken));
+            new { Id = inviteId, cancellationToken });
 
         return affected > 0;
     }
@@ -219,11 +216,11 @@ public class InviteService : BaseSqlService
             ? AuthRoles.Admin
             : roles.FirstOrDefault() ?? AuthRoles.Moderator;
 
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         await connection.ExecuteAsync(
-            new CommandDefinition(@"
+            @"
                 INSERT INTO [dbo].[Invites] (
                     [Id], [Email], [TargetRole], [TargetUserId], [CreatedByUserId],
                     [CodeHash], [ResendCount], [SentAt], [ExpiresAt], [UsedAt], [RevokedAt], [CreatedAt]
@@ -232,19 +229,19 @@ public class InviteService : BaseSqlService
                     @Id, @Email, @TargetRole, @TargetUserId, @CreatedByUserId,
                     @CodeHash, 0, @SentAt, @ExpiresAt, NULL, NULL, @CreatedAt
                 )",
-                new
-                {
-                    Id = Guid.NewGuid(),
-                    Email = user.UserName,
-                    TargetRole = primaryRole,
-                    TargetUserId = user.Id,
-                    CreatedByUserId = user.Id,
-                    CodeHash = codeHash,
-                    SentAt = now,
-                    ExpiresAt = expiresAt,
-                    CreatedAt = now
-                },
-                cancellationToken: cancellationToken));
+            new
+            {
+                Id = Guid.NewGuid(),
+                Email = user.UserName,
+                TargetRole = primaryRole,
+                TargetUserId = user.Id,
+                CreatedByUserId = user.Id,
+                CodeHash = codeHash,
+                SentAt = now,
+                ExpiresAt = expiresAt,
+                CreatedAt = now,
+                cancellationToken
+            });
 
         return new DeviceLinkCodeResult(code, expiresAt);
     }
@@ -257,11 +254,11 @@ public class InviteService : BaseSqlService
         }
 
         var hash = HashInviteCode(rawCode);
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
-        return await connection.QuerySingleOrDefaultAsync<InviteRecord>(
-            new CommandDefinition(@"
+        return await connection.QueryFirstOrDefaultAsync<InviteRecord>(
+            @"
                 SELECT TOP (1) [Id], [Email], [TargetRole], [TargetUserId], [CreatedByUserId],
                        [CodeHash], [ResendCount], [SentAt], [ExpiresAt],
                        [UsedAt], [RevokedAt], [CreatedAt]
@@ -272,8 +269,7 @@ public class InviteService : BaseSqlService
                   AND [ExpiresAt] IS NOT NULL
                   AND [ExpiresAt] > SYSUTCDATETIME()
                 ORDER BY [CreatedAt] DESC",
-                new { CodeHash = hash },
-                cancellationToken: cancellationToken));
+            new { CodeHash = hash, cancellationToken });
     }
 
     public async Task<bool> ProcessInviteEmailAsync(
@@ -281,18 +277,17 @@ public class InviteService : BaseSqlService
         bool isLocalOrDevEmailBypass,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         var invite = await connection.QuerySingleOrDefaultAsync<InviteRecord>(
-            new CommandDefinition(@"
+            @"
                 SELECT [Id], [Email], [TargetRole], [TargetUserId], [CreatedByUserId],
                        [CodeHash], [ResendCount], [SentAt], [ExpiresAt],
                        [UsedAt], [RevokedAt], [CreatedAt]
                 FROM [dbo].[Invites]
                 WHERE [Id] = @Id",
-                new { Id = inviteId },
-                cancellationToken: cancellationToken));
+            new { Id = inviteId, cancellationToken });
 
         if (invite is null)
         {
@@ -312,20 +307,20 @@ public class InviteService : BaseSqlService
         var expiresAt = sentAt.Add(InviteLifetime);
 
         var updatedRows = await connection.ExecuteAsync(
-            new CommandDefinition(@"
+            @"
                 UPDATE [dbo].[Invites]
                 SET [CodeHash] = @CodeHash,
                     [SentAt] = @SentAt,
                     [ExpiresAt] = @ExpiresAt
                 WHERE [Id] = @Id AND [UsedAt] IS NULL AND [RevokedAt] IS NULL",
-                new
-                {
-                    Id = inviteId,
-                    CodeHash = codeHash,
-                    SentAt = sentAt,
-                    ExpiresAt = expiresAt
-                },
-                cancellationToken: cancellationToken));
+            new
+            {
+                Id = inviteId,
+                CodeHash = codeHash,
+                SentAt = sentAt,
+                ExpiresAt = expiresAt,
+                cancellationToken
+            });
 
         if (updatedRows == 0)
         {

@@ -41,17 +41,16 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
 
     public async Task<IdentityResult> CreateAsync(AppUser user, CancellationToken cancellationToken)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         try
         {
             await connection.ExecuteAsync(
-                new CommandDefinition(@"
+                @"
                     INSERT INTO [dbo].[Users] ([Id], [UserName], [DisplayName], [SecurityStamp], [IsActive], [CreatedAt])
                     VALUES (@Id, @UserName, @DisplayName, @SecurityStamp, @IsActive, @CreatedAt)",
-                    user,
-                    cancellationToken: cancellationToken));
+                new { user.Id, user.UserName, user.DisplayName, user.SecurityStamp, user.IsActive, user.CreatedAt, cancellationToken });
 
             return IdentityResult.Success;
         }
@@ -67,32 +66,30 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
 
     public async Task<IdentityResult> UpdateAsync(AppUser user, CancellationToken cancellationToken)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         await connection.ExecuteAsync(
-            new CommandDefinition(@"
+            @"
                 UPDATE [dbo].[Users]
                 SET [UserName] = @UserName,
                     [DisplayName] = @DisplayName,
                     [SecurityStamp] = @SecurityStamp,
                     [IsActive] = @IsActive
                 WHERE [Id] = @Id",
-                user,
-                cancellationToken: cancellationToken));
+            new { user.Id, user.UserName, user.DisplayName, user.SecurityStamp, user.IsActive, cancellationToken });
 
         return IdentityResult.Success;
     }
 
     public async Task<IdentityResult> DeleteAsync(AppUser user, CancellationToken cancellationToken)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         await connection.ExecuteAsync(
-            new CommandDefinition("DELETE FROM [dbo].[Users] WHERE [Id] = @Id",
-                new { user.Id },
-                cancellationToken: cancellationToken));
+            "DELETE FROM [dbo].[Users] WHERE [Id] = @Id",
+            new { user.Id, cancellationToken });
 
         return IdentityResult.Success;
     }
@@ -109,16 +106,15 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
 
     public async Task<AppUser?> FindByGuidAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         return await connection.QuerySingleOrDefaultAsync<AppUser>(
-            new CommandDefinition(@"
+            @"
                 SELECT [Id], [UserName], [DisplayName], [SecurityStamp], [IsActive], [CreatedAt]
                 FROM [dbo].[Users]
                 WHERE [Id] = @Id",
-                new { Id = id },
-                cancellationToken: cancellationToken));
+            new { Id = id, cancellationToken });
     }
 
     public async Task<AppUser?> FindByNameAsync(string normalizedUserName, CancellationToken cancellationToken)
@@ -128,21 +124,20 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
             return null;
         }
 
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         return await connection.QuerySingleOrDefaultAsync<AppUser>(
-            new CommandDefinition(@"
+            @"
                 SELECT [Id], [UserName], [DisplayName], [SecurityStamp], [IsActive], [CreatedAt]
                 FROM [dbo].[Users]
                 WHERE [UserName] = @UserName",
-                new { UserName = normalizedUserName.Trim() },
-                cancellationToken: cancellationToken));
+            new { UserName = normalizedUserName.Trim(), cancellationToken });
     }
 
     public async Task AddOrUpdatePasskeyAsync(AppUser user, UserPasskeyInfo passkey, CancellationToken cancellationToken)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
         await UpsertPasskeyAsync(connection, null, user.Id, passkey, cancellationToken);
     }
@@ -154,12 +149,7 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
         UserPasskeyInfo passkey,
         CancellationToken cancellationToken)
     {
-        var transports = passkey.Transports is { Length: > 0 }
-            ? string.Join(",", passkey.Transports)
-            : null;
-
-        await connection.ExecuteAsync(
-            new CommandDefinition(@"
+        await using var command = CredentialCommand(connection, transaction, @"
                 IF EXISTS (SELECT 1 FROM [dbo].[UserPasskeys] WHERE [CredentialId] = @CredentialId)
                 BEGIN
                     UPDATE [dbo].[UserPasskeys]
@@ -187,24 +177,28 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                         @IsUserVerified, @IsBackupEligible, @IsBackedUp,
                         @AttestationObject, @ClientDataJson, @Name, @CreatedAt, NULL
                     );
-                END",
-                new
-                {
-                    passkey.CredentialId,
-                    UserId = userId,
-                    passkey.PublicKey,
-                    SignCount = (long)passkey.SignCount,
-                    Transports = transports,
-                    passkey.IsUserVerified,
-                    passkey.IsBackupEligible,
-                    passkey.IsBackedUp,
-                    passkey.AttestationObject,
-                    passkey.ClientDataJson,
-                    passkey.Name,
-                    CreatedAt = passkey.CreatedAt == default ? DateTimeOffset.UtcNow : passkey.CreatedAt
-                },
-                transaction: transaction,
-                cancellationToken: cancellationToken));
+                END", passkey.CredentialId);
+        AddPasskeyParameters(command, userId, passkey, passkey.Name);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static void AddPasskeyParameters(SqlCommand command, Guid userId, UserPasskeyInfo passkey, string? name)
+    {
+        var transports = passkey.Transports is { Length: > 0 }
+            ? string.Join(",", passkey.Transports)
+            : null;
+
+        command.Parameters.Add("@UserId", SqlDbType.UniqueIdentifier).Value = userId;
+        command.Parameters.Add("@PublicKey", SqlDbType.VarBinary, -1).Value = passkey.PublicKey;
+        command.Parameters.Add("@SignCount", SqlDbType.BigInt).Value = (long)passkey.SignCount;
+        command.Parameters.Add("@Transports", SqlDbType.NVarChar, -1).Value = (object?)transports ?? DBNull.Value;
+        command.Parameters.Add("@IsUserVerified", SqlDbType.Bit).Value = passkey.IsUserVerified;
+        command.Parameters.Add("@IsBackupEligible", SqlDbType.Bit).Value = passkey.IsBackupEligible;
+        command.Parameters.Add("@IsBackedUp", SqlDbType.Bit).Value = passkey.IsBackedUp;
+        command.Parameters.Add("@AttestationObject", SqlDbType.VarBinary, -1).Value = passkey.AttestationObject;
+        command.Parameters.Add("@ClientDataJson", SqlDbType.VarBinary, -1).Value = passkey.ClientDataJson;
+        command.Parameters.Add("@Name", SqlDbType.NVarChar, 128).Value = (object?)name ?? DBNull.Value;
+        command.Parameters.Add("@CreatedAt", SqlDbType.DateTimeOffset).Value = passkey.CreatedAt == default ? DateTimeOffset.UtcNow : passkey.CreatedAt;
     }
 
     private static async Task InsertPasskeyOnlyAsync(
@@ -214,15 +208,11 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
         UserPasskeyInfo passkey,
         CancellationToken cancellationToken)
     {
-        var transports = passkey.Transports is { Length: > 0 }
-            ? string.Join(",", passkey.Transports)
-            : null;
         var truncatedName = string.IsNullOrWhiteSpace(passkey.Name)
             ? null
             : (passkey.Name.Trim().Length <= 128 ? passkey.Name.Trim() : passkey.Name.Trim()[..128]);
 
-        await connection.ExecuteAsync(
-            new CommandDefinition(@"
+        await using var command = CredentialCommand(connection, transaction, @"
                 INSERT INTO [dbo].[UserPasskeys] (
                     [CredentialId], [UserId], [PublicKey], [SignCount], [Transports],
                     [IsUserVerified], [IsBackupEligible], [IsBackedUp],
@@ -232,102 +222,107 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                     @CredentialId, @UserId, @PublicKey, @SignCount, @Transports,
                     @IsUserVerified, @IsBackupEligible, @IsBackedUp,
                     @AttestationObject, @ClientDataJson, @Name, @CreatedAt, NULL
-                )",
-                new
-                {
-                    passkey.CredentialId,
-                    UserId = userId,
-                    passkey.PublicKey,
-                    SignCount = (long)passkey.SignCount,
-                    Transports = transports,
-                    passkey.IsUserVerified,
-                    passkey.IsBackupEligible,
-                    passkey.IsBackedUp,
-                    passkey.AttestationObject,
-                    passkey.ClientDataJson,
-                    Name = truncatedName,
-                    CreatedAt = passkey.CreatedAt == default ? DateTimeOffset.UtcNow : passkey.CreatedAt
-                },
-                transaction: transaction,
-                cancellationToken: cancellationToken));
+                )", passkey.CredentialId);
+        AddPasskeyParameters(command, userId, passkey, truncatedName);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<IList<UserPasskeyInfo>> GetPasskeysAsync(AppUser user, CancellationToken cancellationToken)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         var rows = await connection.QueryAsync<PasskeyRow>(
-            new CommandDefinition(@"
+            @"
                 SELECT [CredentialId], [UserId], [PublicKey], [SignCount], [Transports],
                        [IsUserVerified], [IsBackupEligible], [IsBackedUp],
                        [AttestationObject], [ClientDataJson], [Name], [CreatedAt], [LastUsedAt]
                 FROM [dbo].[UserPasskeys]
                 WHERE [UserId] = @UserId
                 ORDER BY [CreatedAt] DESC",
-                new { UserId = user.Id },
-                cancellationToken: cancellationToken));
+            new { UserId = user.Id, cancellationToken });
 
         return rows.Select(MapToUserPasskeyInfo).ToList();
     }
 
     public async Task<AppUser?> FindByPasskeyIdAsync(byte[] credentialId, CancellationToken cancellationToken)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
-        return await connection.QuerySingleOrDefaultAsync<AppUser>(
-            new CommandDefinition(@"
+        await using var command = CredentialCommand(connection, null, @"
                 SELECT u.[Id], u.[UserName], u.[DisplayName], u.[SecurityStamp], u.[IsActive], u.[CreatedAt]
                 FROM [dbo].[Users] u
                 INNER JOIN [dbo].[UserPasskeys] p ON p.[UserId] = u.[Id]
-                WHERE p.[CredentialId] = @CredentialId",
-                new { CredentialId = credentialId },
-                cancellationToken: cancellationToken));
+                WHERE p.[CredentialId] = @CredentialId", credentialId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+        return new AppUser
+        {
+            Id = reader.GetGuid(0),
+            UserName = reader.GetString(1),
+            DisplayName = reader.GetString(2),
+            SecurityStamp = reader.GetString(3),
+            IsActive = reader.GetBoolean(4),
+            CreatedAt = reader.GetFieldValue<DateTimeOffset>(5)
+        };
     }
 
     public async Task<UserPasskeyInfo?> FindPasskeyAsync(AppUser user, byte[] credentialId, CancellationToken cancellationToken)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
-        var row = await connection.QuerySingleOrDefaultAsync<PasskeyRow>(
-            new CommandDefinition(@"
+        await using var command = CredentialCommand(connection, null, @"
                 SELECT [CredentialId], [UserId], [PublicKey], [SignCount], [Transports],
                        [IsUserVerified], [IsBackupEligible], [IsBackedUp],
                        [AttestationObject], [ClientDataJson], [Name], [CreatedAt], [LastUsedAt]
                 FROM [dbo].[UserPasskeys]
-                WHERE [UserId] = @UserId AND [CredentialId] = @CredentialId",
-                new { UserId = user.Id, CredentialId = credentialId },
-                cancellationToken: cancellationToken));
+                WHERE [UserId] = @UserId AND [CredentialId] = @CredentialId", credentialId);
+        command.Parameters.Add("@UserId", SqlDbType.UniqueIdentifier).Value = user.Id;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+        var row = new PasskeyRow
+        {
+            CredentialId = reader.GetFieldValue<byte[]>(0),
+            UserId = reader.GetGuid(1),
+            PublicKey = reader.GetFieldValue<byte[]>(2),
+            SignCount = reader.GetInt64(3),
+            Transports = reader.IsDBNull(4) ? null : reader.GetString(4),
+            IsUserVerified = reader.GetBoolean(5),
+            IsBackupEligible = reader.GetBoolean(6),
+            IsBackedUp = reader.GetBoolean(7),
+            AttestationObject = reader.GetFieldValue<byte[]>(8),
+            ClientDataJson = reader.GetFieldValue<byte[]>(9),
+            Name = reader.IsDBNull(10) ? null : reader.GetString(10),
+            CreatedAt = reader.GetFieldValue<DateTimeOffset>(11)
+        };
 
-        return row is null ? null : MapToUserPasskeyInfo(row);
+        return MapToUserPasskeyInfo(row);
     }
 
     public async Task RemovePasskeyAsync(AppUser user, byte[] credentialId, CancellationToken cancellationToken)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
-        await connection.ExecuteAsync(
-            new CommandDefinition(@"
+        await using var command = CredentialCommand(connection, null, @"
                 DELETE FROM [dbo].[UserPasskeys]
-                WHERE [UserId] = @UserId AND [CredentialId] = @CredentialId",
-                new { UserId = user.Id, CredentialId = credentialId },
-                cancellationToken: cancellationToken));
+                WHERE [UserId] = @UserId AND [CredentialId] = @CredentialId", credentialId);
+        command.Parameters.Add("@UserId", SqlDbType.UniqueIdentifier).Value = user.Id;
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<bool> DeletePasskeyForUserAsync(Guid userId, byte[] credentialId, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
-        var affected = await connection.ExecuteAsync(
-            new CommandDefinition(@"
+        await using var command = CredentialCommand(connection, null, @"
                 DELETE FROM [dbo].[UserPasskeys]
-                WHERE [UserId] = @UserId AND [CredentialId] = @CredentialId",
-                new { UserId = userId, CredentialId = credentialId },
-                cancellationToken: cancellationToken));
+                WHERE [UserId] = @UserId AND [CredentialId] = @CredentialId", credentialId);
+        command.Parameters.Add("@UserId", SqlDbType.UniqueIdentifier).Value = userId;
+        var affected = await command.ExecuteNonQueryAsync(cancellationToken);
 
         return affected > 0;
     }
@@ -337,29 +332,25 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
         byte[] credentialId,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
         try
         {
             var totalCount = await connection.ExecuteScalarAsync<int>(
-                new CommandDefinition(@"
+                @"
                     SELECT COUNT(1)
                     FROM [dbo].[UserPasskeys] WITH (UPDLOCK, HOLDLOCK)
                     WHERE [UserId] = @UserId",
-                    new { UserId = userId },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                new { UserId = userId, cancellationToken }, transaction);
 
-            var exists = await connection.ExecuteScalarAsync<int>(
-                new CommandDefinition(@"
+            await using var existsCommand = CredentialCommand(connection, transaction, @"
                     SELECT COUNT(1)
                     FROM [dbo].[UserPasskeys]
-                    WHERE [UserId] = @UserId AND [CredentialId] = @CredentialId",
-                    new { UserId = userId, CredentialId = credentialId },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken)) > 0;
+                    WHERE [UserId] = @UserId AND [CredentialId] = @CredentialId", credentialId);
+            existsCommand.Parameters.Add("@UserId", SqlDbType.UniqueIdentifier).Value = userId;
+            var exists = (int)(await existsCommand.ExecuteScalarAsync(cancellationToken))! > 0;
 
             if (!exists)
             {
@@ -374,8 +365,7 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
             }
 
             // Atomically delete the passkey, revoke sessions created by it, and revoke open device-link codes (Low 1 & 2).
-            await connection.ExecuteAsync(
-                new CommandDefinition(@"
+            await using var command = CredentialCommand(connection, transaction, @"
                     DELETE FROM [dbo].[UserPasskeys]
                     WHERE [UserId] = @UserId AND [CredentialId] = @CredentialId;
 
@@ -389,10 +379,9 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                     SET [RevokedAt] = SYSUTCDATETIME()
                     WHERE [TargetUserId] = @UserId
                       AND [UsedAt] IS NULL
-                      AND [RevokedAt] IS NULL;",
-                    new { UserId = userId, CredentialId = credentialId },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                      AND [RevokedAt] IS NULL;", credentialId);
+            command.Parameters.Add("@UserId", SqlDbType.UniqueIdentifier).Value = userId;
+            await command.ExecuteNonQueryAsync(cancellationToken);
 
             await transaction.CommitAsync(cancellationToken);
             return DeletePasskeyOutcome.Deleted;
@@ -406,21 +395,19 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
 
     public async Task<bool> DeactivateUserAsync(Guid userId, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
         try
         {
             var affected = await connection.ExecuteAsync(
-                new CommandDefinition(@"
+                @"
                     UPDATE [dbo].[Users]
                     SET [IsActive] = 0,
                         [SecurityStamp] = @SecurityStamp
                     WHERE [Id] = @UserId",
-                    new { UserId = userId, SecurityStamp = Guid.NewGuid().ToString("N") },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                new { UserId = userId, SecurityStamp = Guid.NewGuid().ToString("N"), cancellationToken }, transaction);
 
             if (affected == 0)
             {
@@ -429,7 +416,7 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
             }
 
             await connection.ExecuteAsync(
-                new CommandDefinition(@"
+                @"
                     UPDATE [dbo].[UserSessions]
                     SET [RevokedAt] = SYSUTCDATETIME()
                     WHERE [UserId] = @UserId AND [RevokedAt] IS NULL;
@@ -439,9 +426,7 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                     WHERE ([CreatedByUserId] = @UserId OR [TargetUserId] = @UserId)
                       AND [UsedAt] IS NULL
                       AND [RevokedAt] IS NULL;",
-                    new { UserId = userId },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                new { UserId = userId, cancellationToken }, transaction);
 
             await transaction.CommitAsync(cancellationToken);
             return true;
@@ -455,30 +440,28 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
 
     public async Task<int> CountPasskeysAsync(Guid userId, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         return await connection.ExecuteScalarAsync<int>(
-            new CommandDefinition("SELECT COUNT(1) FROM [dbo].[UserPasskeys] WHERE [UserId] = @UserId",
-                new { UserId = userId },
-                cancellationToken: cancellationToken));
+            "SELECT COUNT(1) FROM [dbo].[UserPasskeys] WHERE [UserId] = @UserId",
+            new { UserId = userId, cancellationToken });
     }
 
     public async Task<IReadOnlyList<PasskeySummaryDto>> GetPasskeySummariesAsync(Guid userId, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         var rows = await connection.QueryAsync<PasskeyRow>(
-            new CommandDefinition(@"
+            @"
                 SELECT [CredentialId], [UserId], [PublicKey], [SignCount], [Transports],
                        [IsUserVerified], [IsBackupEligible], [IsBackedUp],
                        [AttestationObject], [ClientDataJson], [Name], [CreatedAt], [LastUsedAt]
                 FROM [dbo].[UserPasskeys]
                 WHERE [UserId] = @UserId
                 ORDER BY [CreatedAt] DESC",
-                new { UserId = userId },
-                cancellationToken: cancellationToken));
+            new { UserId = userId, cancellationToken });
 
         return rows.Select(r => new PasskeySummaryDto(
             PasskeyOriginValidator.Base64UrlEncode(r.CredentialId),
@@ -496,11 +479,10 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
         bool isBackedUp,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
-        await connection.ExecuteAsync(
-            new CommandDefinition(@"
+        await using var command = CredentialCommand(connection, null, @"
                 UPDATE [dbo].[UserPasskeys]
                 SET [SignCount] = CASE
                         WHEN @SignCount > [SignCount] THEN @SignCount
@@ -509,30 +491,25 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                     [IsUserVerified] = @IsUserVerified,
                     [IsBackedUp] = @IsBackedUp,
                     [LastUsedAt] = SYSUTCDATETIME()
-                WHERE [CredentialId] = @CredentialId",
-                new
-                {
-                    CredentialId = credentialId,
-                    SignCount = (long)signCount,
-                    IsUserVerified = isUserVerified,
-                    IsBackedUp = isBackedUp
-                },
-                cancellationToken: cancellationToken));
+                WHERE [CredentialId] = @CredentialId", credentialId);
+        command.Parameters.Add("@SignCount", SqlDbType.BigInt).Value = (long)signCount;
+        command.Parameters.Add("@IsUserVerified", SqlDbType.Bit).Value = isUserVerified;
+        command.Parameters.Add("@IsBackedUp", SqlDbType.Bit).Value = isBackedUp;
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<string>> GetRolesAsync(Guid userId, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         var roles = await connection.QueryAsync<string>(
-            new CommandDefinition(@"
+            @"
                 SELECT [Role]
                 FROM [dbo].[UserRoles]
                 WHERE [UserId] = @UserId
                 ORDER BY [Role]",
-                new { UserId = userId },
-                cancellationToken: cancellationToken));
+            new { UserId = userId, cancellationToken });
 
         return roles.ToList();
     }
@@ -547,11 +524,11 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
             return false;
         }
 
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         return await connection.ExecuteScalarAsync<int>(
-            new CommandDefinition(@"
+            @"
                 SELECT CASE WHEN EXISTS (
                     SELECT 1
                     FROM [dbo].[Users] u
@@ -560,23 +537,21 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                       AND u.[IsActive] = 1
                       AND r.[Role] IN @Roles
                 ) THEN 1 ELSE 0 END",
-                new { UserId = userId, Roles = allowedRoles },
-                cancellationToken: cancellationToken)) == 1;
+            new { UserId = userId, Roles = allowedRoles, cancellationToken }) == 1;
     }
 
     public async Task AddRoleAsync(Guid userId, string role, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         await connection.ExecuteAsync(
-            new CommandDefinition(@"
+            @"
                 IF NOT EXISTS (SELECT 1 FROM [dbo].[UserRoles] WHERE [UserId] = @UserId AND [Role] = @Role)
                 BEGIN
                     INSERT INTO [dbo].[UserRoles] ([UserId], [Role]) VALUES (@UserId, @Role);
                 END",
-                new { UserId = userId, Role = role },
-                cancellationToken: cancellationToken));
+            new { UserId = userId, Role = role, cancellationToken });
     }
 
     public async Task<(bool Success, string? Error, AppUser? User, IReadOnlyList<string> Roles)> CompletePasskeyRegistrationAsync(
@@ -584,7 +559,7 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
         UserPasskeyInfo passkey,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
@@ -595,7 +570,7 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
             if (challenge.InviteId.HasValue)
             {
                 var invite = await connection.QuerySingleOrDefaultAsync<InviteRecord>(
-                    new CommandDefinition(@"
+                    @"
                         UPDATE [dbo].[Invites]
                         SET [UsedAt] = SYSUTCDATETIME()
                         OUTPUT INSERTED.[Id], INSERTED.[Email], INSERTED.[TargetRole], INSERTED.[TargetUserId],
@@ -607,9 +582,7 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                           AND [RevokedAt] IS NULL
                           AND [ExpiresAt] IS NOT NULL
                           AND [ExpiresAt] > SYSUTCDATETIME()",
-                        new { InviteId = challenge.InviteId.Value },
-                        transaction: transaction,
-                        cancellationToken: cancellationToken));
+                    new { InviteId = challenge.InviteId.Value, cancellationToken }, transaction);
 
                 if (invite is null)
                 {
@@ -620,13 +593,11 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                 if (invite.TargetUserId.HasValue)
                 {
                     var existing = await connection.QuerySingleOrDefaultAsync<AppUser>(
-                        new CommandDefinition(@"
+                        @"
                             SELECT [Id], [UserName], [DisplayName], [SecurityStamp], [IsActive], [CreatedAt]
                             FROM [dbo].[Users]
                             WHERE [Id] = @Id AND [IsActive] = 1",
-                            new { Id = invite.TargetUserId.Value },
-                            transaction: transaction,
-                            cancellationToken: cancellationToken));
+                        new { Id = invite.TargetUserId.Value, cancellationToken }, transaction);
 
                     if (existing is null)
                     {
@@ -655,12 +626,10 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                     try
                     {
                         await connection.ExecuteAsync(
-                            new CommandDefinition(@"
+                            @"
                                 INSERT INTO [dbo].[Users] ([Id], [UserName], [DisplayName], [SecurityStamp], [IsActive], [CreatedAt])
                                 VALUES (@Id, @UserName, @DisplayName, @SecurityStamp, @IsActive, @CreatedAt)",
-                                user,
-                                transaction: transaction,
-                                cancellationToken: cancellationToken));
+                            new { user.Id, user.UserName, user.DisplayName, user.SecurityStamp, user.IsActive, user.CreatedAt, cancellationToken }, transaction);
                     }
                     catch (SqlException ex) when (ex.Number is 2627 or 2601)
                     {
@@ -669,14 +638,12 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                     }
 
                     await connection.ExecuteAsync(
-                        new CommandDefinition(@"
+                        @"
                             IF NOT EXISTS (SELECT 1 FROM [dbo].[UserRoles] WHERE [UserId] = @UserId AND [Role] = @Role)
                             BEGIN
                                 INSERT INTO [dbo].[UserRoles] ([UserId], [Role]) VALUES (@UserId, @Role);
                             END",
-                            new { UserId = user.Id, Role = invite.TargetRole },
-                            transaction: transaction,
-                            cancellationToken: cancellationToken));
+                        new { UserId = user.Id, Role = invite.TargetRole, cancellationToken }, transaction);
                 }
             }
             else
@@ -688,13 +655,11 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                 }
 
                 var existing = await connection.QuerySingleOrDefaultAsync<AppUser>(
-                    new CommandDefinition(@"
+                    @"
                         SELECT [Id], [UserName], [DisplayName], [SecurityStamp], [IsActive], [CreatedAt]
                         FROM [dbo].[Users]
                         WHERE [Id] = @Id AND [IsActive] = 1",
-                        new { Id = challenge.UserId.Value },
-                        transaction: transaction,
-                        cancellationToken: cancellationToken));
+                    new { Id = challenge.UserId.Value, cancellationToken }, transaction);
 
                 if (existing is null)
                 {
@@ -716,10 +681,8 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
             }
 
             var roles = (await connection.QueryAsync<string>(
-                new CommandDefinition("SELECT [Role] FROM [dbo].[UserRoles] WHERE [UserId] = @UserId ORDER BY [Role]",
-                    new { UserId = user.Id },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken))).ToList();
+                "SELECT [Role] FROM [dbo].[UserRoles] WHERE [UserId] = @UserId ORDER BY [Role]",
+                new { UserId = user.Id, cancellationToken }, transaction)).ToList();
 
             await transaction.CommitAsync(cancellationToken);
             return (true, null, user, roles);
@@ -737,20 +700,18 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
         string role,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
         try
         {
             var user = await connection.QuerySingleOrDefaultAsync<AppUser>(
-                new CommandDefinition(@"
+                @"
                     SELECT [Id], [UserName], [DisplayName], [SecurityStamp], [IsActive], [CreatedAt]
                     FROM [dbo].[Users]
                     WHERE [UserName] = @UserName",
-                    new { UserName = userName },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                new { UserName = userName, cancellationToken }, transaction);
 
             if (user is not null)
             {
@@ -761,10 +722,8 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                 }
 
                 var passkeyCount = await connection.ExecuteScalarAsync<int>(
-                    new CommandDefinition("SELECT COUNT(1) FROM [dbo].[UserPasskeys] WHERE [UserId] = @UserId",
-                        new { UserId = user.Id },
-                        transaction: transaction,
-                        cancellationToken: cancellationToken));
+                    "SELECT COUNT(1) FROM [dbo].[UserPasskeys] WHERE [UserId] = @UserId",
+                    new { UserId = user.Id, cancellationToken }, transaction);
 
                 if (passkeyCount > 0)
                 {
@@ -785,29 +744,23 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                 };
 
                 await connection.ExecuteAsync(
-                    new CommandDefinition(@"
+                    @"
                         INSERT INTO [dbo].[Users] ([Id], [UserName], [DisplayName], [SecurityStamp], [IsActive], [CreatedAt])
                         VALUES (@Id, @UserName, @DisplayName, @SecurityStamp, @IsActive, @CreatedAt)",
-                        user,
-                        transaction: transaction,
-                        cancellationToken: cancellationToken));
+                    new { user.Id, user.UserName, user.DisplayName, user.SecurityStamp, user.IsActive, user.CreatedAt, cancellationToken }, transaction);
             }
 
             await connection.ExecuteAsync(
-                new CommandDefinition(@"
+                @"
                     IF NOT EXISTS (SELECT 1 FROM [dbo].[UserRoles] WHERE [UserId] = @UserId AND [Role] = @Role)
                     BEGIN
                         INSERT INTO [dbo].[UserRoles] ([UserId], [Role]) VALUES (@UserId, @Role);
                     END",
-                    new { UserId = user.Id, Role = role },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                new { UserId = user.Id, Role = role, cancellationToken }, transaction);
 
             var roles = (await connection.QueryAsync<string>(
-                new CommandDefinition("SELECT [Role] FROM [dbo].[UserRoles] WHERE [UserId] = @UserId ORDER BY [Role]",
-                    new { UserId = user.Id },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken))).ToList();
+                "SELECT [Role] FROM [dbo].[UserRoles] WHERE [UserId] = @UserId ORDER BY [Role]",
+                new { UserId = user.Id, cancellationToken }, transaction)).ToList();
 
             await transaction.CommitAsync(cancellationToken);
             return (true, null, user, roles);
@@ -840,7 +793,7 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
             ? Array.Empty<string>()
             : transports.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    private sealed class PasskeyRow
+    internal sealed class PasskeyRow
     {
         public byte[] CredentialId { get; set; } = Array.Empty<byte>();
         public Guid UserId { get; set; }

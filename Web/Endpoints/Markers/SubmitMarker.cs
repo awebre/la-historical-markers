@@ -1,19 +1,19 @@
 using FastEndpoints;
 using FluentValidation;
+using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Features.Markers;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
-using MediatR;
 
 namespace LAHistoricalMarkers.Web.Endpoints.Markers;
 
 public class SubmitMarker : PublicApiEndpoint<SubmitMarkerRequest, PendingSubmissionDto>
 {
-    private readonly IMediator mediator;
+    private readonly SubmitMarkerRequestHandler handler;
 
     public SubmitMarker(
-        IMediator mediator)
+        SubmitMarkerRequestHandler handler)
     {
-        this.mediator = mediator;
+        this.handler = handler;
     }
 
     public override void Configure()
@@ -26,7 +26,7 @@ public class SubmitMarker : PublicApiEndpoint<SubmitMarkerRequest, PendingSubmis
     {
         try
         {
-            var result = await mediator.Send(req, ct);
+            var result = await handler.Send(req, ct);
             await Send.OkAsync(result, ct);
         }
         catch (DuplicateMarkerPhotoException ex)

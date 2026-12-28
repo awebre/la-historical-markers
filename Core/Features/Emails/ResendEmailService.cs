@@ -1,3 +1,4 @@
+using LaHistoricalMarkers.Core.Infrastructure;
 using System;
 using System.Linq;
 using System.Net.Http;
@@ -62,7 +63,7 @@ public sealed class ResendEmailService : IEmailService
 
         using var request = new HttpRequestMessage(HttpMethod.Post, ResendEmailsEndpoint)
         {
-            Content = JsonContent.Create(payload)
+            Content = JsonContent.Create(payload, MessageJsonContext.Default.ResendEmailRequest)
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 
@@ -81,7 +82,7 @@ public sealed class ResendEmailService : IEmailService
         return false;
     }
 
-    private sealed class ResendEmailRequest
+    internal sealed class ResendEmailRequest
     {
         [JsonPropertyName("from")]
         public string From { get; set; } = string.Empty;

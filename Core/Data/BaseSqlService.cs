@@ -1,60 +1,22 @@
-using System.Collections.Generic;
+using System;
 using System.Data;
-using System.Threading.Tasks;
-using Dapper;
 using Microsoft.Data.SqlClient;
+
+[module: Dapper.DapperAot]
 
 namespace LaHistoricalMarkers.Core.Data;
 
-public class BaseSqlService
+public class BaseSqlService(IConnectionStringProvider connectionProvider)
 {
-    private readonly string connectionString;
-    public BaseSqlService(IConnectionStringProvider connectionProvider)
-    {
-        connectionString = connectionProvider.GetConnectionString();
-    }
+    public SqlConnection GetConnection() => new(connectionProvider.GetConnectionString());
 
-    public IDbConnection GetConnection()
+    // Dapper.AOT #226 expands byte arrays as collections. Keep binary input parameters
+    // on SqlClient, including the nullable credential on older refresh sessions.
+    protected static SqlCommand CredentialCommand(IDbConnection connection, IDbTransaction? transaction,
+        string sql, byte[]? credentialId)
     {
-        return new SqlConnection(connectionString);
-    }
-
-    protected async Task<IEnumerable<T>> QueryAsync<T>(string sql, object param)
-    {
-        using var connection = GetConnection();
-        connection.Open();
-        using var transaction = connection.BeginTransaction();
-        var result = await connection.QueryAsync<T>(sql, param, transaction);
-        transaction.Commit();
-        return result;
-    }
-
-    protected async Task<T> QuerySingleAsync<T>(string sql, object param)
-    {
-        using var connection = GetConnection();
-        connection.Open();
-        using var transaction = connection.BeginTransaction();
-        var result = await connection.QuerySingleAsync<T>(sql, param, transaction);
-        transaction.Commit();
-        return result;
-    }
-
-    protected async Task<T> QuerySingleOrDefaultAsync<T>(string sql, object param)
-    {
-        using var connection = GetConnection();
-        connection.Open();
-        using var transaction = connection.BeginTransaction();
-        var result = await connection.QuerySingleOrDefaultAsync<T>(sql, param, transaction);
-        transaction.Commit();
-        return result;
-    }
-
-    protected async Task ExecuteAsync(string sql, object param)
-    {
-        using var connection = GetConnection();
-        connection.Open();
-        using var transaction = connection.BeginTransaction();
-        var result = await connection.ExecuteAsync(sql, param, transaction);
-        transaction.Commit();
+        var command = new SqlCommand(sql, (SqlConnection)connection, (SqlTransaction?)transaction);
+        command.Parameters.Add("@CredentialId", SqlDbType.VarBinary, -1).Value = (object?)credentialId ?? DBNull.Value;
+        return command;
     }
 }

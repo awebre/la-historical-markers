@@ -1,26 +1,46 @@
-version: "3.9"
 services:
+  migrator:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: ./Migrator/Dockerfile
+    environment:
+      - ConnectionStrings__DefaultConnection
+
   api:
+    platform: linux/amd64
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
     build:
       context: .
       dockerfile: ./Web/Dockerfile
     ports:
-      - "127.0.0.1:5001:80"
-      - "127.0.0.1:5002:443"
+      - "127.0.0.1:5001:8080"
+      - "127.0.0.1:5002:8443"
     environment:
-      - ASPNETCORE_URLS=https://+;http://+
+      - ASPNETCORE_URLS=https://+:8443;http://+:8080
+      - ConnectionStrings__DefaultConnection
       - ASPNETCORE_ENVIRONMENT=local
       - ASPNETCORE_Kestrel__Certificates__Default__Path=/https/aspnet.pfx
       - ASPNETCORE_Kestrel__Certificates__Default__Password=password
     volumes:
-      - "./dev-certs:/https"
+      - "./dev-certs:/https:ro"
+      - "./Web/appsettings.local.json:/app/appsettings.local.json:ro"
 
   approvalqueue:
+    platform: linux/amd64
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+    volumes:
+      - "./QueueWorkers/appsettings.local.json:/app/appsettings.local.json:ro"
     build:
       context: .
       dockerfile: ./QueueWorkers/Dockerfile
     environment:
       - DOTNET_ENVIRONMENT=local
+      - ConnectionStrings__DefaultConnection
   # sql:
   #   image: mcr.microsoft.com/mssql/server:2022-latest
   #   ports:

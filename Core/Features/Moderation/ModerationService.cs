@@ -79,20 +79,18 @@ public class ModerationService : BaseSqlService
 
     public async Task<ApprovalResultType> ApproveOrRejectAsModeratorAsync(bool approved, int markerId, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
         try
         {
             await connection.ExecuteAsync(
-                new CommandDefinition(@"
+                @"
                     UPDATE [dbo].[Marker]
                     SET [IsApproved] = @approved
                     WHERE [Id] = @markerId",
-                    new { approved, markerId },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                new { approved, markerId, cancellationToken }, transaction);
 
             await authService.RevokeOtpsForMarkerAsync(markerId, transaction);
             await transaction.CommitAsync(cancellationToken);
@@ -125,43 +123,42 @@ public class ModerationService : BaseSqlService
 
     public async Task<int> RecordMarkerReportAsync(int markerId, string reportText, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         return await connection.QuerySingleAsync<int>(
-            new CommandDefinition(@"
+            @"
                 INSERT INTO [dbo].[MarkerReports] ([MarkerId], [ReportText], [CreatedAt])
                 OUTPUT INSERTED.[Id]
                 VALUES (@MarkerId, @ReportText, SYSUTCDATETIME())",
-                new { MarkerId = markerId, ReportText = reportText },
-                cancellationToken: cancellationToken));
+            new { MarkerId = markerId, ReportText = reportText, cancellationToken });
     }
 
     public async Task<int> RecordUserFeedbackAsync(string? email, string feedbackText, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         return await connection.QuerySingleAsync<int>(
-            new CommandDefinition(@"
+            @"
                 INSERT INTO [dbo].[UserFeedback] ([Email], [FeedbackText], [CreatedAt], [IsReviewed])
                 OUTPUT INSERTED.[Id]
                 VALUES (@Email, @FeedbackText, SYSUTCDATETIME(), 0)",
-                new
-                {
-                    Email = string.IsNullOrWhiteSpace(email) ? null : email.Trim(),
-                    FeedbackText = feedbackText
-                },
-                cancellationToken: cancellationToken));
+            new
+            {
+                Email = string.IsNullOrWhiteSpace(email) ? null : email.Trim(),
+                FeedbackText = feedbackText,
+                cancellationToken
+            });
     }
 
     public async Task<List<MarkerDto>> GetPendingMarkersAsync(CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         var markers = (await connection.QueryAsync<MarkerDto>(
-            new CommandDefinition(@"
+            @"
                 SELECT [Id]
                     ,[Name]
                     ,[Description]
@@ -174,7 +171,7 @@ public class ModerationService : BaseSqlService
                 FROM [dbo].[Marker]
                 WHERE [IsApproved] = 0
                 ORDER BY [CreatedTimestamp] DESC",
-                cancellationToken: cancellationToken))).ToList();
+            new { cancellationToken })).ToList();
 
         if (markers.Count == 0)
         {
@@ -183,12 +180,11 @@ public class ModerationService : BaseSqlService
 
         var markerIds = markers.Select(m => m.Id).ToArray();
         var photos = (await connection.QueryAsync<MarkerPhotoDto>(
-            new CommandDefinition(@"
+            @"
                 SELECT [FileGuid], [MarkerId]
                 FROM [dbo].[MarkerPhotos]
                 WHERE [MarkerId] IN @MarkerIds",
-                new { MarkerIds = markerIds },
-                cancellationToken: cancellationToken))).ToLookup(p => p.MarkerId);
+            new { MarkerIds = markerIds, cancellationToken })).ToLookup(p => p.MarkerId);
 
         foreach (var marker in markers)
         {
@@ -205,23 +201,19 @@ public class ModerationService : BaseSqlService
     {
         var candidateGuids = new HashSet<Guid>();
 
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
         try
         {
             var legacyImageFileName = await connection.QuerySingleOrDefaultAsync<string?>(
-                new CommandDefinition("SELECT [ImageFileName] FROM [dbo].[Marker] WHERE [Id] = @MarkerId",
-                    new { MarkerId = markerId },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                "SELECT [ImageFileName] FROM [dbo].[Marker] WHERE [Id] = @MarkerId",
+                new { MarkerId = markerId, cancellationToken }, transaction);
 
             var exists = await connection.ExecuteScalarAsync<int>(
-                new CommandDefinition("SELECT COUNT(1) FROM [dbo].[Marker] WHERE [Id] = @MarkerId",
-                    new { MarkerId = markerId },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                "SELECT COUNT(1) FROM [dbo].[Marker] WHERE [Id] = @MarkerId",
+                new { MarkerId = markerId, cancellationToken }, transaction);
 
             if (exists == 0)
             {
@@ -230,10 +222,8 @@ public class ModerationService : BaseSqlService
             }
 
             var photoGuids = (await connection.QueryAsync<string>(
-                new CommandDefinition("SELECT [FileGuid] FROM [dbo].[MarkerPhotos] WHERE [MarkerId] = @MarkerId",
-                    new { MarkerId = markerId },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken))).ToList();
+                "SELECT [FileGuid] FROM [dbo].[MarkerPhotos] WHERE [MarkerId] = @MarkerId",
+                new { MarkerId = markerId, cancellationToken }, transaction)).ToList();
 
             foreach (var raw in photoGuids.Append(legacyImageFileName))
             {
@@ -252,16 +242,12 @@ public class ModerationService : BaseSqlService
             await authService.RevokeOtpsForMarkerAsync(markerId, transaction);
 
             await connection.ExecuteAsync(
-                new CommandDefinition("DELETE FROM [dbo].[MarkerPhotos] WHERE [MarkerId] = @MarkerId",
-                    new { MarkerId = markerId },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                "DELETE FROM [dbo].[MarkerPhotos] WHERE [MarkerId] = @MarkerId",
+                new { MarkerId = markerId, cancellationToken }, transaction);
 
             await connection.ExecuteAsync(
-                new CommandDefinition("DELETE FROM [dbo].[Marker] WHERE [Id] = @MarkerId",
-                    new { MarkerId = markerId },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                "DELETE FROM [dbo].[Marker] WHERE [Id] = @MarkerId",
+                new { MarkerId = markerId, cancellationToken }, transaction);
 
             // H-A: Only delete blobs that are no longer referenced by ANY remaining marker.
             var safeToDelete = new List<Guid>();
@@ -269,15 +255,13 @@ public class ModerationService : BaseSqlService
             {
                 var forms = new[] { guid.ToString("D"), $"{guid:D}.png", guid.ToString("N") };
                 var stillReferenced = await connection.ExecuteScalarAsync<int>(
-                    new CommandDefinition(@"
+                    @"
                         SELECT CASE
                             WHEN EXISTS (SELECT 1 FROM [dbo].[MarkerPhotos] WHERE [FileGuid] IN @Forms)
                               OR EXISTS (SELECT 1 FROM [dbo].[Marker] WHERE [ImageFileName] IN @Forms)
                             THEN 1 ELSE 0
                         END",
-                        new { Forms = forms },
-                        transaction: transaction,
-                        cancellationToken: cancellationToken)) == 1;
+                    new { Forms = forms, cancellationToken }, transaction) == 1;
 
                 if (!stillReferenced)
                 {
@@ -313,79 +297,65 @@ public class ModerationService : BaseSqlService
 
     public async Task<List<MarkerReportDto>> GetMarkerReportsAsync(bool includeResolved, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
-        var sql = includeResolved
-            ? @"
+        const string sql = @"
                 SELECT r.[Id], r.[MarkerId], m.[Name] AS [MarkerName], r.[ReportText],
                        r.[CreatedAt], r.[ResolvedAt], r.[ResolvedByUserId]
                 FROM [dbo].[MarkerReports] r
                 INNER JOIN [dbo].[Marker] m ON m.[Id] = r.[MarkerId]
-                ORDER BY r.[CreatedAt] DESC"
-            : @"
-                SELECT r.[Id], r.[MarkerId], m.[Name] AS [MarkerName], r.[ReportText],
-                       r.[CreatedAt], r.[ResolvedAt], r.[ResolvedByUserId]
-                FROM [dbo].[MarkerReports] r
-                INNER JOIN [dbo].[Marker] m ON m.[Id] = r.[MarkerId]
-                WHERE r.[ResolvedAt] IS NULL
+                WHERE @includeResolved = 1 OR r.[ResolvedAt] IS NULL
                 ORDER BY r.[CreatedAt] DESC";
 
         return (await connection.QueryAsync<MarkerReportDto>(
-            new CommandDefinition(sql, cancellationToken: cancellationToken))).ToList();
+            sql, new { includeResolved, cancellationToken })).ToList();
     }
 
     public async Task<bool> ResolveMarkerReportAsync(int reportId, Guid resolvedByUserId, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         var affected = await connection.ExecuteAsync(
-            new CommandDefinition(@"
+            @"
                 UPDATE [dbo].[MarkerReports]
                 SET [ResolvedAt] = COALESCE([ResolvedAt], SYSUTCDATETIME()),
                     [ResolvedByUserId] = COALESCE([ResolvedByUserId], @ResolvedByUserId)
                 WHERE [Id] = @Id",
-                new { Id = reportId, ResolvedByUserId = resolvedByUserId },
-                cancellationToken: cancellationToken));
+            new { Id = reportId, ResolvedByUserId = resolvedByUserId, cancellationToken });
 
         return affected > 0;
     }
 
     public async Task<List<FeedbackItemDto>> GetUserFeedbackAsync(bool includeReviewed, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
-        var sql = includeReviewed
-            ? @"
+        const string sql = @"
                 SELECT [Id], [Email], [FeedbackText], [CreatedAt], [IsReviewed], [ReviewedAt], [ReviewedByUserId]
                 FROM [dbo].[UserFeedback]
-                ORDER BY [CreatedAt] DESC"
-            : @"
-                SELECT [Id], [Email], [FeedbackText], [CreatedAt], [IsReviewed], [ReviewedAt], [ReviewedByUserId]
-                FROM [dbo].[UserFeedback]
-                WHERE [IsReviewed] = 0
+                WHERE @includeReviewed = 1 OR [IsReviewed] = 0
                 ORDER BY [CreatedAt] DESC";
 
         return (await connection.QueryAsync<FeedbackItemDto>(
-            new CommandDefinition(sql, cancellationToken: cancellationToken))).ToList();
+            sql, new { includeReviewed, cancellationToken })).ToList();
     }
 
     public async Task<bool> ReviewUserFeedbackAsync(int feedbackId, Guid reviewedByUserId, CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         var affected = await connection.ExecuteAsync(
-            new CommandDefinition(@"
+            @"
                 UPDATE [dbo].[UserFeedback]
                 SET [IsReviewed] = 1,
                     [ReviewedAt] = COALESCE([ReviewedAt], SYSUTCDATETIME()),
                     [ReviewedByUserId] = COALESCE([ReviewedByUserId], @ReviewedByUserId)
                 WHERE [Id] = @Id",
-                new { Id = feedbackId, ReviewedByUserId = reviewedByUserId },
-                cancellationToken: cancellationToken));
+            new { Id = feedbackId, ReviewedByUserId = reviewedByUserId, cancellationToken });
 
         return affected > 0;
     }

@@ -1,16 +1,16 @@
+using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Features.Markers;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
-using MediatR;
 
 namespace LAHistoricalMarkers.Web.Endpoints.Markers;
 
 public class GetMarkerById : PublicApiEndpoint<GetMarkerByIdRequest, MarkerDto>
 {
-    private readonly IMediator mediator;
+    private readonly GetMarkerByIdRequestHandler handler;
 
-    public GetMarkerById(IMediator mediator)
+    public GetMarkerById(GetMarkerByIdRequestHandler handler)
     {
-        this.mediator = mediator;
+        this.handler = handler;
     }
 
     public override void Configure()
@@ -21,6 +21,6 @@ public class GetMarkerById : PublicApiEndpoint<GetMarkerByIdRequest, MarkerDto>
 
     public override async Task<MarkerDto> ExecuteAsync(GetMarkerByIdRequest req, CancellationToken ct)
     {
-        return await mediator.Send(req, ct);
+        return await handler.Send(req, ct);
     }
 }

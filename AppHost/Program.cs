@@ -76,9 +76,13 @@ if (string.IsNullOrWhiteSpace(localRpId))
     localRpId = "localhost";
 }
 
+var migrator = builder.AddProject<Projects.LAHistoricalMarkers_Migrator>("migrator")
+    .WaitFor(db)
+    .WithEnvironment("ConnectionStrings__DefaultConnection", db);
+
 var api = builder.AddProject<Projects.LAHistoricalMarkers_Web>("api", launchProfileName: "http")
     .WithReference(db)
-    .WaitFor(db)
+    .WaitForCompletion(migrator)
     .WaitFor(blobs)
     .WaitFor(queues)
     .WithEnvironment("ASPNETCORE_ENVIRONMENT", "local")

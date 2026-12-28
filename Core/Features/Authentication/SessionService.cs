@@ -1,3 +1,4 @@
+using System.Data;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -50,11 +51,10 @@ public class SessionService : BaseSqlService
             expiresAt = absoluteExpiresAt;
         }
 
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
-        await connection.ExecuteAsync(
-            new CommandDefinition(@"
+        await using var command = CredentialCommand(connection, null, @"
                 INSERT INTO [dbo].[UserSessions] (
                     [Id], [UserId], [RefreshTokenHash], [DeviceLabel],
                     [ExpiresAt], [AbsoluteExpiresAt], [FamilyId], [ReplacedBySessionId],
@@ -64,19 +64,15 @@ public class SessionService : BaseSqlService
                     @Id, @UserId, @RefreshTokenHash, @DeviceLabel,
                     @ExpiresAt, @AbsoluteExpiresAt, @FamilyId, NULL,
                     @CredentialId, NULL, SYSUTCDATETIME()
-                )",
-                new
-                {
-                    Id = sessionId,
-                    UserId = user.Id,
-                    RefreshTokenHash = refreshTokenHash,
-                    DeviceLabel = Truncate(deviceLabel, 128),
-                    ExpiresAt = expiresAt,
-                    AbsoluteExpiresAt = absoluteExpiresAt,
-                    FamilyId = familyId,
-                    CredentialId = credentialId
-                },
-                cancellationToken: cancellationToken));
+                )", credentialId);
+        command.Parameters.Add("@Id", SqlDbType.UniqueIdentifier).Value = sessionId;
+        command.Parameters.Add("@UserId", SqlDbType.UniqueIdentifier).Value = user.Id;
+        command.Parameters.Add("@RefreshTokenHash", SqlDbType.VarChar, 64).Value = refreshTokenHash;
+        command.Parameters.Add("@DeviceLabel", SqlDbType.NVarChar, 128).Value = (object?)Truncate(deviceLabel, 128) ?? DBNull.Value;
+        command.Parameters.Add("@ExpiresAt", SqlDbType.DateTimeOffset).Value = expiresAt;
+        command.Parameters.Add("@AbsoluteExpiresAt", SqlDbType.DateTimeOffset).Value = absoluteExpiresAt;
+        command.Parameters.Add("@FamilyId", SqlDbType.UniqueIdentifier).Value = familyId;
+        await command.ExecuteNonQueryAsync(cancellationToken);
 
         var (accessToken, expiresInSeconds) = jwtTokenService.CreateAccessToken(user, roles, passkeyVerifiedAt);
         return new AuthTokenResponse(
@@ -102,21 +98,19 @@ public class SessionService : BaseSqlService
         var refreshDays = jwtSettings.RefreshTokenDays > 0 ? jwtSettings.RefreshTokenDays : 30;
         var now = DateTimeOffset.UtcNow;
 
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
         try
         {
             var existing = await connection.QuerySingleOrDefaultAsync<SessionRow>(
-                new CommandDefinition(@"
+                @"
                     SELECT [Id], [UserId], [DeviceLabel], [ExpiresAt], [AbsoluteExpiresAt],
                            [FamilyId], [ReplacedBySessionId], [CredentialId], [RevokedAt]
                     FROM [dbo].[UserSessions] WITH (UPDLOCK, HOLDLOCK)
                     WHERE [RefreshTokenHash] = @Hash",
-                    new { Hash = oldHash },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                new { Hash = oldHash, cancellationToken }, transaction);
 
             if (existing is null)
             {
@@ -130,13 +124,11 @@ public class SessionService : BaseSqlService
                 if (existing.ReplacedBySessionId.HasValue)
                 {
                     await connection.ExecuteAsync(
-                        new CommandDefinition(@"
+                        @"
                             UPDATE [dbo].[UserSessions]
                             SET [RevokedAt] = SYSUTCDATETIME()
                             WHERE [FamilyId] = @FamilyId AND [RevokedAt] IS NULL",
-                            new { existing.FamilyId },
-                            transaction: transaction,
-                            cancellationToken: cancellationToken));
+                        new { existing.FamilyId, cancellationToken }, transaction);
                     await transaction.CommitAsync(cancellationToken);
                 }
                 else
@@ -150,53 +142,44 @@ public class SessionService : BaseSqlService
             if (existing.ExpiresAt <= now || existing.AbsoluteExpiresAt <= now)
             {
                 await connection.ExecuteAsync(
-                    new CommandDefinition(@"
+                    @"
                         UPDATE [dbo].[UserSessions]
                         SET [RevokedAt] = SYSUTCDATETIME()
                         WHERE [Id] = @Id AND [RevokedAt] IS NULL",
-                        new { existing.Id },
-                        transaction: transaction,
-                        cancellationToken: cancellationToken));
+                    new { existing.Id, cancellationToken }, transaction);
                 await transaction.CommitAsync(cancellationToken);
                 return null;
             }
 
             var user = await connection.QuerySingleOrDefaultAsync<AppUser>(
-                new CommandDefinition(@"
+                @"
                     SELECT [Id], [UserName], [DisplayName], [SecurityStamp], [IsActive], [CreatedAt]
                     FROM [dbo].[Users]
                     WHERE [Id] = @UserId AND [IsActive] = 1",
-                    new { existing.UserId },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                new { existing.UserId, cancellationToken }, transaction);
 
             if (user is null)
             {
                 await connection.ExecuteAsync(
-                    new CommandDefinition(@"
+                    @"
                         UPDATE [dbo].[UserSessions]
                         SET [RevokedAt] = SYSUTCDATETIME()
                         WHERE [UserId] = @UserId AND [RevokedAt] IS NULL",
-                        new { existing.UserId },
-                        transaction: transaction,
-                        cancellationToken: cancellationToken));
+                    new { existing.UserId, cancellationToken }, transaction);
                 await transaction.CommitAsync(cancellationToken);
                 return null;
             }
 
             var roles = (await connection.QueryAsync<string>(
-                new CommandDefinition("SELECT [Role] FROM [dbo].[UserRoles] WHERE [UserId] = @UserId ORDER BY [Role]",
-                    new { UserId = user.Id },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken))).ToList();
+                "SELECT [Role] FROM [dbo].[UserRoles] WHERE [UserId] = @UserId ORDER BY [Role]",
+                new { UserId = user.Id, cancellationToken }, transaction)).ToList();
 
             var slidingExpiresAt = now.AddDays(refreshDays);
             var newExpiresAt = slidingExpiresAt < existing.AbsoluteExpiresAt
                 ? slidingExpiresAt
                 : existing.AbsoluteExpiresAt;
 
-            await connection.ExecuteAsync(
-                new CommandDefinition(@"
+            await using var command = CredentialCommand(connection, transaction, @"
                     INSERT INTO [dbo].[UserSessions] (
                         [Id], [UserId], [RefreshTokenHash], [DeviceLabel],
                         [ExpiresAt], [AbsoluteExpiresAt], [FamilyId], [ReplacedBySessionId],
@@ -211,21 +194,16 @@ public class SessionService : BaseSqlService
                     UPDATE [dbo].[UserSessions]
                     SET [RevokedAt] = SYSUTCDATETIME(),
                         [ReplacedBySessionId] = @Id
-                    WHERE [Id] = @OldId AND [RevokedAt] IS NULL;",
-                    new
-                    {
-                        Id = newSessionId,
-                        OldId = existing.Id,
-                        UserId = user.Id,
-                        RefreshTokenHash = newHash,
-                        existing.DeviceLabel,
-                        ExpiresAt = newExpiresAt,
-                        existing.AbsoluteExpiresAt,
-                        existing.FamilyId,
-                        existing.CredentialId
-                    },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                    WHERE [Id] = @OldId AND [RevokedAt] IS NULL;", existing.CredentialId);
+            command.Parameters.Add("@Id", SqlDbType.UniqueIdentifier).Value = newSessionId;
+            command.Parameters.Add("@OldId", SqlDbType.UniqueIdentifier).Value = existing.Id;
+            command.Parameters.Add("@UserId", SqlDbType.UniqueIdentifier).Value = user.Id;
+            command.Parameters.Add("@RefreshTokenHash", SqlDbType.VarChar, 64).Value = newHash;
+            command.Parameters.Add("@DeviceLabel", SqlDbType.NVarChar, 128).Value = (object?)existing.DeviceLabel ?? DBNull.Value;
+            command.Parameters.Add("@ExpiresAt", SqlDbType.DateTimeOffset).Value = newExpiresAt;
+            command.Parameters.Add("@AbsoluteExpiresAt", SqlDbType.DateTimeOffset).Value = existing.AbsoluteExpiresAt;
+            command.Parameters.Add("@FamilyId", SqlDbType.UniqueIdentifier).Value = existing.FamilyId;
+            await command.ExecuteNonQueryAsync(cancellationToken);
 
             await transaction.CommitAsync(cancellationToken);
 
@@ -251,16 +229,15 @@ public class SessionService : BaseSqlService
         }
 
         var hash = ComputeSha256Hex(refreshToken.Trim());
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         await connection.ExecuteAsync(
-            new CommandDefinition(@"
+            @"
                 UPDATE [dbo].[UserSessions]
                 SET [RevokedAt] = SYSUTCDATETIME()
                 WHERE [RefreshTokenHash] = @Hash AND [RevokedAt] IS NULL",
-                new { Hash = hash },
-                cancellationToken: cancellationToken));
+            new { Hash = hash, cancellationToken });
     }
 
     public async Task<int> RevokeSessionsForCredentialAsync(
@@ -268,32 +245,31 @@ public class SessionService : BaseSqlService
         byte[] credentialId,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
-        return await connection.ExecuteAsync(
-            new CommandDefinition(@"
+        await using var command = CredentialCommand(connection, null, @"
                 UPDATE [dbo].[UserSessions]
                 SET [RevokedAt] = SYSUTCDATETIME()
                 WHERE [UserId] = @UserId
                   AND [CredentialId] = @CredentialId
-                  AND [RevokedAt] IS NULL",
-                new { UserId = userId, CredentialId = credentialId },
-                cancellationToken: cancellationToken));
+                  AND [RevokedAt] IS NULL", credentialId);
+        command.Parameters.Add("@UserId", SqlDbType.UniqueIdentifier).Value = userId;
+        return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<int> RevokeAllSessionsForUserAsync(
         Guid userId,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
         try
         {
             var revoked = await connection.ExecuteAsync(
-                new CommandDefinition(@"
+                @"
                     UPDATE [dbo].[UserSessions]
                     SET [RevokedAt] = SYSUTCDATETIME()
                     WHERE [UserId] = @UserId AND [RevokedAt] IS NULL;
@@ -303,9 +279,7 @@ public class SessionService : BaseSqlService
                     WHERE [TargetUserId] = @UserId
                       AND [UsedAt] IS NULL
                       AND [RevokedAt] IS NULL;",
-                    new { UserId = userId },
-                    transaction: transaction,
-                    cancellationToken: cancellationToken));
+                new { UserId = userId, cancellationToken }, transaction);
 
             await transaction.CommitAsync(cancellationToken);
             return revoked;
@@ -321,11 +295,11 @@ public class SessionService : BaseSqlService
         Guid userId,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = (SqlConnection)GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
         var rows = await connection.QueryAsync<SessionSummaryDto>(
-            new CommandDefinition(@"
+            @"
                 SELECT [Id], [DeviceLabel], [CreatedAt], [ExpiresAt], [AbsoluteExpiresAt]
                 FROM [dbo].[UserSessions]
                 WHERE [UserId] = @UserId
@@ -333,8 +307,7 @@ public class SessionService : BaseSqlService
                   AND [ExpiresAt] > SYSUTCDATETIME()
                   AND [AbsoluteExpiresAt] > SYSUTCDATETIME()
                 ORDER BY [CreatedAt] DESC",
-                new { UserId = userId },
-                cancellationToken: cancellationToken));
+            new { UserId = userId, cancellationToken });
 
         return rows.ToList();
     }
@@ -358,7 +331,7 @@ public class SessionService : BaseSqlService
         return trimmed.Length <= maxLen ? trimmed : trimmed[..maxLen];
     }
 
-    private sealed class SessionRow
+    internal sealed class SessionRow
     {
         public Guid Id { get; set; }
         public Guid UserId { get; set; }

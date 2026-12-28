@@ -56,10 +56,7 @@ public sealed class CreateInviteEndpoint : Endpoint<CreateInviteRequest, InviteS
 
         if (!User.HasRecentPasskeyAuth())
         {
-            HttpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
-            await HttpContext.Response.WriteAsJsonAsync(
-                new { code = "reauth_required", message = "Please verify your passkey again to continue." },
-                ct);
+            await HttpContext.Response.WriteReauthRequiredAsync(ct);
             return;
         }
 
@@ -107,10 +104,7 @@ public sealed class ResendInviteEndpoint : Endpoint<InviteIdRequest, InviteSumma
     {
         if (!User.HasRecentPasskeyAuth())
         {
-            HttpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
-            await HttpContext.Response.WriteAsJsonAsync(
-                new { code = "reauth_required", message = "Please verify your passkey again to continue." },
-                ct);
+            await HttpContext.Response.WriteReauthRequiredAsync(ct);
             return;
         }
 

@@ -1,18 +1,18 @@
 using FastEndpoints;
 using FluentValidation;
+using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Features.Markers;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
-using MediatR;
 
 namespace LAHistoricalMarkers.Web.Endpoints.Markers;
 
 public class GetMarkersByRegion : PublicApiEndpoint<MarkersByRegionRequest, IEnumerable<MarkerDto>>
 {
-    private readonly IMediator mediator;
+    private readonly GetMarkersByRegionRequestHandler handler;
 
-    public GetMarkersByRegion(IMediator mediator)
+    public GetMarkersByRegion(GetMarkersByRegionRequestHandler handler)
     {
-        this.mediator = mediator;
+        this.handler = handler;
     }
 
     public override void Configure()
@@ -23,7 +23,7 @@ public class GetMarkersByRegion : PublicApiEndpoint<MarkersByRegionRequest, IEnu
 
     public override async Task<IEnumerable<MarkerDto>> ExecuteAsync(MarkersByRegionRequest req, CancellationToken ct)
     {
-        var results = await mediator.Send(
+        var results = await handler.Send(
             new GetMarkersByRegionRequest(req.Region!, req.UserLocation, req.TypeFilters),
             ct);
         return results;

@@ -16,6 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Web\LAHistoricalMarkers.Web.csproj" />
     <ProjectReference Include="..\QueueWorkers\LAHistoricalMarkers.QueueWorkers.csproj" />
+    <ProjectReference Include="..\Migrator\LAHistoricalMarkers.Migrator.csproj" />
   </ItemGroup>
 
   <ItemGroup>
