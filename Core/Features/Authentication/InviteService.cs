@@ -27,7 +27,7 @@ public class InviteService : BaseSqlService
     private readonly QueueSettings queueSettings;
     private readonly PasskeySettings passkeySettings;
     private readonly JwtSettings jwtSettings;
-    private readonly SendGridEmailService emailService;
+    private readonly IEmailService emailService;
     private readonly ILogger<InviteService> logger;
 
     public InviteService(
@@ -35,7 +35,7 @@ public class InviteService : BaseSqlService
         QueueSettings queueSettings,
         PasskeySettings passkeySettings,
         JwtSettings jwtSettings,
-        SendGridEmailService emailService,
+        IEmailService emailService,
         IConnectionStringProvider connectionProvider,
         ILogger<InviteService> logger) : base(connectionProvider)
     {
@@ -337,11 +337,7 @@ public class InviteService : BaseSqlService
             ? "api.lahistoricalmarkers.com"
             : passkeySettings.RpId.Trim();
         var inviteLink = $"https://{rpHost}/invite#{code}";
-        var body =
-            $"You have been invited as a {invite.TargetRole} on Louisiana Historical Markers.\n\n" +
-            $"Invite Code: {code}\n" +
-            $"Open in app: {inviteLink}\n\n" +
-            $"This invite code expires in 24 hours (at {expiresAt:yyyy-MM-dd HH:mm} UTC).";
+        var (textBody, htmlBody) = EmailTemplates.BuildInviteEmail(invite.TargetRole, code, inviteLink, expiresAt);
 
         if (isLocalOrDevEmailBypass)
         {
@@ -351,14 +347,16 @@ public class InviteService : BaseSqlService
             return true;
         }
 
-        var sent = await emailService.SendEmail(
+        var sent = await emailService.SendEmailAsync(
             new[] { invite.Email },
             "You're invited to Louisiana Historical Markers",
-            body);
+            textBody,
+            htmlBody,
+            cancellationToken);
 
         if (!sent)
         {
-            logger.LogError("SendGrid failed to send invite email for InviteId {InviteId} to {Email}.", invite.Id, invite.Email);
+            logger.LogError("Email provider failed to send invite email for InviteId {InviteId} to {Email}.", invite.Id, invite.Email);
         }
 
         return sent;

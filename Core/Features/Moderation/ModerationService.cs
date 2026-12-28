@@ -17,12 +17,12 @@ namespace LaHistoricalMarkers.Core.Features.Moderation;
 public class ModerationService : BaseSqlService
 {
     private readonly OtpAuthService authService;
-    private readonly SendGridEmailService emailService;
+    private readonly IEmailService emailService;
     private readonly NotificationSettings notificationSettings;
 
     public ModerationService(
         NotificationSettings notificationSettings,
-        SendGridEmailService emailService,
+        IEmailService emailService,
         OtpAuthService authService,
         IConnectionStringProvider connectionProvider) : base(connectionProvider)
     {
@@ -39,12 +39,16 @@ public class ModerationService : BaseSqlService
         var otp = await authService.GetOtpForMarker(pending.Id, transaction);
 
         var tos = notificationSettings.ToEmails.Split(",");
-        var templateId = notificationSettings.Template;
-        var successful = await emailService.SendTemplatedEmail(tos, templateId, new ApprovalRequestDto(pending)
+        var dto = new ApprovalRequestDto(pending)
         {
             DeepLinkBaseUrl = notificationSettings.ResolveDeepLinkBaseUrl(),
             Otp = otp,
-        });
+        };
+        var (text, html) = EmailTemplates.BuildApprovalEmail(dto, notificationSettings.ResolvePhotosBaseUrl());
+        var subject = string.IsNullOrWhiteSpace(pending.Name)
+            ? $"New Marker Submission (#{pending.Id})"
+            : $"New Marker Submission: {pending.Name}";
+        var successful = await emailService.SendEmailAsync(tos, subject, text, html);
 
         transaction.Commit();
         return successful;
@@ -110,8 +114,9 @@ public class ModerationService : BaseSqlService
         var otp = await authService.GetOtpForMarker(reportDto.MarkerId, transaction);
 
         var tos = notificationSettings.ToEmails.Split(",");
-        var content = $"The following marker was reported: {reportDto.MarkerId}\n\nThe user reports:\n{reportDto.Report}\n\nlahm://admin/marker/{reportDto.MarkerId}?otp={otp}";
-        var successful = await emailService.SendEmail(tos, "User Report", content);
+        var deepLink = $"{notificationSettings.ResolveDeepLinkBaseUrl()}{reportDto.MarkerId}?otp={Uri.EscapeDataString(otp)}";
+        var (text, html) = EmailTemplates.BuildUserReportEmail(reportDto.MarkerId, reportDto.Report, deepLink);
+        var successful = await emailService.SendEmailAsync(tos, $"User Report: Marker #{reportDto.MarkerId}", text, html);
 
         transaction.Commit();
 

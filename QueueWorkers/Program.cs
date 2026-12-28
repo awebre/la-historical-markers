@@ -15,15 +15,15 @@ var host = Host.CreateDefaultBuilder(args)
             context.HostingEnvironment.IsEnvironment("local") ||
             string.Equals(aspNetEnv, "local", StringComparison.OrdinalIgnoreCase);
 
-        var sendGridKey = context.Configuration.GetSection("SendGrid").Value;
+        var resendApiKey = context.Configuration.GetSection("Resend:ApiKey").Value;
         var fromEmail = context.Configuration.GetSection("FromEmail").Value;
         if (!isLocal)
         {
-            if (string.IsNullOrWhiteSpace(sendGridKey) ||
-                string.Equals(sendGridKey, "local-dev-unused", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(resendApiKey) ||
+                string.Equals(resendApiKey, "local-dev-unused", StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
-                    "SendGrid API key must be configured in non-local environments.");
+                    "Resend:ApiKey must be configured in non-local environments.");
             }
 
             if (string.IsNullOrWhiteSpace(fromEmail))
@@ -78,8 +78,13 @@ var host = Host.CreateDefaultBuilder(args)
 
         services.AddSingleton(jwtSettings);
 
-        services.AddScoped<SendGridEmailService>(_ =>
-            new SendGridEmailService(sendGridKey ?? string.Empty, fromEmail ?? string.Empty));
+        services.AddSingleton<HttpClient>();
+        services.AddSingleton<IEmailService>(sp =>
+            new ResendEmailService(
+                sp.GetRequiredService<HttpClient>(),
+                resendApiKey ?? string.Empty,
+                fromEmail ?? string.Empty,
+                sp.GetRequiredService<ILogger<ResendEmailService>>()));
 
         services.AddHostedService<ApprovalQueueWorker>();
         services.AddHostedService<UserReportQueueWorker>();

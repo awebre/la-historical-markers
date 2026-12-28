@@ -45,45 +45,62 @@ public abstract class QueueProcessingBackgroundService<TQueueMessage> : Backgrou
         return queueService.DeleteMessageFromQueue(messageId, popReceipt, QueueName);
     }
 
+    private static readonly TimeSpan IdlePollDelay = TimeSpan.FromSeconds(5);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         while (!stoppingToken.IsCancellationRequested)
         {
-            logger.LogInformation("{name}: Attempting to dequeue at {time}", WorkerName, DateTimeOffset.Now);
-            var response = await GetQueueMessage();
-            if (response is null or { Value: null })
+            try
             {
-                logger.LogInformation("{name}: No response from queue", WorkerName);
-                continue;
-            }
-
-            var base64 = response.Value.Body.ToString();
-            if (string.IsNullOrEmpty(base64))
-            {
-                logger.LogWarning("{name}: Response didn't have a base64 string", WorkerName);
-                continue;
-            }
-            var json = Encoding.UTF8.GetString(Convert.FromBase64String(base64));
-            if (string.IsNullOrEmpty(json))
-            {
-                logger.LogWarning("{name}: Could not get json from base64 message", WorkerName);
-                continue;
-            }
-            var pending = JsonSerializer.Deserialize<TQueueMessage>(json);
-            if (response is { Value: { DequeueCount: > 5 } })
-            {
-                logger.LogWarning("{name}: Sending to poison queue", WorkerName);
-                await SendToPoisonQueue(pending);
-                await DeleteFromQueue(response.Value.MessageId, response.Value.PopReceipt);
-            }
-            else
-            {
-                logger.LogInformation("{name}: Processing message", WorkerName);
-                var successful = await ProcessQueueData(pending);
-                if (successful)
+                logger.LogDebug("{name}: Attempting to dequeue at {time}", WorkerName, DateTimeOffset.UtcNow);
+                var response = await GetQueueMessage();
+                if (response is null or { Value: null })
                 {
+                    logger.LogDebug("{name}: Queue empty, backing off for {DelaySeconds}s", WorkerName, IdlePollDelay.TotalSeconds);
+                    await Task.Delay(IdlePollDelay, stoppingToken);
+                    continue;
+                }
+
+                var base64 = response.Value.Body.ToString();
+                if (string.IsNullOrEmpty(base64))
+                {
+                    logger.LogWarning("{name}: Response didn't have a base64 string", WorkerName);
+                    await Task.Delay(IdlePollDelay, stoppingToken);
+                    continue;
+                }
+                var json = Encoding.UTF8.GetString(Convert.FromBase64String(base64));
+                if (string.IsNullOrEmpty(json))
+                {
+                    logger.LogWarning("{name}: Could not get json from base64 message", WorkerName);
+                    await Task.Delay(IdlePollDelay, stoppingToken);
+                    continue;
+                }
+                var pending = JsonSerializer.Deserialize<TQueueMessage>(json);
+                if (response is { Value: { DequeueCount: > 5 } })
+                {
+                    logger.LogWarning("{name}: Sending to poison queue", WorkerName);
+                    await SendToPoisonQueue(pending);
                     await DeleteFromQueue(response.Value.MessageId, response.Value.PopReceipt);
                 }
+                else
+                {
+                    logger.LogInformation("{name}: Processing message", WorkerName);
+                    var successful = await ProcessQueueData(pending);
+                    if (successful)
+                    {
+                        await DeleteFromQueue(response.Value.MessageId, response.Value.PopReceipt);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "{name}: Unhandled exception while processing queue message", WorkerName);
+                await Task.Delay(IdlePollDelay, stoppingToken);
             }
         }
         logger.LogInformation("{name} worker ending...", WorkerName);

@@ -11,7 +11,7 @@ param apiAppName = 'lahm-prod'
 param workersAppName = 'lahm-workers-prod'
 param fromEmail = 'noreply@lahistoricalmarkers.com'
 param notificationToEmails = 'austin@thewebres.com'
-param notificationTemplateId = 'd-b5f1bd2213df4143a84cda2dee8c6e40'
+param photosBaseUrl = 'https://photos.lahistoricalmarkers.com/marker-photos'
 param deepLinkBaseUrl = 'lahm:///admin/marker/'
 param enableCloudflareIpRestrictions = true
 
@@ -21,5 +21,5 @@ param bootstrapAdminEmail = readEnvironmentVariable('BOOTSTRAP_ADMIN_EMAIL', '')
 param androidSha256Fingerprints = readEnvironmentVariable('ANDROID_SHA256_FINGERPRINTS', '')
 
 param sqlConnectionString = readEnvironmentVariable('SQL_CONNECTION_STRING')
-param sendGridApiKey = readEnvironmentVariable('SENDGRID_API_KEY')
+param resendApiKey = readEnvironmentVariable('RESEND_API_KEY')
 param jwtSigningKey = readEnvironmentVariable('JWT_SIGNING_KEY')

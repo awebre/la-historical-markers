@@ -49,17 +49,8 @@ builder.Services.AddSingleton<ImageStorageService>(s =>
     return new ImageStorageService(storageSettings);
 });
 
-//TODO: this app doesn't actually use sendgrid, so we need to decouple things a little better
-builder.Services.AddScoped<SendGridEmailService>(s =>
-{
-    var config = s.GetService<IConfiguration>();
-    if (config is null)
-    {
-        throw new Exception("IConfiguration was not registered");
-    }
-
-    return new SendGridEmailService(config.GetSection("SendGrid").Value, config.GetSection("FromEmail").Value);
-});
+// Web API queues emails for QueueWorkers; it never sends email directly.
+builder.Services.AddSingleton<IEmailService, NullEmailService>();
 
 builder.Services.AddAuthFeature(builder.Configuration, builder.Environment);
 builder.Services.AddModerationFeature();

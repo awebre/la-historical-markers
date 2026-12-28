@@ -44,14 +44,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Build and lint Bicep templates
         env:
           API_IMAGE_TAG: '0.0.0-validation'
           WORKERS_IMAGE_TAG: '0.0.0-validation'
           SQL_CONNECTION_STRING: 'validation-placeholder'
-          SENDGRID_API_KEY: 'validation-placeholder'
+          RESEND_API_KEY: 'validation-placeholder'
           JWT_SIGNING_KEY: 'validation-placeholder-at-least-32-bytes-long'
         run: |
           az bicep build --file infra/main.bicep --stdout > /dev/null
@@ -69,7 +69,7 @@ jobs:
       workers-tag: ${{ steps.resolve-tags.outputs.workers-tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -116,7 +116,7 @@ jobs:
 
       - name: Create Version Tag for API
         if: steps.changes.outputs.build_api == 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           script: |
             await github.rest.git.createRef({
@@ -146,7 +146,7 @@ jobs:
 
       - name: Create Version Tag for Workers
         if: steps.changes.outputs.build_workers == 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           script: |
             await github.rest.git.createRef({
@@ -187,7 +187,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Azure Login (Federated OIDC)
         uses: azure/login@v2
@@ -228,7 +228,7 @@ jobs:
           BOOTSTRAP_ADMIN_EMAIL: ${{ vars.BOOTSTRAP_ADMIN_EMAIL }}
           ANDROID_SHA256_FINGERPRINTS: ${{ vars.ANDROID_SHA256_FINGERPRINTS }}
           SQL_CONNECTION_STRING: ${{ secrets.SQL_CONNECTION_STRING }}
-          SENDGRID_API_KEY: ${{ secrets.SENDGRID_API_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           JWT_SIGNING_KEY: ${{ secrets.JWT_SIGNING_KEY }}
         run: |
           az deployment group what-if \
@@ -244,7 +244,7 @@ jobs:
           BOOTSTRAP_ADMIN_EMAIL: ${{ vars.BOOTSTRAP_ADMIN_EMAIL }}
           ANDROID_SHA256_FINGERPRINTS: ${{ vars.ANDROID_SHA256_FINGERPRINTS }}
           SQL_CONNECTION_STRING: ${{ secrets.SQL_CONNECTION_STRING }}
-          SENDGRID_API_KEY: ${{ secrets.SENDGRID_API_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           JWT_SIGNING_KEY: ${{ secrets.JWT_SIGNING_KEY }}
         run: |
           az deployment group create \

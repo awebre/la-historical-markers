@@ -6,16 +6,17 @@ namespace LaHistoricalMarkers.Core.Features.Feedback;
 
 public class UserFeedbackService
 {
-    private readonly SendGridEmailService emailService;
+    private readonly IEmailService emailService;
     private readonly NotificationSettings notificationSettings;
+
     public UserFeedbackService(
         NotificationSettings notificationSettings,
-        SendGridEmailService emailService)
+        IEmailService emailService)
     {
         this.notificationSettings = notificationSettings;
         this.emailService = emailService;
-
     }
+
     public async Task<bool> SendFeedbackEmail(UserFeedbackDto feedbackDto)
     {
         if (string.IsNullOrWhiteSpace(feedbackDto.Feedback))
@@ -24,9 +25,7 @@ public class UserFeedbackService
         }
 
         var tos = notificationSettings.ToEmails.Split(",");
-        var content = $"You have new feedback from {(string.IsNullOrEmpty(feedbackDto.Email) ? "a user" : feedbackDto.Email)}:\n\n";
-        content += feedbackDto.Feedback;
-        var successful = await emailService.SendEmail(tos, "User Feedback", content);
-        return successful;
+        var (text, html) = EmailTemplates.BuildFeedbackEmail(feedbackDto.Email, feedbackDto.Feedback);
+        return await emailService.SendEmailAsync(tos, "User Feedback", text, html);
     }
 }

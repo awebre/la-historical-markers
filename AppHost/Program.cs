@@ -93,10 +93,8 @@ var api = builder.AddProject<Projects.LAHistoricalMarkers_Web>("api", launchProf
     .WithEnvironment("JwtSettings__SigningKey", "local-dev-only-la-historical-markers-jwt-key-48b!")
     .WithEnvironment("PasskeySettings__RpId", localRpId)
     .WithEnvironment("AuthSettings__BootstrapAdminEmail", "local-admin@lahistoricalmarkers.com")
-    .WithEnvironment("SendGrid", "local-dev-unused")
     .WithEnvironment("FromEmail", "local@lahistoricalmarkers.com")
-    .WithEnvironment("NotificationSettings__ToEmails", "local@lahistoricalmarkers.com")
-    .WithEnvironment("NotificationSettings__Template", "local-dev-template");
+    .WithEnvironment("NotificationSettings__ToEmails", "local@lahistoricalmarkers.com");
 
 builder.AddProject<Projects.LAHistoricalMarkers_QueueWorkers>("workers")
     .WithReference(db)
@@ -114,9 +112,7 @@ builder.AddProject<Projects.LAHistoricalMarkers_QueueWorkers>("workers")
     .WithEnvironment("QueueSettings__InviteEmailQueue", "la-hm-invites")
     .WithEnvironment("JwtSettings__SigningKey", "local-dev-only-la-historical-markers-jwt-key-48b!")
     .WithEnvironment("PasskeySettings__RpId", localRpId)
-    .WithEnvironment("SendGrid", "local-dev-unused")
     .WithEnvironment("FromEmail", "local@lahistoricalmarkers.com")
-    .WithEnvironment("NotificationSettings__ToEmails", "local@lahistoricalmarkers.com")
-    .WithEnvironment("NotificationSettings__Template", "local-dev-template");
+    .WithEnvironment("NotificationSettings__ToEmails", "local@lahistoricalmarkers.com");
 
 builder.Build().Run();

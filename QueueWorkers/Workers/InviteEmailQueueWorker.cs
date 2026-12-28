@@ -30,12 +30,12 @@ public class InviteEmailQueueWorker : QueueProcessingBackgroundService<InviteEma
 
         if (!isLocal)
         {
-            var sendGridKey = configuration.GetSection("SendGrid").Value;
-            if (string.IsNullOrWhiteSpace(sendGridKey) ||
-                string.Equals(sendGridKey, "local-dev-unused", StringComparison.OrdinalIgnoreCase))
+            var resendApiKey = configuration.GetSection("Resend:ApiKey").Value;
+            if (string.IsNullOrWhiteSpace(resendApiKey) ||
+                string.Equals(resendApiKey, "local-dev-unused", StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
-                    "SendGrid API key must be configured in non-local environments.");
+                    "Resend:ApiKey must be configured in non-local environments.");
             }
         }
 

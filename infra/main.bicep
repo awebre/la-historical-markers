@@ -39,14 +39,14 @@ param workersImageRepository string = 'awebre/lahm-queue-workers'
 @description('Docker image tag for the Queue Workers.')
 param workersImageTag string
 
-@description('Sender email address for SendGrid notifications and invites.')
+@description('Sender email address for Resend notifications and invites.')
 param fromEmail string = 'noreply@lahistoricalmarkers.com'
 
 @description('Comma-separated email addresses that receive moderation notifications.')
 param notificationToEmails string = 'austin@thewebres.com'
 
-@description('SendGrid dynamic template ID for marker approval emails.')
-param notificationTemplateId string = 'd-b5f1bd2213df4143a84cda2dee8c6e40'
+@description('Public base URL for marker photos rendered in moderation notification emails.')
+param photosBaseUrl string = 'https://photos.lahistoricalmarkers.com/marker-photos'
 
 @description('Deep link base URL used in moderation notification emails.')
 param deepLinkBaseUrl string = 'lahm:///admin/marker/'
@@ -65,8 +65,8 @@ param enableCloudflareIpRestrictions bool = true
 param sqlConnectionString string
 
 @secure()
-@description('SendGrid API key.')
-param sendGridApiKey string
+@description('Resend API key (scoped to sending on lahistoricalmarkers.com).')
+param resendApiKey string
 
 @secure()
 @description('Shared >=32-byte HMAC signing key for JWTs and invite code hashes.')
@@ -185,10 +185,6 @@ resource apiApp 'Microsoft.App/containerApps@2025-01-01' = {
           value: sqlConnectionString
         }
         {
-          name: 'sendgrid'
-          value: sendGridApiKey
-        }
-        {
           name: 'jwt-signing-key'
           value: jwtSigningKey
         }
@@ -207,10 +203,6 @@ resource apiApp 'Microsoft.App/containerApps@2025-01-01' = {
             {
               name: 'ConnectionStrings__DefaultConnection'
               secretRef: 'awebre-sql'
-            }
-            {
-              name: 'SendGrid'
-              secretRef: 'sendgrid'
             }
             {
               name: 'FromEmail'
@@ -282,8 +274,8 @@ resource workersApp 'Microsoft.App/containerApps@2025-01-01' = {
           value: sqlConnectionString
         }
         {
-          name: 'sendgrid'
-          value: sendGridApiKey
+          name: 'resend-api-key'
+          value: resendApiKey
         }
         {
           name: 'jwt-signing-key'
@@ -306,8 +298,8 @@ resource workersApp 'Microsoft.App/containerApps@2025-01-01' = {
               secretRef: 'awebre-sql'
             }
             {
-              name: 'SendGrid'
-              secretRef: 'sendgrid'
+              name: 'Resend__ApiKey'
+              secretRef: 'resend-api-key'
             }
             {
               name: 'FromEmail'
@@ -330,8 +322,8 @@ resource workersApp 'Microsoft.App/containerApps@2025-01-01' = {
               value: notificationToEmails
             }
             {
-              name: 'NotificationSettings__Template'
-              value: notificationTemplateId
+              name: 'NotificationSettings__PhotosBaseUrl'
+              value: photosBaseUrl
             }
             {
               name: 'NotificationSettings__DeepLinkBaseUrl'
