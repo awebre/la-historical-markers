@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -14,12 +15,25 @@ namespace LaHistoricalMarkers.Core.Infrastructure;
 public class QueueService
 {
     private readonly ILogger<QueueService> logger;
-    private readonly QueueSettings queueSettings;
+    private readonly QueueServiceClient queueServiceClient;
+    private readonly bool ensureQueueOnAccess;
+    private readonly ConcurrentDictionary<string, QueueClient> queueClients = new(StringComparer.OrdinalIgnoreCase);
 
     public QueueService(QueueSettings queueSettings, ILogger<QueueService> logger)
     {
-        this.queueSettings = queueSettings;
         this.logger = logger;
+
+        if (!string.IsNullOrWhiteSpace(queueSettings.ConnectionString))
+        {
+            queueServiceClient = new QueueServiceClient(queueSettings.ConnectionString);
+            ensureQueueOnAccess = true;
+        }
+        else
+        {
+            var credential = new ManagedIdentityCredential(ManagedIdentityId.SystemAssigned);
+            queueServiceClient = new QueueServiceClient(queueSettings.Uri, credential);
+            ensureQueueOnAccess = false;
+        }
     }
 
     public async Task<Response<QueueMessage>> DequeueMessage(string queueName)
@@ -47,9 +61,17 @@ public class QueueService
 
     private async Task<QueueClient> GetQueueClient(string queueName)
     {
-        logger.LogInformation("Connecting to {queueName} at {queueUri}", queueName, queueSettings.Uri);
-        var queueClient = new QueueClient(new Uri(queueSettings.Uri, queueName), new DefaultAzureCredential());
-        await queueClient.CreateIfNotExistsAsync();
+        var queueClient = queueClients.GetOrAdd(queueName, name =>
+        {
+            logger.LogInformation("Initializing queue client for {queueName}", name);
+            return queueServiceClient.GetQueueClient(name);
+        });
+
+        if (ensureQueueOnAccess)
+        {
+            await queueClient.CreateIfNotExistsAsync();
+        }
+
         return queueClient;
     }
 }

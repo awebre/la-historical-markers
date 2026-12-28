@@ -8,6 +8,8 @@ namespace LaHistoricalMarkers.Core.Features.Authentication;
 
 public class OtpAuthService : BaseSqlService
 {
+    private const int DefaultOtpExpiryDays = 7;
+
     public OtpAuthService(IConnectionStringProvider connectionProvider) : base(connectionProvider)
     {
     }
@@ -18,33 +20,29 @@ public class OtpAuthService : BaseSqlService
         connection.Open();
         using var transaction = connection.BeginTransaction();
         var otpId = await connection.QueryFirstOrDefaultAsync<int?>(@"
-            SELECT otp.Id
-                FROM [LaHistoricalMarkers].[dbo].[OneTimePassword] otp
-                WHERE otp.Value = @otp",
+            SELECT otp.[Id]
+            FROM [dbo].[OneTimePassword] otp
+            WHERE otp.[Value] = @otp
+              AND (otp.[ExpiresAt] IS NULL OR otp.[ExpiresAt] > SYSUTCDATETIME())",
             new { otp }, transaction);
 
-        if (otpId.HasValue)
-        {
-            //The OTP exists so they should at least be allowed to hit the requested endpoint
-            return true;
-        }
-
-        return false;
+        transaction.Commit();
+        return otpId.HasValue;
     }
 
     public async Task<bool> IsOtpValidForMarkerId(int markerId, string otp)
     {
         using var connection = GetConnection();
         connection.Open();
-        var transaction = connection.BeginTransaction();
+        using var transaction = connection.BeginTransaction();
 
-        var authResult = await GetAuthResult(markerId, otp, transaction);
-        return authResult is AuthResult.Allowed;
+        var otpId = await GetOtpId(markerId, otp, transaction, connection);
+        transaction.Commit();
+        return otpId.HasValue;
     }
 
     public async Task<AuthResult> GetAuthResult(int markerId, string otp, IDbTransaction transaction)
     {
-
         var connection = transaction.Connection;
 
         var otpId = await GetOtpId(markerId, otp, transaction, connection);
@@ -55,24 +53,51 @@ public class OtpAuthService : BaseSqlService
         }
 
         await connection.ExecuteAsync(@"
-            DELETE FROM [LaHistoricalMarkers].[dbo].[MarkerAccess]
+            DELETE FROM [dbo].[MarkerAccess]
             WHERE [OtpId] = @otpId", new { otpId = otpId.Value }, transaction);
 
         await connection.ExecuteAsync(@"
-            DELETE FROM [LaHistoricalMarkers].[dbo].[OneTimePassword]
+            DELETE FROM [dbo].[OneTimePassword]
             WHERE [Id] = @otpId", new { otpId = otpId.Value }, transaction);
 
         return AuthResult.Allowed;
     }
+
+    public async Task RevokeOtpsForMarkerAsync(int markerId, IDbTransaction transaction)
+    {
+        var connection = transaction.Connection;
+        if (connection is null)
+        {
+            return;
+        }
+
+        await connection.ExecuteAsync(@"
+            DECLARE @otpIds TABLE ([Id] INT);
+
+            DELETE FROM [dbo].[MarkerAccess]
+            OUTPUT DELETED.[OtpId] INTO @otpIds([Id])
+            WHERE [MarkerId] = @markerId;
+
+            DELETE otp
+            FROM [dbo].[OneTimePassword] otp
+            INNER JOIN @otpIds ids ON ids.[Id] = otp.[Id]
+            WHERE NOT EXISTS (
+                SELECT 1 FROM [dbo].[MarkerAccess] ma WHERE ma.[OtpId] = otp.[Id]
+            );",
+            new { markerId },
+            transaction);
+    }
+
     private static async Task<int?> GetOtpId(int markerId, string otp, IDbTransaction transaction, IDbConnection connection)
     {
-
         var otpId = await connection.QueryFirstOrDefaultAsync<int?>(@"
-            SELECT otp.Id
-                FROM [LaHistoricalMarkers].[dbo].[OneTimePassword] otp
-                RIGHT JOIN [LaHistoricalMarkers].[dbo].[MarkerAccess] access
-                ON otp.Id = access.OtpId
-                WHERE access.MarkerId = @markerId AND otp.Value = @otp",
+            SELECT otp.[Id]
+            FROM [dbo].[OneTimePassword] otp
+            INNER JOIN [dbo].[MarkerAccess] access
+                ON otp.[Id] = access.[OtpId]
+            WHERE access.[MarkerId] = @markerId
+              AND otp.[Value] = @otp
+              AND (otp.[ExpiresAt] IS NULL OR otp.[ExpiresAt] > SYSUTCDATETIME())",
             new { markerId, otp }, transaction);
         return otpId;
     }
@@ -84,11 +109,13 @@ public class OtpAuthService : BaseSqlService
     {
         var connection = transaction.Connection;
         var otp = await connection.QueryFirstOrDefaultAsync<string>(@"
-            SELECT otp.[Value]
-                FROM [LaHistoricalMarkers].[dbo].[OneTimePassword] otp
-                RIGHT JOIN [LaHistoricalMarkers].[dbo].[MarkerAccess] access
-                ON otp.Id = access.Id
-                WHERE access.MarkerId = @markerId",
+            SELECT TOP (1) otp.[Value]
+            FROM [dbo].[OneTimePassword] otp
+            INNER JOIN [dbo].[MarkerAccess] access
+                ON otp.[Id] = access.[OtpId]
+            WHERE access.[MarkerId] = @markerId
+              AND (otp.[ExpiresAt] IS NULL OR otp.[ExpiresAt] > SYSUTCDATETIME())
+            ORDER BY otp.[Id] DESC",
             new
             {
                 markerId,
@@ -98,24 +125,14 @@ public class OtpAuthService : BaseSqlService
         {
             otp = OneTimePasswordGenerator.Generate();
             var otpId = await connection.QuerySingleAsync<int>(@"
-                INSERT INTO [LaHistoricalMarkers].[dbo].[OneTimePassword](
-                    [Value]
-                )
-                OUTPUT INSERTED.Id
-                VALUES (@otp)",
-                new { otp }, transaction);
+                INSERT INTO [dbo].[OneTimePassword] ([Value], [ExpiresAt])
+                OUTPUT INSERTED.[Id]
+                VALUES (@otp, DATEADD(DAY, @expiryDays, SYSUTCDATETIME()))",
+                new { otp, expiryDays = DefaultOtpExpiryDays }, transaction);
             connection.Execute(@"
-                INSERT INTO [LaHistoricalMarkers].[dbo].[MarkerAccess](
-                    [MarkerId],
-                    [OtpId]
-                )
-                VALUES (
-                    @markerId,
-                    @otpId
-                )", new
-            {
-                markerId, otpId,
-            }, transaction);
+                INSERT INTO [dbo].[MarkerAccess] ([MarkerId], [OtpId])
+                VALUES (@markerId, @otpId)",
+                new { markerId, otpId }, transaction);
         }
 
         return otp;

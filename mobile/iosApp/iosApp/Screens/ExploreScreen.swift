@@ -1,0 +1,1444 @@
+import MapKit
+import SwiftUI
+import Shared
+
+private enum SheetDetent: Equatable {
+    case peek
+    case medium
+    case expanded
+}
+
+struct ExploreScreen: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var locationManager: LocationManager
+
+    @State private var cameraPosition: MapCameraPosition = .region(Locations.shared.defaultRegion.mkRegion)
+    @State private var currentRegion: RegionDto = Locations.shared.defaultRegion
+    @State private var debouncedRegion: RegionDto = Locations.shared.defaultRegion
+    @State private var lastRegion: RegionDto = Locations.shared.defaultRegion
+    @State private var debouncedUserLocation: UserLocationDto? = nil
+
+    @State private var filters: [MarkerFilterOption] = MarkerTypeHelpers.shared.defaultFilters()
+    @State private var showFilterPopover = false
+    @State private var showSearchModal = false
+
+    @State private var cachedMarkers: [MarkerDto]? = nil
+    @State private var isLoading = false
+    @State private var hasError = false
+
+    @State private var selectedMarker: MarkerDto? = nil
+    @State private var isAdding = false
+    @State private var newMarkerLocation: UserLocationDto? = nil
+    @State private var submitSheetCompact = true
+    @State private var isManualLocationStep = false
+    @State private var showNewMarkerPin = false
+
+    @State private var sheetDetent: SheetDetent = .medium
+    @State private var mapScreenSize: CGSize = UIScreen.main.bounds.size
+    @State private var mapSafeTop: CGFloat = 59
+    @State private var mapSafeBottom: CGFloat = 34
+
+    @State private var regionDebounceTask: Task<Void, Never>? = nil
+    @State private var locationDebounceTask: Task<Void, Never>? = nil
+    @State private var fetchTask: Task<Void, Never>? = nil
+    @State private var didInitializeLocation = false
+
+    private var selectedFilterTypes: [MarkerType] {
+        filters.filter { $0.isSelected }.map { $0.type }
+    }
+
+    private var isDetailOrSubmit: Bool {
+        isAdding || selectedMarker != nil
+    }
+
+    private var hasActiveCustomFilter: Bool {
+        filters.contains { !$0.isSelected }
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            // Full-bleed edge-to-edge Map (isolated from sheet drag state so 120Hz drags never re-diff pins)
+            MapReader { proxy in
+                Map(position: $cameraPosition) {
+                    UserAnnotation()
+
+                    if !isAdding, let markers = cachedMarkers {
+                        ForEach(markers, id: \.id) { marker in
+                            Annotation(marker.name, coordinate: marker.coordinate, anchor: .bottom) {
+                                PlaqueMapPin(
+                                    type: marker.type,
+                                    isSelected: selectedMarker?.id == marker.id
+                                )
+                                .onTapGesture {
+                                    selectMarkerAndNavigate(marker)
+                                }
+                                .accessibilityLabel(marker.name)
+                                .accessibilityAddTraits(.isButton)
+                            }
+                            .annotationTitles(.hidden)
+                        }
+                    }
+
+                    if isAdding, showNewMarkerPin, let loc = newMarkerLocation {
+                        Annotation("New Marker", coordinate: loc.coordinate, anchor: .bottom) {
+                            PlaqueMapPin(type: .official, isSelected: true)
+                        }
+                        .annotationTitles(.hidden)
+                    }
+                }
+                .mapStyle(.standard(elevation: .realistic))
+                .ignoresSafeArea()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier(TestIds.shared.EXPLORE_MAP)
+                .onMapCameraChange(frequency: .onEnd) { context in
+                    let newRegion = RegionDto.from(context.region)
+                    currentRegion = newRegion
+                    scheduleRegionDebounce(newRegion)
+                }
+                .simultaneousGesture(
+                    SpatialTapGesture().onEnded { value in
+                        guard isAdding && isManualLocationStep,
+                              let coord = proxy.convert(value.location, from: .local) else { return }
+                        dismissActiveKeyboard()
+                        newMarkerLocation = UserLocationDto(
+                            latitude: coord.latitude,
+                            longitude: coord.longitude
+                        )
+                    },
+                    including: (isAdding && isManualLocationStep) ? .all : .none
+                )
+            }
+
+            // Top-right Floating Recenter Location Orb
+            VStack {
+                HStack {
+                    Spacer()
+                    Button {
+                        recenterOnUserLocation()
+                    } label: {
+                        Image(systemName: "location.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(LahmColors.primary)
+                            .frame(width: 40, height: 40)
+                            .lahmGlassCircle(interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Recenter Map")
+                }
+                .padding(.top, 8)
+                .padding(.trailing, 14)
+
+                Spacer()
+            }
+
+            // Isolated draggable bottom overlay (Floating Search & Filter + Field Guide Sheet)
+            ExploreBottomOverlay(
+                sheetDetent: $sheetDetent,
+                filters: $filters,
+                showFilterPopover: $showFilterPopover,
+                isDetailOrSubmit: isDetailOrSubmit,
+                isAdding: isAdding,
+                submitSheetCompact: isAdding && submitSheetCompact,
+                hasActiveCustomFilter: hasActiveCustomFilter,
+                onOpenSearch: {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        showFilterPopover = false
+                    }
+                    showSearchModal = true
+                }
+            ) { dockClearance, dragGesture, keyboardHeight in
+                if isAdding {
+                    SubmitMarkerView(
+                        location: $newMarkerLocation,
+                        bottomClearance: dockClearance,
+                        keyboardHeight: keyboardHeight,
+                        headerDragGesture: dragGesture,
+                        onCancel: {
+                            dismissActiveKeyboard()
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                isAdding = false
+                                submitSheetCompact = true
+                                isManualLocationStep = false
+                                showNewMarkerPin = false
+                                sheetDetent = .medium
+                            }
+                            newMarkerLocation = nil
+                            navigateToLocation(nil, saveLastRegion: false)
+                        },
+                        onSuccess: { submittedName in
+                            dismissActiveKeyboard()
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                isAdding = false
+                                submitSheetCompact = true
+                                isManualLocationStep = false
+                                showNewMarkerPin = false
+                                sheetDetent = .medium
+                            }
+                            newMarkerLocation = nil
+                            navigateToLocation(nil, saveLastRegion: false)
+                            appState.showToast("We received your submission of \(submittedName)", durationSeconds: 3.0)
+                            fetchMarkers()
+                        },
+                        onStepPresentationChange: { isCompact, isManual, showPin, focusZoomDelta in
+                            let compactChanged = submitSheetCompact != isCompact
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                submitSheetCompact = isCompact
+                                isManualLocationStep = isManual
+                                showNewMarkerPin = showPin
+                                if compactChanged {
+                                    sheetDetent = .medium
+                                }
+                            }
+                            if showPin, let loc = newMarkerLocation {
+                                if compactChanged || focusZoomDelta != nil {
+                                    navigateToLocation(
+                                        loc,
+                                        zoomDelta: focusZoomDelta ?? Locations.shared.MARKER_ZOOM_DELTA,
+                                        compactOverride: isCompact,
+                                        detentOverride: compactChanged ? .medium : sheetDetent,
+                                        saveLastRegion: false
+                                    )
+                                }
+                            } else if !showPin, let userLoc = locationManager.currentLocation {
+                                navigateToLocation(
+                                    userLoc,
+                                    zoomDelta: focusZoomDelta ?? Locations.shared.USER_ZOOM_DELTA,
+                                    compactOverride: isCompact,
+                                    detentOverride: compactChanged ? .medium : sheetDetent,
+                                    saveLastRegion: false
+                                )
+                            }
+                        },
+                        onFocusLocation: { loc, zoomDelta in
+                            navigateToLocation(
+                                loc,
+                                zoomDelta: zoomDelta,
+                                compactOverride: submitSheetCompact,
+                                saveLastRegion: false
+                            )
+                        }
+                    )
+                } else if let marker = selectedMarker {
+                    ViewMarkerCard(
+                        marker: marker,
+                        bottomClearance: dockClearance,
+                        headerDragGesture: dragGesture
+                    ) {
+                        selectMarkerAndNavigate(nil)
+                    }
+                    .id(marker.id)
+                } else {
+                    MarkersCard(
+                        markers: cachedMarkers,
+                        isLoading: isLoading,
+                        hasError: hasError,
+                        bottomClearance: dockClearance,
+                        headerDragGesture: dragGesture,
+                        onRetry: { fetchMarkers() },
+                        onSelectMarker: { marker in
+                            selectMarkerAndNavigate(marker)
+                        }
+                    )
+                }
+            }
+        }
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        let screenH = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+                        mapScreenSize = CGSize(width: geo.size.width, height: screenH)
+                        mapSafeTop = geo.safeAreaInsets.top
+                        mapSafeBottom = geo.safeAreaInsets.bottom
+                    }
+                    .onChange(of: geo.size) { _, newSize in
+                        let screenH = newSize.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+                        mapScreenSize = CGSize(width: newSize.width, height: screenH)
+                        mapSafeTop = geo.safeAreaInsets.top
+                        mapSafeBottom = geo.safeAreaInsets.bottom
+                    }
+            }
+        )
+        .onAppear {
+            syncContextualOrb()
+
+            if !didInitializeLocation {
+                didInitializeLocation = true
+                locationManager.requestOneShotLocation { loc in
+                    let target = RegionDto(
+                        latitude: loc.latitude,
+                        longitude: loc.longitude,
+                        latitudeDelta: Locations.shared.USER_ZOOM_DELTA,
+                        longitudeDelta: Locations.shared.USER_ZOOM_DELTA
+                    )
+                    currentRegion = target
+                    debouncedRegion = target
+                    withAnimation {
+                        cameraPosition = .region(target.mkRegion)
+                    }
+                    fetchMarkers()
+                }
+                locationManager.startWatchingLocation()
+                fetchMarkers()
+            }
+        }
+        .onChange(of: appState.addMarkerTrigger) { _, newValue in
+            guard newValue > 0 else { return }
+            startAddMarker()
+        }
+        .onChange(of: locationManager.currentLocation) { _, newLoc in
+            scheduleLocationDebounce(newLoc)
+        }
+        .onChange(of: filters) { _, _ in
+            fetchMarkers()
+        }
+        .onChange(of: isAdding) { _, _ in
+            syncContextualOrb()
+        }
+        .onChange(of: selectedMarker?.id) { _, _ in
+            syncContextualOrb()
+        }
+        .onChange(of: sheetDetent) { _, newDetent in
+            if isAdding, showNewMarkerPin, let loc = newMarkerLocation {
+                navigateToLocation(
+                    loc,
+                    zoomDelta: Locations.shared.MARKER_ZOOM_DELTA,
+                    compactOverride: submitSheetCompact,
+                    detentOverride: newDetent,
+                    saveLastRegion: false
+                )
+            } else if let marker = selectedMarker {
+                navigateToLocation(
+                    UserLocationDto(latitude: marker.latitude, longitude: marker.longitude),
+                    zoomDelta: Locations.shared.MARKER_ZOOM_DELTA,
+                    detentOverride: newDetent,
+                    saveLastRegion: false
+                )
+            }
+        }
+        .fullScreenCover(isPresented: $showSearchModal) {
+            MarkerSearchModal(
+                mapCenterFallback: UserLocationDto(
+                    latitude: currentRegion.latitude,
+                    longitude: currentRegion.longitude
+                ),
+                onSelectMarker: { marker in
+                    showSearchModal = false
+                    selectMarkerAndNavigate(marker)
+                },
+                onClose: {
+                    showSearchModal = false
+                }
+            )
+            .environmentObject(appState)
+            .environmentObject(locationManager)
+        }
+    }
+
+    private func syncContextualOrb() {
+        if isAdding {
+            appState.contextualOrb = .none
+        } else if let marker = selectedMarker {
+            appState.contextualOrb = .navigate(latitude: marker.latitude, longitude: marker.longitude)
+        } else {
+            appState.contextualOrb = .addMarker
+        }
+    }
+
+    private func startAddMarker() {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            showFilterPopover = false
+            selectedMarker = nil
+            lastRegion = currentRegion
+            submitSheetCompact = true
+            isManualLocationStep = false
+            showNewMarkerPin = false
+            isAdding = true
+            sheetDetent = .medium
+        }
+        if let userLoc = locationManager.currentLocation {
+            navigateToLocation(
+                userLoc,
+                zoomDelta: Locations.shared.USER_ZOOM_DELTA,
+                compactOverride: true,
+                saveLastRegion: false
+            )
+        }
+    }
+
+    private func recenterOnUserLocation() {
+        if let loc = locationManager.currentLocation {
+            let target = RegionDto(
+                latitude: loc.latitude,
+                longitude: loc.longitude,
+                latitudeDelta: Locations.shared.USER_ZOOM_DELTA,
+                longitudeDelta: Locations.shared.USER_ZOOM_DELTA
+            )
+            withAnimation(.easeInOut(duration: 0.35)) {
+                cameraPosition = .region(target.mkRegion)
+            }
+        } else {
+            locationManager.requestOneShotLocation { loc in
+                let target = RegionDto(
+                    latitude: loc.latitude,
+                    longitude: loc.longitude,
+                    latitudeDelta: Locations.shared.USER_ZOOM_DELTA,
+                    longitudeDelta: Locations.shared.USER_ZOOM_DELTA
+                )
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    cameraPosition = .region(target.mkRegion)
+                }
+            }
+        }
+    }
+
+    private func scheduleRegionDebounce(_ newRegion: RegionDto) {
+        regionDebounceTask?.cancel()
+        regionDebounceTask = Task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            debouncedRegion = newRegion
+            fetchMarkers()
+        }
+    }
+
+    private func scheduleLocationDebounce(_ newLocation: UserLocationDto?) {
+        locationDebounceTask?.cancel()
+        locationDebounceTask = Task {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            debouncedUserLocation = newLocation
+            fetchMarkers()
+        }
+    }
+
+    private func fetchMarkers() {
+        fetchTask?.cancel()
+        let regionSnapshot = debouncedRegion
+        let userLocSnapshot = debouncedUserLocation
+        let filterTypes = selectedFilterTypes
+
+        fetchTask = Task {
+            isLoading = true
+            hasError = false
+            do {
+                let results = try await appState.container.api.getMarkersByRegion(
+                    region: regionSnapshot,
+                    userLocation: userLocSnapshot,
+                    typeFilters: filterTypes
+                )
+                guard !Task.isCancelled else { return }
+                cachedMarkers = results
+                isLoading = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                hasError = true
+                isLoading = false
+            }
+        }
+    }
+
+    private func selectMarkerAndNavigate(_ marker: MarkerDto?) {
+        let wasBrowsing = selectedMarker == nil && !isAdding
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            showFilterPopover = false
+            selectedMarker = marker
+            sheetDetent = .medium
+        }
+        if let marker {
+            if wasBrowsing {
+                lastRegion = currentRegion
+            }
+            navigateToLocation(UserLocationDto(latitude: marker.latitude, longitude: marker.longitude), saveLastRegion: false)
+        } else {
+            navigateToLocation(nil, saveLastRegion: false)
+        }
+    }
+
+    private func estimatedSheetHeight(
+        isAddingMode: Bool,
+        isCompactSubmit: Bool,
+        isDetailMode: Bool,
+        detent: SheetDetent
+    ) -> CGFloat {
+        let screenHeight = max(1, mapScreenSize.height)
+        let fullHeight = max(1, screenHeight - mapSafeTop)
+        let dockClearance: CGFloat = 78 + mapSafeBottom
+        let peekHeight = max(dockClearance + 78, fullHeight * 0.22)
+        let mediumHeight: CGFloat = {
+            if isAddingMode {
+                if isCompactSubmit {
+                    return fullHeight * 0.48
+                }
+                return min(screenHeight * 0.80, screenHeight - mapSafeTop - 92)
+            }
+            return fullHeight * (isDetailMode ? 0.64 : 0.46)
+        }()
+        let expandedHeight: CGFloat = {
+            if isAddingMode || isDetailMode {
+                return max(mediumHeight, min(screenHeight * 0.85, screenHeight - mapSafeTop - 78))
+            }
+            return screenHeight * 0.80
+        }()
+        switch detent {
+        case .peek: return peekHeight
+        case .medium: return mediumHeight
+        case .expanded: return expandedHeight
+        }
+    }
+
+    private func navigateToLocation(
+        _ location: UserLocationDto?,
+        zoomDelta: Double? = nil,
+        compactOverride: Bool? = nil,
+        detentOverride: SheetDetent? = nil,
+        saveLastRegion: Bool = true
+    ) {
+        if let location {
+            if saveLastRegion {
+                lastRegion = currentRegion
+            }
+            let delta = zoomDelta ?? Locations.shared.MARKER_ZOOM_DELTA
+            let isCompact = compactOverride ?? submitSheetCompact
+            let detent = detentOverride ?? sheetDetent
+            let sheetH = estimatedSheetHeight(
+                isAddingMode: isAdding,
+                isCompactSubmit: isCompact,
+                isDetailMode: isAdding || selectedMarker != nil,
+                detent: detent
+            )
+
+            // Exact screen-geometry framing: center the bottom-anchored ~42pt roadside sign pin
+            // cleanly inside the unobstructed map band [safeTop + 6, screenHeight - sheetH].
+            let screenW = max(1, mapScreenSize.width)
+            let screenH = max(1, mapScreenSize.height)
+            let visibleTop = mapSafeTop + 6
+            let visibleBottom = max(visibleTop + 56, screenH - sheetH)
+            let targetAnchorY = (visibleTop + visibleBottom) / 2.0 + 18.0
+            let fractionAboveCenter = max(0.0, (screenH / 2.0 - targetAnchorY) / screenH)
+            let cosLat = max(0.2, cos(location.latitude * .pi / 180.0))
+            let visibleLatSpan = max(delta, delta * cosLat * (screenH / screenW))
+            let latShift = fractionAboveCenter * visibleLatSpan
+
+            let shiftedCenter = CLLocationCoordinate2D(
+                latitude: location.latitude - latShift,
+                longitude: location.longitude
+            )
+            let zoomed = MKCoordinateRegion(
+                center: shiftedCenter,
+                span: MKCoordinateSpan(latitudeDelta: delta, longitudeDelta: delta)
+            )
+            withAnimation(.easeInOut(duration: 0.35)) {
+                cameraPosition = .region(zoomed)
+            }
+        } else {
+            withAnimation(.easeInOut(duration: 0.35)) {
+                cameraPosition = .region(lastRegion.mkRegion)
+            }
+        }
+    }
+}
+
+// MARK: - Isolated Draggable Bottom Overlay (120Hz Smooth Sheet + Floating Search & Filter)
+
+private struct ExploreBottomOverlay<Content: View>: View {
+    @Binding var sheetDetent: SheetDetent
+    @Binding var filters: [MarkerFilterOption]
+    @Binding var showFilterPopover: Bool
+    let isDetailOrSubmit: Bool
+    let isAdding: Bool
+    let submitSheetCompact: Bool
+    let hasActiveCustomFilter: Bool
+    let onOpenSearch: () -> Void
+    @ViewBuilder let content: (_ dockClearance: CGFloat, _ dragGesture: AnyGesture<DragGesture.Value>, _ keyboardHeight: CGFloat) -> Content
+
+    @StateObject private var keyboard = KeyboardObserver()
+    @State private var dragOffset: CGFloat = 0
+
+    private func rubberBandedHeight(_ proposed: CGFloat, min minH: CGFloat, max maxH: CGFloat) -> CGFloat {
+        if proposed < minH {
+            let over = minH - proposed
+            return minH - (over * 0.22) / (1.0 + over / 140.0)
+        } else if proposed > maxH {
+            let over = proposed - maxH
+            return maxH + (over * 0.22) / (1.0 + over / 140.0)
+        }
+        return proposed
+    }
+
+    private func resolveDetent(
+        baseHeight: CGFloat,
+        translationY: CGFloat,
+        velocityY: CGFloat,
+        peekHeight: CGFloat,
+        mediumHeight: CGFloat,
+        expandedHeight: CGFloat
+    ) -> SheetDetent {
+        // Quick tap on grabber/header cycles detents cleanly without gesture disambiguation lag
+        if abs(translationY) < 6 && abs(velocityY) < 60 {
+            switch sheetDetent {
+            case .peek: return .medium
+            case .medium: return .expanded
+            case .expanded: return .medium
+            }
+        }
+
+        let currentHeight = baseHeight - translationY
+
+        // Crisp velocity-driven flicks (Apple Maps-style step-by-detent unless very fast fling)
+        if velocityY < -420 {
+            if velocityY < -1500 {
+                return .expanded
+            }
+            switch sheetDetent {
+            case .peek: return currentHeight > (mediumHeight + expandedHeight) / 2 ? .expanded : .medium
+            case .medium, .expanded: return .expanded
+            }
+        } else if velocityY > 420 {
+            if velocityY > 1500 {
+                return .peek
+            }
+            switch sheetDetent {
+            case .expanded: return currentHeight < (peekHeight + mediumHeight) / 2 ? .peek : .medium
+            case .medium, .peek: return .peek
+            }
+        }
+
+        // Slow drag: snap to closest detent
+        let candidates: [(SheetDetent, CGFloat)] = [
+            (.peek, peekHeight),
+            (.medium, mediumHeight),
+            (.expanded, expandedHeight)
+        ]
+        return candidates.min { abs($0.1 - currentHeight) < abs($1.1 - currentHeight) }?.0 ?? .medium
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let safeTop = geo.safeAreaInsets.top
+            let safeBottom = geo.safeAreaInsets.bottom
+            let fullHeight = geo.size.height + safeBottom
+            let screenHeight = geo.size.height + safeTop + safeBottom
+            let dockClearance: CGFloat = 78 + safeBottom
+
+            let keyboardHeight = keyboard.height
+            let peekHeight = max(dockClearance + 78, fullHeight * 0.22)
+            let mediumHeight: CGFloat = {
+                if isAdding {
+                    if submitSheetCompact {
+                        if keyboardHeight > 0 {
+                            return min(screenHeight * 0.78, max(fullHeight * 0.48, keyboardHeight + 280))
+                        }
+                        return fullHeight * 0.48
+                    }
+                    return min(screenHeight * 0.80, screenHeight - safeTop - 92)
+                }
+                return fullHeight * (isDetailOrSubmit ? 0.64 : 0.46)
+            }()
+            let expandedHeight: CGFloat = {
+                if isAdding || isDetailOrSubmit {
+                    return max(mediumHeight, min(screenHeight * 0.85, screenHeight - safeTop - 78))
+                }
+                return screenHeight * 0.80
+            }()
+
+            let baseHeight: CGFloat = {
+                switch sheetDetent {
+                case .peek: return peekHeight
+                case .medium: return mediumHeight
+                case .expanded: return expandedHeight
+                }
+            }()
+
+            let currentSheetHeight = rubberBandedHeight(
+                baseHeight - dragOffset,
+                min: peekHeight,
+                max: expandedHeight
+            )
+
+            let sheetDrag = AnyGesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .onChanged { value in
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) {
+                            dragOffset = value.translation.height
+                        }
+                    }
+                    .onEnded { value in
+                        let nextDetent = resolveDetent(
+                            baseHeight: baseHeight,
+                            translationY: value.translation.height,
+                            velocityY: value.velocity.height,
+                            peekHeight: peekHeight,
+                            mediumHeight: mediumHeight,
+                            expandedHeight: expandedHeight
+                        )
+                        if nextDetent != sheetDetent {
+                            let generator = UIImpactFeedbackGenerator(style: .light)
+                            generator.impactOccurred(intensity: 0.65)
+                        }
+                        // Atomic reset of dragOffset + detent change in one spring transaction: zero snap-back glitch
+                        withAnimation(.interactiveSpring(response: 0.36, dampingFraction: 0.86, blendDuration: 0.15)) {
+                            sheetDetent = nextDetent
+                            dragOffset = 0
+                        }
+                    }
+            )
+
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    if !isDetailOrSubmit {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if showFilterPopover {
+                                MarkerFilterPopover(filters: $filters)
+                                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                            }
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                        showFilterPopover.toggle()
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "line.3.horizontal.decrease")
+                                            .font(.system(size: 14, weight: .bold))
+                                        Text("Filter")
+                                            .font(.system(size: 14, weight: .semibold))
+                                        if hasActiveCustomFilter {
+                                            Circle()
+                                                .fill(LahmColors.accent)
+                                                .frame(width: 6, height: 6)
+                                        }
+                                    }
+                                    .foregroundColor(showFilterPopover ? LahmColors.onPrimary : LahmColors.primary)
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 44)
+                                    .lahmGlassCapsule(
+                                        tint: showFilterPopover ? LahmColors.primary : nil,
+                                        interactive: true
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier(TestIds.shared.EXPLORE_FILTER_BUTTON)
+
+                                FloatingSearchBar(onTap: onOpenSearch)
+                                    .accessibilityIdentifier(TestIds.shared.EXPLORE_SEARCH_BAR)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    FieldGuideSheetContainer(
+                        sheetHeight: currentSheetHeight,
+                        dragGesture: sheetDrag
+                    ) {
+                        content(dockClearance, sheetDrag, keyboardHeight)
+                    }
+                    .animation(.spring(response: 0.34, dampingFraction: 0.86), value: submitSheetCompact)
+                }
+            }
+            .frame(width: geo.size.width, height: fullHeight, alignment: .bottom)
+            .ignoresSafeArea(edges: .bottom)
+        }
+    }
+}
+
+// MARK: - Draggable Field Guide Sheet Container
+
+private struct FieldGuideSheetContainer<Content: View>: View {
+    let sheetHeight: CGFloat
+    let dragGesture: AnyGesture<DragGesture.Value>
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Grabber handle area (drags & cycles detents cleanly)
+            VStack(spacing: 0) {
+                Capsule()
+                    .fill(LahmColors.darkGrey.opacity(0.75))
+                    .frame(width: 40, height: 4.5)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .highPriorityGesture(dragGesture)
+
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: sheetHeight, alignment: .top)
+        .background(
+            UnevenRoundedRectangle(
+                topLeadingRadius: 26,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: 0,
+                topTrailingRadius: 26,
+                style: .continuous
+            )
+            .fill(LahmColors.lightBackground)
+        )
+        .overlay(alignment: .top) {
+            UnevenRoundedRectangle(
+                topLeadingRadius: 26,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: 0,
+                topTrailingRadius: 26,
+                style: .continuous
+            )
+            .strokeBorder(LahmColors.separator, lineWidth: 1)
+            .allowsHitTesting(false)
+        }
+        .clipShape(
+            UnevenRoundedRectangle(
+                topLeadingRadius: 26,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: 0,
+                topTrailingRadius: 26,
+                style: .continuous
+            )
+        )
+        .shadow(color: Color.black.opacity(0.18), radius: 18, x: 0, y: -4)
+    }
+}
+
+// MARK: - Marker Filter Popover
+
+private struct MarkerFilterPopover: View {
+    @Binding var filters: [MarkerFilterOption]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            BrassKicker(text: "FILTER MAP")
+
+            Text("Filter Signs by Type")
+                .font(LahmTypography.serifHeading(19, weight: .bold))
+                .foregroundColor(LahmColors.textPrimary)
+
+            Rectangle()
+                .fill(LahmColors.separator)
+                .frame(height: 1)
+                .padding(.vertical, 2)
+
+            ForEach(filters, id: \.type) { filter in
+                Button {
+                    filters = MarkerTypeHelpers.shared.toggleFilter(filters: filters, type: filter.type)
+                } label: {
+                    HStack(spacing: 10) {
+                        MarkerIconPlaque(type: filter.type, size: 22)
+                        Text(filter.name)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(LahmColors.textPrimary)
+                        Spacer()
+                        Image(systemName: filter.isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(filter.isSelected ? LahmColors.checkGreen : LahmColors.darkGrey)
+                    }
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 8)
+                    .background(
+                        filter.isSelected
+                            ? LahmColors.primary.opacity(0.08)
+                            : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(
+                    filter.type == .official
+                        ? TestIds.shared.EXPLORE_FILTER_OFFICIAL
+                        : TestIds.shared.EXPLORE_FILTER_OTHER
+                )
+            }
+        }
+        .padding(14)
+        .frame(width: 268)
+        .background(LahmColors.lightBackground.opacity(0.96), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(LahmColors.separator, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.20), radius: 14, y: 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(TestIds.shared.EXPLORE_FILTER_POPOVER)
+    }
+}
+
+// MARK: - Search Bar & Search Modal
+
+private struct FloatingSearchBar: View {
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(LahmColors.primary)
+
+                Text("Search markers...")
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundColor(LahmColors.textSecondary)
+
+                Spacer()
+            }
+            .padding(.horizontal, 15)
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .lahmGlassCapsule(interactive: true)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct MarkerSearchModal: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var locationManager: LocationManager
+
+    let mapCenterFallback: UserLocationDto
+    let onSelectMarker: (MarkerDto) -> Void
+    let onClose: () -> Void
+
+    @State private var query = ""
+    @State private var hasSearched = false
+    @State private var results: [MarkerDto]? = nil
+    @State private var isLoading = false
+    @State private var hasError = false
+    @State private var searchTask: Task<Void, Never>? = nil
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(LahmColors.accent)
+
+                    TextField("Search markers...", text: $query)
+                        .focused($isFocused)
+                        .font(.system(size: 16))
+                        .foregroundColor(LahmColors.textPrimary)
+                        .submitLabel(.search)
+                        .accessibilityIdentifier(TestIds.shared.EXPLORE_SEARCH_INPUT)
+
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 16))
+                                .foregroundColor(LahmColors.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 46)
+                .background(LahmColors.surfaceSecondary, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(LahmColors.primary.opacity(0.28), lineWidth: 1.5)
+                )
+
+                LahmButton(
+                    title: "Done",
+                    color: LahmColors.primary,
+                    style: .tonal,
+                    testId: TestIds.shared.EXPLORE_SEARCH_DONE
+                ) {
+                    onClose()
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+
+            Rectangle()
+                .fill(LahmColors.separator)
+                .frame(height: 0.5)
+
+            if hasSearched {
+                MarkersListView(
+                    markers: results,
+                    isLoading: isLoading,
+                    hasError: hasError,
+                    showDistance: locationManager.currentLocation != nil,
+                    bottomClearance: 24,
+                    onRetry: { performSearch(query) },
+                    onSelectMarker: onSelectMarker
+                )
+            } else {
+                VStack(spacing: 10) {
+                    Spacer()
+                    MarkerIconPlaque(type: .official, size: 40)
+                        .opacity(0.65)
+                    BrassKicker(text: "FIELD GUIDE INDEX")
+                    Text("Search Louisiana Markers")
+                        .font(LahmTypography.serifHeading(20, weight: .bold))
+                        .foregroundColor(LahmColors.textPrimary)
+                    Text("Type a parish, historic battle, landmark, or person to search.")
+                        .font(.system(size: 14))
+                        .foregroundColor(LahmColors.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 36)
+                    Spacer()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LahmColors.lightBackground.ignoresSafeArea())
+        .onAppear {
+            isFocused = true
+            locationManager.requestOneShotLocation()
+        }
+        .onChange(of: query) { _, newValue in
+            performSearch(newValue)
+        }
+    }
+
+    private func performSearch(_ text: String) {
+        searchTask?.cancel()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            hasSearched = false
+            results = nil
+            isLoading = false
+            hasError = false
+            return
+        }
+        hasSearched = true
+        searchTask = Task {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            isLoading = true
+            hasError = false
+            do {
+                let found = try await appState.container.api.searchMarkers(
+                    search: trimmed,
+                    userLocation: locationManager.currentLocation ?? mapCenterFallback
+                )
+                guard !Task.isCancelled else { return }
+                results = found
+                isLoading = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                hasError = true
+                isLoading = false
+            }
+        }
+    }
+}
+
+// MARK: - Markers List & Nearby Markers Sheet Content
+
+struct MarkersListView: View {
+    let markers: [MarkerDto]?
+    let isLoading: Bool
+    let hasError: Bool
+    var showDistance: Bool = true
+    var bottomClearance: CGFloat = 84
+    var onRetry: (() -> Void)? = nil
+    let onSelectMarker: (MarkerDto) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if isLoading && (markers == nil || markers?.isEmpty == true) {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .tint(LahmColors.primary)
+                        Text("Looking for nearby markers...")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(LahmColors.textSecondary)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 20)
+                }
+
+                if hasError && !isLoading {
+                    HStack(spacing: 12) {
+                        Text("Unable to load markers.")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(LahmColors.alert)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if let onRetry {
+                            LahmButton(title: "Retry", color: LahmColors.primary, style: .tonal, action: onRetry)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 16)
+                } else if let markers, !markers.isEmpty, !hasError {
+                    ForEach(Array(markers.enumerated()), id: \.element.id) { index, marker in
+                        Button {
+                            onSelectMarker(marker)
+                        } label: {
+                            HStack(spacing: 12) {
+                                MarkerIconPlaque(type: marker.type, size: 24)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(marker.name)
+                                        .font(LahmTypography.serifRowTitle(15.5, weight: .semibold))
+                                        .foregroundColor(LahmColors.textPrimary)
+                                        .multilineTextAlignment(.leading)
+                                    Text(MarkerTypeHelpers.shared.description(type: marker.type))
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundColor(LahmColors.textSecondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                if showDistance {
+                                    Text(DistanceFormatter.shared.humanizedDistance(meters: marker.distance))
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundColor(LahmColors.textSecondary)
+                                }
+
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(LahmColors.darkGrey)
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier(TestIds.shared.markerListItem(id: marker.id))
+
+                        if index < markers.count - 1 {
+                            Rectangle()
+                                .fill(LahmColors.separator)
+                                .frame(height: 0.5)
+                                .padding(.leading, 54)
+                                .padding(.trailing, 18)
+                        }
+                    }
+                } else if !isLoading {
+                    VStack(spacing: 6) {
+                        Text("No Markers Found")
+                            .font(LahmTypography.serifRowTitle(16, weight: .semibold))
+                            .foregroundColor(LahmColors.textPrimary)
+                        Text("Try panning the map or adjusting your filters.")
+                            .font(.system(size: 13))
+                            .foregroundColor(LahmColors.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+                }
+            }
+            .padding(.bottom, bottomClearance)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct MarkersCard: View {
+    let markers: [MarkerDto]?
+    let isLoading: Bool
+    let hasError: Bool
+    let bottomClearance: CGFloat
+    let headerDragGesture: AnyGesture<DragGesture.Value>
+    let onRetry: () -> Void
+    let onSelectMarker: (MarkerDto) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .bottom, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    BrassKicker(text: "EXPLORE LOUISIANA")
+                    Text("Nearby Historical Markers")
+                        .font(LahmTypography.serifHeading(20, weight: .bold))
+                        .foregroundColor(LahmColors.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+
+                Spacer(minLength: 6)
+
+                if let markers {
+                    LahmCardBadge(text: "\(markers.count) result\(markers.count == 1 ? "" : "s")")
+                        .accessibilityIdentifier(TestIds.shared.EXPLORE_RESULTS_BADGE)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 12)
+            .contentShape(Rectangle())
+            .highPriorityGesture(headerDragGesture)
+
+            Rectangle()
+                .fill(LahmColors.separator)
+                .frame(height: 0.5)
+
+            MarkersListView(
+                markers: markers,
+                isLoading: isLoading,
+                hasError: hasError,
+                bottomClearance: bottomClearance,
+                onRetry: onRetry,
+                onSelectMarker: onSelectMarker
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
+// MARK: - View Marker Sheet Content & Report Marker Modal
+
+private enum ViewMarkerActiveModal: Identifiable {
+    case save
+    case report
+
+    var id: Self { self }
+}
+
+private struct ViewMarkerCard: View {
+    @EnvironmentObject private var appState: AppState
+    let marker: MarkerDto
+    let bottomClearance: CGFloat
+    let headerDragGesture: AnyGesture<DragGesture.Value>
+    let onDone: () -> Void
+
+    @State private var activeModal: ViewMarkerActiveModal? = nil
+
+    private var savedMarker: SavedMarker? {
+        appState.findSavedMarker(id: marker.id)
+    }
+
+    private var photoUrls: [String] {
+        marker.displayPhotoUrls(photosBaseUrl: appState.container.config.photosUrl)
+    }
+
+    private var kickerText: String {
+        switch marker.type {
+        case .official: return "OFFICIAL STATE MARKER"
+        case .other: return "OTHER HISTORICAL SITE"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        MarkerIconPlaque(type: marker.type, size: 15)
+                        BrassKicker(text: kickerText)
+                    }
+
+                    Text(marker.name)
+                        .font(LahmTypography.serifTitle(21, weight: .bold))
+                        .foregroundColor(LahmColors.textPrimary)
+                        .multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                LahmCardBadge(text: DistanceFormatter.shared.humanizedDistance(meters: marker.distance))
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 12)
+            .contentShape(Rectangle())
+            .highPriorityGesture(headerDragGesture)
+
+            Rectangle()
+                .fill(LahmColors.separator)
+                .frame(height: 0.5)
+
+            // Body
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    PhotoCarousel(photoUrls: photoUrls, height: 230)
+
+                    Text(marker.description_)
+                        .font(.system(size: 15.5, weight: .regular))
+                        .lineSpacing(4.5)
+                        .foregroundColor(LahmColors.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Rectangle()
+                .fill(LahmColors.separator)
+                .frame(height: 0.5)
+
+            // 3-Button Action Bar seated cleanly above the floating Liquid Glass dock
+            HStack(spacing: 10) {
+                LahmButton(
+                    title: "Report",
+                    color: LahmColors.alert,
+                    style: .ghost,
+                    testId: TestIds.shared.VIEW_MARKER_REPORT_BUTTON
+                ) {
+                    activeModal = .report
+                }
+
+                Spacer(minLength: 4)
+
+                LahmButton(
+                    title: savedMarker != nil ? "View Saved" : "Save",
+                    color: LahmColors.primary,
+                    style: .tonal,
+                    systemImage: savedMarker != nil ? "bookmark.fill" : "bookmark",
+                    testId: TestIds.shared.VIEW_MARKER_SAVE_BUTTON
+                ) {
+                    activeModal = .save
+                }
+
+                LahmButton(
+                    title: "Done",
+                    color: LahmColors.primary,
+                    style: .solid,
+                    testId: TestIds.shared.VIEW_MARKER_DONE_BUTTON,
+                    action: onDone
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, bottomClearance)
+            .background(LahmColors.surfaceSecondary.opacity(0.65))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(TestIds.shared.VIEW_MARKER_CARD)
+        .fullScreenCover(item: $activeModal) { modal in
+            switch modal {
+            case .save:
+                SavedMarkerModal(
+                    marker: savedMarker ?? SavedMarker(
+                        id: marker.id,
+                        name: marker.name,
+                        type: marker.type,
+                        latitude: marker.latitude,
+                        longitude: marker.longitude,
+                        categories: []
+                    )
+                ) {
+                    activeModal = nil
+                }
+                .environmentObject(appState)
+            case .report:
+                NavigationStack {
+                    ReportMarkerModal(markerId: marker.id) {
+                        activeModal = nil
+                    }
+                    .environmentObject(appState)
+                    .toolbar(.hidden, for: .navigationBar)
+                }
+            }
+        }
+    }
+}
+
+struct ReportMarkerModal: View {
+    @EnvironmentObject private var appState: AppState
+    let markerId: Int32
+    let onClose: () -> Void
+
+    @State private var report = ""
+    @State private var hasError = false
+    @State private var isSubmitting = false
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            ScrollView {
+                VStack(spacing: 16) {
+                    VStack(spacing: 8) {
+                        BrassKicker(text: "REPORT AN ISSUE")
+
+                        Text("Something wrong with this marker?")
+                            .font(LahmTypography.serifTitle(24, weight: .bold))
+                            .foregroundColor(LahmColors.textPrimary)
+                            .multilineTextAlignment(.center)
+
+                        Text("Please describe what is wrong with this marker so that it can be addressed.")
+                            .font(.system(size: 15))
+                            .foregroundColor(LahmColors.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.top, 28)
+
+                    if hasError {
+                        LahmAlert(text: "An error occurred with recording your report. Please try again.")
+                    }
+
+                    TextEditor(text: $report)
+                        .scrollContentBackground(.hidden)
+                        .disabled(isSubmitting)
+                        .font(.system(size: 15))
+                        .foregroundColor(LahmColors.textPrimary)
+                        .frame(minHeight: 140)
+                        .padding(10)
+                        .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(LahmColors.primary.opacity(0.28), lineWidth: 1.5)
+                        )
+                        .accessibilityIdentifier(TestIds.shared.REPORT_INPUT)
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 16)
+                .padding(.bottom, 108)
+                .frame(maxWidth: .infinity)
+                .background {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            dismissActiveKeyboard()
+                        }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+
+            FloatingGlassActionBar {
+                DetachedGlassOrbButton(
+                    systemImage: "xmark",
+                    color: LahmColors.primary,
+                    disabled: isSubmitting,
+                    accessibilityLabelText: "Cancel",
+                    testId: TestIds.shared.REPORT_CANCEL_BUTTON
+                ) {
+                    report = ""
+                    onClose()
+                }
+
+                Spacer()
+
+                LahmButton(
+                    title: isSubmitting ? "Reporting..." : "Report Marker",
+                    color: LahmColors.alert,
+                    style: .solid,
+                    foregroundColor: LahmColors.lightText,
+                    floating: true,
+                    disabled: report.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting,
+                    testId: TestIds.shared.REPORT_SUBMIT_BUTTON
+                ) {
+                    Task { await submitReport() }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LahmColors.lightBackground.ignoresSafeArea())
+        .interactiveDismissDisabled(true)
+    }
+
+    private func submitReport() async {
+        hasError = false
+        isSubmitting = true
+        defer { isSubmitting = false }
+
+        do {
+            try await appState.container.api.reportMarker(markerId: markerId, report: report)
+            report = ""
+            onClose()
+        } catch {
+            hasError = true
+        }
+    }
+}

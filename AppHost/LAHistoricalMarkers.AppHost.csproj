@@ -1,0 +1,25 @@
+<Project Sdk="Aspire.AppHost.Sdk/17.0.2">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UserSecretsId>la-historical-markers-apphost</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.SqlServer" Version="17.0.2" />
+    <PackageReference Include="Aspire.Hosting.Azure.Storage" Version="17.0.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Web\LAHistoricalMarkers.Web.csproj" />
+    <ProjectReference Include="..\QueueWorkers\LAHistoricalMarkers.QueueWorkers.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="sql\init.sql" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

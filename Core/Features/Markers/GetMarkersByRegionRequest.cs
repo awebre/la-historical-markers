@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Dapper;
+using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Data;
 using LaHistoricalMarkers.Core.Features.MarkerPhotos;
 using MediatR;
@@ -13,7 +14,7 @@ using Microsoft.Data.SqlClient;
 namespace LaHistoricalMarkers.Core.Features.Markers;
 
 public record GetMarkersByRegionRequest
-    (RegionDto Region, UserLocationDto? UserLocation, MarkerType[]? TypeFilters) : IRequest<IEnumerable<MarkerDto>>
+    (RegionDto Region, UserLocationDto? UserLocation, MarkerType[]? TypeFilters) : IRequest<IEnumerable<MarkerDto>>, IIgnoreTransaction
 {
 }
 

@@ -14,8 +14,7 @@ public class OtpAuthHandler : AuthenticationHandler<OtpAuthOptions>
         OtpAuthService otpAuthService,
         IOptionsMonitor<OtpAuthOptions> options,
         ILoggerFactory logger,
-        UrlEncoder encoder,
-        ISystemClock clock) : base(options, logger, encoder, clock)
+        UrlEncoder encoder) : base(options, logger, encoder)
     {
         this.otpAuthService = otpAuthService;
     }
@@ -24,7 +23,7 @@ public class OtpAuthHandler : AuthenticationHandler<OtpAuthOptions>
         var requestOtp = Context.Request.Query["otp"].FirstOrDefault();
         if (string.IsNullOrEmpty(requestOtp))
         {
-            return AuthenticateResult.Fail("No OTP supplied");
+            return AuthenticateResult.NoResult();
         }
 
         var isValid = await otpAuthService.IsOtpValid(requestOtp);

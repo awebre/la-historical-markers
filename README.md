@@ -22,9 +22,13 @@ There are two data stores, Azure SQL and Azure Storage Blobs/Queues. This projec
 
 ## Setup
 
-### SQL Server
+### SQL Server & Local Development
 
-Currently, I am developing against the production SQL Server instance. The tables and schema can _probably_ be seeded using `Migrations/InitialMigration.sql`, but I make no guarantees there.
+Local development runs against a local SQL Server container and Azurite via .NET Aspire (`AppHost/LAHistoricalMarkers.AppHost.csproj`), with `DbUp` automatically applying the embedded SQL migrations under `Core/Migrations/` on API startup. **Do not point `ASPNETCORE_ENVIRONMENT=local` at the production SQL Server.**
+
+```bash
+dotnet run --project AppHost/LAHistoricalMarkers.AppHost.csproj --launch-profile http
+```
 
 ### Backend
 

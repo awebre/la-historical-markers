@@ -12,6 +12,6 @@ public class RootRedirect : EndpointWithoutRequest
     }
     public override Task HandleAsync(CancellationToken ct)
     {
-        return SendRedirectAsync("/swagger", cancellation: ct);
+        return Send.RedirectAsync("/swagger");
     }
 }

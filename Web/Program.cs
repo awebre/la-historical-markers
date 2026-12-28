@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FastEndpoints;
 using FastEndpoints.Swagger;
 using LaHistoricalMarkers.Core.Behaviors;
@@ -10,10 +11,9 @@ using LaHistoricalMarkers.Core.Features.Moderation;
 using LaHistoricalMarkers.Core.Infrastructure;
 using LAHistoricalMarkers.Core.Settings;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
-using LAHistoricalMarkers.Web.Security;
-using LAHistoricalMarkers.Web.Security.Policies;
+using LAHistoricalMarkers.Web.Features.Auth;
+using LAHistoricalMarkers.Web.Features.Moderation;
 using MediatR;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http.Features;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -24,7 +24,7 @@ builder.Services.AddSingleton<IConnectionStringProvider>(s =>
     new SqlConnectionStringProvider(s.GetRequiredService<IConfiguration>().GetConnectionString("DefaultConnection")));
 builder.Services.AddScoped<OtpAuthService>();
 builder.Services.AddScoped<MarkersService>();
-builder.Services.AddScoped<QueueService>();
+builder.Services.AddSingleton<QueueService>();
 builder.Services.AddScoped<ModerationService>();
 
 builder.Services.AddMediatR(config => config.RegisterServicesFromAssemblyContaining<MarkerDto>())
@@ -32,13 +32,13 @@ builder.Services.AddMediatR(config => config.RegisterServicesFromAssemblyContain
 
 //Bind settings from config
 builder.Services.AddSingleton<StorageSettings>(services =>
-    services.GetRequiredService<IConfiguration>().GetSection(nameof(StorageSettings)).Get<StorageSettings>());
+    services.GetRequiredService<IConfiguration>().GetSection(nameof(StorageSettings)).Get<StorageSettings>() ?? new StorageSettings());
 builder.Services.AddSingleton<QueueSettings>(services =>
-    services.GetRequiredService<IConfiguration>().GetSection(nameof(QueueSettings)).Get<QueueSettings>());
+    services.GetRequiredService<IConfiguration>().GetSection(nameof(QueueSettings)).Get<QueueSettings>() ?? new QueueSettings());
 builder.Services.AddSingleton<NotificationSettings>(services =>
-    services.GetRequiredService<IConfiguration>().GetSection(nameof(NotificationSettings)).Get<NotificationSettings>());
+    services.GetRequiredService<IConfiguration>().GetSection(nameof(NotificationSettings)).Get<NotificationSettings>() ?? new NotificationSettings());
 
-builder.Services.AddScoped<ImageStorageService>(s =>
+builder.Services.AddSingleton<ImageStorageService>(s =>
 {
     var storageSettings = s.GetService<StorageSettings>();
     if (storageSettings is null)
@@ -61,11 +61,14 @@ builder.Services.AddScoped<SendGridEmailService>(s =>
     return new SendGridEmailService(config.GetSection("SendGrid").Value, config.GetSection("FromEmail").Value);
 });
 
+builder.Services.AddAuthFeature(builder.Configuration, builder.Environment);
+builder.Services.AddModerationFeature();
 
 builder.Services.AddFastEndpoints();
-builder.Services.AddSwaggerDoc(s =>
+builder.Services.SwaggerDocument(o =>
 {
-    s.EndpointFilter(e =>
+    o.ShortSchemaNames = true;
+    o.EndpointFilter = e =>
     {
         //Locally, we want the ability to test all endpoints via Swagger
         if (builder.Environment.IsEnvironment("local"))
@@ -74,32 +77,70 @@ builder.Services.AddSwaggerDoc(s =>
         }
 
         return e.EndpointTags?.Contains(EndpointTagNames.PublicApi) is true;
-    });
-}, shortSchemaNames: true);
-
-//Add custom OTP auth scheme
-builder.Services
-    .AddAuthentication()
-    .AddScheme<OtpAuthOptions, OtpAuthHandler>(OtpAuthOptions.Scheme, _ => { });
-
-builder.Services.AddAuthorization(options =>
-{
-    options.AddPolicy(CustomPolicies.MarkerAccess,
-        policy => policy.Requirements.Add(new MarkerAccessPolicyRequirement()));
+    };
 });
-builder.Services.AddSingleton<IAuthorizationHandler, MarkerAccessHandler>();
 
 var app = builder.Build();
+app.UseAuthentication();
 app.UseAuthorization();
+app.MapWellKnownAuthEndpoints();
 app.UseFastEndpoints(c =>
 {
     c.Endpoints.RoutePrefix = "api";
     c.Endpoints.ShortNames = true;
+#if DEBUG
+    c.Endpoints.Filter = ep =>
+        app.Environment.IsEnvironment("local") || ep.EndpointType != typeof(DevLoginEndpoint);
+#endif
+    // Preserve v1 client-app query-string wire compatibility where JSON.stringify(null) sends "null".
+    c.Binding.ValueParserFor<UserLocationDto>(input =>
+    {
+        var raw = input.ToString();
+        if (string.IsNullOrWhiteSpace(raw) || raw.Equals("null", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ParseResult(true, null);
+        }
+
+        try
+        {
+            return new ParseResult(true, JsonSerializer.Deserialize<UserLocationDto>(raw, JsonSerializerOptions.Web));
+        }
+        catch
+        {
+            return new ParseResult(false, null);
+        }
+    });
+    c.Binding.ValueParserFor<MarkerType[]>(input =>
+    {
+        var raw = input.ToString();
+        if (string.IsNullOrWhiteSpace(raw) || raw.Equals("null", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ParseResult(true, null);
+        }
+
+        try
+        {
+            return new ParseResult(true, JsonSerializer.Deserialize<MarkerType[]>(raw, JsonSerializerOptions.Web));
+        }
+        catch
+        {
+            return new ParseResult(false, null);
+        }
+    });
 });
 app.UseSwaggerGen();
 
 app.UseWhen(context => context.Request.Path.StartsWithSegments("/api/marker-photos"),
     appBuilder => appBuilder.Use(FileSizeLimitMiddleware));
+
+DatabaseMigrator.Migrate(app.Configuration.GetConnectionString("DefaultConnection"), app.Logger);
+
+using (var scope = app.Services.CreateScope())
+{
+    var bootstrapSeeder = scope.ServiceProvider.GetRequiredService<BootstrapInviteSeeder>();
+    await bootstrapSeeder.SeedIfNeededAsync();
+}
+
 app.Run();
 
 async Task FileSizeLimitMiddleware(HttpContext context, RequestDelegate next)

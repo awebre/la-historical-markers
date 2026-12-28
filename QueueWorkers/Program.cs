@@ -8,33 +8,83 @@ using LAHistoricalMarkers.Core.Settings;
 using LAHistoricalMarkers.QueueWorkers.Workers;
 
 var host = Host.CreateDefaultBuilder(args)
-    .ConfigureServices(services =>
+    .ConfigureServices((context, services) =>
     {
+        var aspNetEnv = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
+        var isLocal =
+            context.HostingEnvironment.IsEnvironment("local") ||
+            string.Equals(aspNetEnv, "local", StringComparison.OrdinalIgnoreCase);
+
+        var sendGridKey = context.Configuration.GetSection("SendGrid").Value;
+        var fromEmail = context.Configuration.GetSection("FromEmail").Value;
+        if (!isLocal)
+        {
+            if (string.IsNullOrWhiteSpace(sendGridKey) ||
+                string.Equals(sendGridKey, "local-dev-unused", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    "SendGrid API key must be configured in non-local environments.");
+            }
+
+            if (string.IsNullOrWhiteSpace(fromEmail))
+            {
+                throw new InvalidOperationException(
+                    "FromEmail must be configured in non-local environments.");
+            }
+        }
+
         services.AddSingleton<IConnectionStringProvider>(s => new SqlConnectionStringProvider(s.GetRequiredService<IConfiguration>().GetConnectionString("DefaultConnection")));
         services.AddScoped<OtpAuthService>();
-        services.AddSingleton<QueueSettings>(s => s.GetRequiredService<IConfiguration>().GetSection(nameof(QueueSettings)).Get<QueueSettings>());
-        services.AddScoped<QueueService>();
+        services.AddSingleton<QueueService>();
         services.AddScoped<ModerationService>();
         services.AddScoped<UserFeedbackService>();
+        services.AddScoped<InviteService>();
 
         //Bind settings from config
-        services.AddSingleton<StorageSettings>(services => services.GetRequiredService<IConfiguration>().GetSection(nameof(StorageSettings)).Get<StorageSettings>());
-        services.AddSingleton<QueueSettings>(services => services.GetRequiredService<IConfiguration>().GetSection(nameof(QueueSettings)).Get<QueueSettings>());
-        services.AddSingleton<NotificationSettings>(services => services.GetRequiredService<IConfiguration>().GetSection(nameof(NotificationSettings)).Get<NotificationSettings>());
-
-        services.AddScoped<SendGridEmailService>(s =>
+        services.AddSingleton<StorageSettings>(services => services.GetRequiredService<IConfiguration>().GetSection(nameof(StorageSettings)).Get<StorageSettings>() ?? new StorageSettings());
+        services.AddSingleton<QueueSettings>(services => services.GetRequiredService<IConfiguration>().GetSection(nameof(QueueSettings)).Get<QueueSettings>() ?? new QueueSettings());
+        services.AddSingleton<NotificationSettings>(services => services.GetRequiredService<IConfiguration>().GetSection(nameof(NotificationSettings)).Get<NotificationSettings>() ?? new NotificationSettings());
+        services.AddSingleton<PasskeySettings>(services =>
         {
-            var config = s.GetService<IConfiguration>();
-            if (config is null)
+            var settings = services.GetRequiredService<IConfiguration>().GetSection(nameof(PasskeySettings)).Get<PasskeySettings>() ?? new PasskeySettings();
+            if (string.IsNullOrWhiteSpace(settings.RpId))
             {
-                throw new Exception("IConfiguration was not registered");
+                settings.RpId = "api.lahistoricalmarkers.com";
             }
-            return new SendGridEmailService(config.GetSection("SendGrid").Value, config.GetSection("FromEmail").Value);
+            return settings;
         });
+
+        const string localFallbackSigningKey = "local-dev-only-la-historical-markers-jwt-key-48b!";
+        var jwtSettings = context.Configuration.GetSection(nameof(JwtSettings)).Get<JwtSettings>() ?? new JwtSettings();
+        if (string.IsNullOrWhiteSpace(jwtSettings.SigningKey) ||
+            System.Text.Encoding.UTF8.GetByteCount(jwtSettings.SigningKey) < 32)
+        {
+            if (isLocal && string.IsNullOrWhiteSpace(jwtSettings.SigningKey))
+            {
+                jwtSettings.SigningKey = localFallbackSigningKey;
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    "JwtSettings:SigningKey must be configured and at least 32 bytes long.");
+            }
+        }
+        else if (!isLocal &&
+            string.Equals(jwtSettings.SigningKey.Trim(), localFallbackSigningKey, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "The local development fallback JwtSettings:SigningKey must not be used outside the local environment.");
+        }
+
+        services.AddSingleton(jwtSettings);
+
+        services.AddScoped<SendGridEmailService>(_ =>
+            new SendGridEmailService(sendGridKey ?? string.Empty, fromEmail ?? string.Empty));
 
         services.AddHostedService<ApprovalQueueWorker>();
         services.AddHostedService<UserReportQueueWorker>();
         services.AddHostedService<UserFeedbackQueueWorker>();
+        services.AddHostedService<InviteEmailQueueWorker>();
     })
     .Build();
 

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Dapper;
 using LaHistoricalMarkers.Core.Data;
 using LaHistoricalMarkers.Core.Features.Authentication;
+using LAHistoricalMarkers.Core.Settings;
 
 namespace LaHistoricalMarkers.Core.Features.Markers;
 
@@ -116,7 +117,7 @@ public class MarkersService : BaseSqlService
             Latitude = submission.Latitude,
             Longitude = submission.Longitude,
             ImageFileName = fileHandle,
-            DeepLinkBaseUrl = submission.DeepLinkBaseUrl,
+            DeepLinkBaseUrl = NotificationSettings.DefaultDeepLinkBaseUrl,
             Type = submission.Type.ToString()
         };
     }
@@ -176,6 +177,41 @@ public class MarkersService : BaseSqlService
             }, transaction);
         transaction.Commit();
         return EditMarkerResult.Succes;
+    }
+
+    public async Task<bool> EditMarkerAsModeratorAsync(EditMarkerDto markerDto)
+    {
+        using var connection = GetConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+
+        var affected = await connection.ExecuteAsync(@"
+            UPDATE [dbo].[Marker]
+            SET
+                [Name] = @name,
+                [Description] = @description,
+                [Location] = GEOGRAPHY::Point(@latitude, @longitude, 4326),
+                [Type] = @type,
+                [IsApproved] = @isApproved
+            WHERE [Id] = @id",
+            new
+            {
+                id = markerDto.Id,
+                name = markerDto.Name,
+                description = markerDto.Description,
+                latitude = markerDto.Latitude,
+                longitude = markerDto.Longitude,
+                type = markerDto.Type.ToString(),
+                isApproved = markerDto.IsApproved
+            }, transaction);
+
+        if (affected > 0)
+        {
+            await authService.RevokeOtpsForMarkerAsync(markerDto.Id, transaction);
+        }
+
+        transaction.Commit();
+        return affected > 0;
     }
 
     [Obsolete("This should only be used by the legacy Azure Functions")]

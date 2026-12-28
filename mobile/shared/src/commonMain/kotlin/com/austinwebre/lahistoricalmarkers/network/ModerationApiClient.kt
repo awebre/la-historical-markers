@@ -1,0 +1,224 @@
+package com.austinwebre.lahistoricalmarkers.network
+
+import com.austinwebre.lahistoricalmarkers.auth.AuthSessionManager
+import com.austinwebre.lahistoricalmarkers.config.AppConfig
+import com.austinwebre.lahistoricalmarkers.model.EditMarkerRequestDto
+import com.austinwebre.lahistoricalmarkers.model.FeedbackItemDto
+import com.austinwebre.lahistoricalmarkers.model.MarkerDto
+import com.austinwebre.lahistoricalmarkers.model.MarkerReportDto
+import io.ktor.client.HttpClient
+import io.ktor.client.call.body
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.delete
+import io.ktor.client.request.get
+import io.ktor.client.request.parameter
+import io.ktor.client.request.post
+import io.ktor.client.request.put
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+
+class ModerationApiClient internal constructor(
+    private val config: AppConfig,
+    private val tokenProvider: suspend (forceRefresh: Boolean, failedToken: String?) -> String,
+    private val client: HttpClient,
+    private val ownsClient: Boolean,
+) {
+    constructor(
+        config: AppConfig,
+        authSession: AuthSessionManager,
+        engine: HttpClientEngine? = null,
+    ) : this(
+        config = config,
+        tokenProvider = { forceRefresh, failedToken ->
+            if (forceRefresh && failedToken != null) {
+                authSession.refreshAccessTokenAfterUnauthorized(failedToken)
+            } else {
+                authSession.getValidAccessToken(forceRefresh = forceRefresh)
+            }
+        },
+        client = createApiHttpClient(engine),
+        ownsClient = true,
+    )
+
+    internal constructor(
+        config: AppConfig,
+        authSession: AuthSessionManager,
+        client: HttpClient,
+        ownsClient: Boolean,
+    ) : this(
+        config = config,
+        tokenProvider = { forceRefresh, failedToken ->
+            if (forceRefresh && failedToken != null) {
+                authSession.refreshAccessTokenAfterUnauthorized(failedToken)
+            } else {
+                authSession.getValidAccessToken(forceRefresh = forceRefresh)
+            }
+        },
+        client = client,
+        ownsClient = ownsClient,
+    )
+
+    constructor(
+        config: AppConfig,
+        getValidAccessToken: suspend (forceRefresh: Boolean) -> String,
+        engine: HttpClientEngine? = null,
+    ) : this(
+        config = config,
+        tokenProvider = { forceRefresh, _ -> getValidAccessToken(forceRefresh) },
+        client = createApiHttpClient(engine),
+        ownsClient = true,
+    )
+
+    private val apiBaseUrl: String
+        get() = resolveApiBaseUrl(config.apiUrl)
+
+    private suspend fun <T> withAuthenticatedRequest(block: suspend (accessToken: String) -> T): T {
+        val token = tokenProvider(false, null)
+        return try {
+            block(token)
+        } catch (e: ApiException) {
+            if (e.statusCode == HttpStatusCode.Unauthorized.value) {
+                val refreshed = tokenProvider(true, token)
+                block(refreshed)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    @Throws(Throwable::class)
+    suspend fun getPendingMarkers(): List<MarkerDto> = withAuthenticatedRequest { token ->
+        val response = client.get("$apiBaseUrl/moderation/markers/pending") {
+            bearerAuth(token)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to load pending markers"),
+            )
+        }
+        response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun editMarkerAsModerator(
+        markerId: Int,
+        request: EditMarkerRequestDto,
+    ) = withAuthenticatedRequest { token ->
+        val response = client.put("$apiBaseUrl/markers/$markerId") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to update marker $markerId"),
+            )
+        }
+    }
+
+    @Throws(Throwable::class)
+    suspend fun approveOrRejectMarkerAsModerator(
+        markerId: Int,
+        isApproved: Boolean,
+    ): String = withAuthenticatedRequest { token ->
+        val response = client.get("$apiBaseUrl/markers/$markerId/approval/$isApproved") {
+            bearerAuth(token)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to update marker approval"),
+            )
+        }
+        val raw = response.bodyAsText().trim()
+        if (raw.startsWith("\"") && raw.endsWith("\"")) {
+            runCatching { sharedApiJson.decodeFromString<String>(raw) }.getOrDefault(raw.trim('"'))
+        } else {
+            raw
+        }
+    }
+
+    @Throws(Throwable::class)
+    suspend fun deleteMarker(markerId: Int) = withAuthenticatedRequest { token ->
+        val response = client.delete("$apiBaseUrl/moderation/markers/$markerId") {
+            bearerAuth(token)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to delete marker $markerId"),
+            )
+        }
+    }
+
+    @Throws(Throwable::class)
+    suspend fun getReports(includeResolved: Boolean = false): List<MarkerReportDto> =
+        withAuthenticatedRequest { token ->
+            val response = client.get("$apiBaseUrl/moderation/reports") {
+                bearerAuth(token)
+                parameter("includeResolved", includeResolved)
+            }
+            if (!response.status.isSuccess()) {
+                throw ApiException(
+                    response.status.value,
+                    extractApiErrorMessage(response, "Failed to load marker reports"),
+                )
+            }
+            response.body()
+        }
+
+    @Throws(Throwable::class)
+    suspend fun resolveReport(reportId: Int) = withAuthenticatedRequest { token ->
+        val response = client.post("$apiBaseUrl/moderation/reports/$reportId/resolve") {
+            bearerAuth(token)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to resolve report $reportId"),
+            )
+        }
+    }
+
+    @Throws(Throwable::class)
+    suspend fun getFeedback(includeReviewed: Boolean = false): List<FeedbackItemDto> =
+        withAuthenticatedRequest { token ->
+            val response = client.get("$apiBaseUrl/moderation/feedback") {
+                bearerAuth(token)
+                parameter("includeReviewed", includeReviewed)
+            }
+            if (!response.status.isSuccess()) {
+                throw ApiException(
+                    response.status.value,
+                    extractApiErrorMessage(response, "Failed to load feedback"),
+                )
+            }
+            response.body()
+        }
+
+    @Throws(Throwable::class)
+    suspend fun markFeedbackReviewed(feedbackId: Int) = withAuthenticatedRequest { token ->
+        val response = client.post("$apiBaseUrl/moderation/feedback/$feedbackId/review") {
+            bearerAuth(token)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to mark feedback $feedbackId as reviewed"),
+            )
+        }
+    }
+
+    fun close() {
+        if (ownsClient) {
+            client.close()
+        }
+    }
+}

@@ -350,3 +350,25 @@ __azurite_db*
 
 #OS
 .DS_Store
+
+# KMP Mobile
+mobile/local.properties
+mobile/keystore.properties
+mobile/**/*.jks
+mobile/.gradle/
+mobile/**/build/
+mobile/iosApp/build/
+mobile/iosApp/build-device/
+mobile/iosApp/build-device-local/
+mobile/iosApp/**/xcuserdata/
+mobile/iosApp/DerivedData/
+mobile/.kotlin/
+mobile/.idea/
+
+# Aspire
+aspire.config.json
+
+# E2E
+e2e/node_modules/
+e2e/e2e-results/
+e2e/.e2e/

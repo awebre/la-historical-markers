@@ -1,0 +1,489 @@
+package com.austinwebre.lahistoricalmarkers.android.components
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.austinwebre.lahistoricalmarkers.android.theme.lahmPalette
+import com.austinwebre.lahistoricalmarkers.domain.TestIds
+import com.austinwebre.lahistoricalmarkers.network.MarkersApiClient
+import com.austinwebre.lahistoricalmarkers.photos.PhotoUploadManager
+import com.austinwebre.lahistoricalmarkers.photos.PhotoUploadStatus
+import com.austinwebre.lahistoricalmarkers.photos.UploadPhotoItem
+import kotlinx.coroutines.Dispatchers
+import java.io.File
+import java.util.UUID
+
+const val MAX_UPLOAD_PHOTOS = PhotoUploadManager.MAX_PHOTOS
+
+@Stable
+class PhotoSelectionManager(
+    private val context: Context,
+    api: MarkersApiClient,
+) {
+    private val sharedManager = PhotoUploadManager(
+        api = api,
+        workerDispatcher = Dispatchers.IO,
+    )
+
+    private val localUris = mutableStateMapOf<String, Uri>()
+
+    val photosFlow = sharedManager.photos
+
+    val uploadedGuids: List<String>
+        get() = sharedManager.uploadedGuids
+
+    val isAnyUploading: Boolean
+        get() = sharedManager.isAnyUploading
+
+    val remainingSlots: Int
+        get() = sharedManager.remainingSlots
+
+    fun uriFor(item: UploadPhotoItem): Uri? =
+        localUris[item.id] ?: runCatching { Uri.parse(item.localIdentifier) }.getOrNull()
+
+    fun addUris(uris: List<Uri>) {
+        val slots = remainingSlots
+        if (slots <= 0) return
+        val appContext = context.applicationContext
+        uris.take(slots).forEach { uri ->
+            val id = UUID.randomUUID().toString()
+            localUris[id] = uri
+            sharedManager.addPhoto(
+                id = id,
+                localIdentifier = uri.toString(),
+                rawBytesProvider = {
+                    appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Unable to open image stream for $uri")
+                },
+            )
+        }
+    }
+
+    fun retryPhoto(photo: UploadPhotoItem) {
+        sharedManager.retryPhoto(photo.id)
+    }
+
+    fun deletePhoto(photo: UploadPhotoItem) {
+        localUris.remove(photo.id)
+        sharedManager.deletePhoto(photo.id)
+    }
+
+    fun close() {
+        sharedManager.close()
+    }
+}
+
+private fun createTempCameraUri(context: Context): Uri {
+    val dir = File(context.cacheDir, "camera_photos").apply { mkdirs() }
+    val file = File(dir, "marker_${System.currentTimeMillis()}.jpg")
+    return FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        file,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ImagePreviewPicker(
+    manager: PhotoSelectionManager,
+    disabled: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val palette = lahmPalette
+    val photos by manager.photosFlow.collectAsState()
+    var showSourceChooser by remember { mutableStateOf(false) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var photoToRetry by remember { mutableStateOf<UploadPhotoItem?>(null) }
+    var photoToDelete by remember { mutableStateOf<UploadPhotoItem?>(null) }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(MAX_UPLOAD_PHOTOS),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            manager.addUris(uris)
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null) {
+            manager.addUris(listOf(uri))
+        }
+    }
+
+    val launchCamera = {
+        val uri = createTempCameraUri(context)
+        pendingCameraUri = uri
+        cameraLauncher.launch(uri)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            launchCamera()
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (photos.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                photos.forEach { photo ->
+                    val uri = manager.uriFor(photo)
+                    if (uri != null) {
+                        PhotoUploadThumbnail(
+                            photo = photo,
+                            localUri = uri,
+                            onErrorClick = { photoToRetry = photo },
+                            onDeleteClick = { photoToDelete = photo },
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            LahmButton(
+                text = "Add Images",
+                color = palette.tonalButtonBg,
+                contentColor = palette.tonalButtonText,
+                enabled = !disabled && photos.size < MAX_UPLOAD_PHOTOS,
+                onClick = { showSourceChooser = true },
+                modifier = Modifier.testTag(TestIds.ADD_IMAGES_BUTTON),
+            )
+        }
+    }
+
+    if (showSourceChooser) {
+        AlertDialog(
+            onDismissRequest = { showSourceChooser = false },
+            containerColor = palette.surface,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = {
+                Text(
+                    text = "Add Images",
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = { Text("Choose how you would like to add photos of this marker.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSourceChooser = false
+                        galleryLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                ) {
+                    Text("Camera Roll", color = palette.primary, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            showSourceChooser = false
+                            val hasCamera = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.CAMERA,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasCamera) {
+                                launchCamera()
+                            } else {
+                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        },
+                    ) {
+                        Text("Take Photo", color = palette.primary, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(onClick = { showSourceChooser = false }) {
+                        Text("Cancel", color = palette.textSecondary)
+                    }
+                }
+            },
+        )
+    }
+
+    photoToRetry?.let { photo ->
+        AlertDialog(
+            onDismissRequest = { photoToRetry = null },
+            containerColor = palette.surface,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = {
+                Text(
+                    text = "Photo Upload Issue",
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = { Text("We were unable to successfully upload your photo. Would you like to try again?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        photoToRetry = null
+                        manager.retryPhoto(photo)
+                    },
+                ) {
+                    Text("Retry", color = palette.primary, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { photoToRetry = null }) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
+            },
+        )
+    }
+
+    photoToDelete?.let { photo ->
+        AlertDialog(
+            onDismissRequest = { photoToDelete = null },
+            containerColor = palette.surface,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = {
+                Text(
+                    text = "Remove Photo",
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = { Text("Are you sure you would like to delete this photo?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        photoToDelete = null
+                        manager.deletePhoto(photo)
+                    },
+                ) {
+                    Text("Delete", color = palette.alert, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { photoToDelete = null }) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun PhotoUploadThumbnail(
+    photo: UploadPhotoItem,
+    localUri: Uri,
+    onErrorClick: () -> Unit,
+    onDeleteClick: () -> Unit,
+) {
+    val palette = lahmPalette
+    Box(
+        modifier = Modifier
+            .size(140.dp)
+            .padding(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.surfaceSecondary),
+        ) {
+            ImagePreviewBox(
+                model = localUri,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (photo.status == PhotoUploadStatus.UPLOADING) {
+            val animatedProgress by animateFloatAsState(
+                targetValue = photo.progress.coerceIn(0.14f, 1f),
+                label = "photoUploadProgress",
+            )
+            val infiniteTransition = rememberInfiniteTransition(label = "uploadShimmer")
+            val shimmerX by infiniteTransition.animateFloat(
+                initialValue = -100f,
+                targetValue = 280f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1050, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "uploadShimmerX",
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black.copy(alpha = 0.32f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .width(108.dp)
+                        .height(22.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.68f))
+                        .border(BorderStroke(0.8.dp, Color.White.copy(alpha = 0.24f)), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 7.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.28f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(animatedProgress)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = listOf(
+                                            palette.plaqueBrass,
+                                            Color(0xFFFFF3DC),
+                                            palette.plaqueBrass,
+                                        ),
+                                        start = Offset(shimmerX - 55f, 0f),
+                                        end = Offset(shimmerX + 55f, 0f),
+                                    ),
+                                ),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (photo.status == PhotoUploadStatus.UPLOADED) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .clip(CircleShape)
+                    .background(palette.surface),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = "Uploaded",
+                    tint = palette.goGreen,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+
+        if (photo.status == PhotoUploadStatus.ERROR) {
+            IconBadge(
+                kind = IconBadgeKind.WARNING,
+                onClick = onErrorClick,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = (-8).dp, y = (-8).dp),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 8.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.alert.copy(alpha = 0.92f))
+                    .clickable(onClick = onErrorClick)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "Failed · Retry",
+                    color = Color(0xFFFAF6F0),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        IconBadge(
+            kind = IconBadgeKind.TRASH,
+            onClick = onDeleteClick,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = 8.dp, y = (-8).dp),
+        )
+    }
+}

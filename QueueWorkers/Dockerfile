@@ -1,9 +1,10 @@
-﻿FROM mcr.microsoft.com/dotnet/runtime:7.0 AS base
+﻿FROM mcr.microsoft.com/dotnet/runtime:11.0 AS base
 WORKDIR /app
 
-FROM mcr.microsoft.com/dotnet/sdk:7.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 COPY ["./QueueWorkers/LAHistoricalMarkers.QueueWorkers.csproj", "QueueWorkers/"]
+COPY ["./Core/LaHistoricalMarkers.Core.csproj", "Core/"]
 RUN dotnet restore "QueueWorkers/LAHistoricalMarkers.QueueWorkers.csproj"
 COPY . .
 WORKDIR "/src/QueueWorkers"

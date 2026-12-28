@@ -1,5 +1,6 @@
 using LaHistoricalMarkers.Core.Features.Moderation;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
+using LAHistoricalMarkers.Web.Features.Auth;
 
 namespace LAHistoricalMarkers.Web.Endpoints;
 
@@ -14,11 +15,14 @@ public class MarkerApproval : OtpAuthenticedEndpoint<MarkerApprovalRequest, stri
     public override void Configure()
     {
         Get("/markers/{markerId}/approval/{isApproved}");
+        ConfigureMarkerAccess();
     }
 
     public override async Task<string> ExecuteAsync(MarkerApprovalRequest req, CancellationToken ct)
     {
-        var result = await moderationService.ApproveOrReject(req.IsApproved, req.MarkerId, req.Otp);
+        var result = User.IsModeratorOrAdmin()
+            ? await moderationService.ApproveOrRejectAsModeratorAsync(req.IsApproved, req.MarkerId, ct)
+            : await moderationService.ApproveOrReject(req.IsApproved, req.MarkerId, req.Otp ?? string.Empty);
         return result switch
         {
             ApprovalResultType.Accepted => "The submission was approved.",

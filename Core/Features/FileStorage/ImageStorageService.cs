@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using Azure.Identity;
 using Azure.Storage;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
@@ -10,17 +11,26 @@ namespace LaHistoricalMarkers.Core.Features.FileStorage;
 
 public class ImageStorageService
 {
-    private readonly string account;
-    private readonly string container;
-    private readonly string key;
-    private readonly Uri uri;
+    private readonly BlobContainerClient containerClient;
+    private readonly bool ensureContainerOnAccess;
 
     public ImageStorageService(StorageSettings storageSettings)
     {
-        uri = storageSettings.Uri;
-        account = storageSettings.Account;
-        key = storageSettings.Key;
-        container = storageSettings.Container;
+        BlobServiceClient blobService;
+        if (!string.IsNullOrWhiteSpace(storageSettings.Key))
+        {
+            var credential = new StorageSharedKeyCredential(storageSettings.Account, storageSettings.Key);
+            blobService = new BlobServiceClient(storageSettings.Uri, credential);
+            ensureContainerOnAccess = true;
+        }
+        else
+        {
+            var credential = new ManagedIdentityCredential(ManagedIdentityId.SystemAssigned);
+            blobService = new BlobServiceClient(storageSettings.Uri, credential);
+            ensureContainerOnAccess = false;
+        }
+
+        containerClient = blobService.GetBlobContainerClient(storageSettings.Container);
     }
 
     public async Task<string> UploadFileAndGetHandle(byte[] fileBytes)
@@ -49,10 +59,11 @@ public class ImageStorageService
 
     private async Task<BlobClient> GetBlobClient(string fileHandle)
     {
-        var credential = new StorageSharedKeyCredential(account, key);
-        var blobService = new BlobServiceClient(uri, credential);
-        var containerService = blobService.GetBlobContainerClient(container);
-        await containerService.CreateIfNotExistsAsync(PublicAccessType.Blob);
-        return containerService.GetBlobClient(fileHandle);
+        if (ensureContainerOnAccess)
+        {
+            await containerClient.CreateIfNotExistsAsync(PublicAccessType.Blob);
+        }
+
+        return containerClient.GetBlobClient(fileHandle);
     }
 }

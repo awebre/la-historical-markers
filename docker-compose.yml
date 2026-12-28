@@ -3,10 +3,10 @@ services:
   api:
     build:
       context: .
-      dockerfile: ./Web/LAHistoricalMarkers.Web/Dockerfile
+      dockerfile: ./Web/Dockerfile
     ports:
-      - "5001:80"
-      - "5002:443"
+      - "127.0.0.1:5001:80"
+      - "127.0.0.1:5002:443"
     environment:
       - ASPNETCORE_URLS=https://+;http://+
       - ASPNETCORE_ENVIRONMENT=local
@@ -18,7 +18,7 @@ services:
   approvalqueue:
     build:
       context: .
-      dockerfile: ./LAHistoricalMarkers.ApprovalQueue/Dockerfile
+      dockerfile: ./QueueWorkers/Dockerfile
     environment:
       - DOTNET_ENVIRONMENT=local
   # sql:

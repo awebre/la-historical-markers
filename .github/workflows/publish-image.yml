@@ -1,4 +1,5 @@
 name: Build and Deploy
+
 on:
   push:
     branches:
@@ -7,99 +8,250 @@ on:
       - Core/**
       - QueueWorkers/**
       - Web/**
+      - infra/**
+      - .github/workflows/publish-image.yml
+  pull_request:
+    branches:
+      - main
+    paths:
+      - infra/**
+      - .github/workflows/publish-image.yml
+  workflow_dispatch:
+    inputs:
+      rebuild_images:
+        description: 'Build and push new API & Worker Docker images before running Bicep'
+        type: boolean
+        default: false
+      api_image_tag:
+        description: 'Optional API image tag override (leave blank to reuse live tag when not rebuilding)'
+        type: string
+        default: ''
+      workers_image_tag:
+        description: 'Optional Worker image tag override (leave blank to reuse live tag when not rebuilding)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lahm-deploy-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Build and Publish
+  validate-bicep:
+    name: Validate Bicep
     runs-on: ubuntu-latest
-    outputs:
-      api-tag: ${{ steps.version-api.outputs.version }}
-      workers-tag: ${{steps.version-workers.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
+
+      - name: Build and lint Bicep templates
+        env:
+          API_IMAGE_TAG: '0.0.0-validation'
+          WORKERS_IMAGE_TAG: '0.0.0-validation'
+          SQL_CONNECTION_STRING: 'validation-placeholder'
+          SENDGRID_API_KEY: 'validation-placeholder'
+          JWT_SIGNING_KEY: 'validation-placeholder-at-least-32-bytes-long'
+        run: |
+          az bicep build --file infra/main.bicep --stdout > /dev/null
+          az bicep lint --file infra/main.bicep
+          az bicep build-params --file infra/main.bicepparam --stdout > /dev/null
+
+  publish:
+    name: Build and Publish Images
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      api-tag: ${{ steps.resolve-tags.outputs.api-tag }}
+      workers-tag: ${{ steps.resolve-tags.outputs.workers-tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      
-      # version and publish the API
+
+      - name: Detect app code changes
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.rebuild_images }}" = "true" ]; then
+              echo "build_api=true" >> "$GITHUB_OUTPUT"
+              echo "build_workers=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "build_api=false" >> "$GITHUB_OUTPUT"
+              echo "build_workers=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            CHANGED=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" 2>/dev/null || echo "Core/")
+            if echo "$CHANGED" | grep -qE '^(Core/|Web/)'; then
+              echo "build_api=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "build_api=false" >> "$GITHUB_OUTPUT"
+            fi
+            if echo "$CHANGED" | grep -qE '^(Core/|QueueWorkers/)'; then
+              echo "build_workers=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "build_workers=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Login to DockerHub
+        if: steps.changes.outputs.build_api == 'true' || steps.changes.outputs.build_workers == 'true'
+        run: echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u awebre --password-stdin
+
+      # Version and publish the API
       - uses: paulhatch/semantic-version@v5.0.2
+        if: steps.changes.outputs.build_api == 'true'
         id: version-api
         with:
-          # The prefix to use to identify tags
           tag_prefix: "v"
           major_pattern: "(MAJOR)"
           major_regexp_flags: ""
           minor_pattern: "(MINOR)"
           version_format: "${major}.${minor}.${patch}-prerelease${increment}"
-          # Named version, will be used as suffix for name version tag
           namespace: api
-          # Prevents pre-v1.0.0 version from automatically incrementing the major version.
-          # If enabled, when the major version is 0, major releases will be treated as minor and minor as patch. Note that the version_type output is unchanged.
-          # enable_prerelease_mode: true
+
       - name: Create Version Tag for API
-        uses: actions/github-script@v5
+        if: steps.changes.outputs.build_api == 'true'
+        uses: actions/github-script@v7
         with:
           script: |
-            github.rest.git.createRef({
+            await github.rest.git.createRef({
               owner: context.repo.owner,
               repo: context.repo.repo,
               ref: 'refs/tags/${{ steps.version-api.outputs.version_tag }}',
               sha: context.sha
-            })
-      - name: Login to DockerHub
-        run: echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u awebre --password-stdin
-      - name: Build and Tag Image
-        run: docker build -f ./Web/Dockerfile . -t awebre/la-historical-markers:${{ steps.version-api.outputs.version }}
-      - name: Push Image
-        run: docker push awebre/la-historical-markers:${{ steps.version-api.outputs.version }}
-      
-      # version and publish the Queue Workers s
+            });
+
+      - name: Build and Push API Image
+        if: steps.changes.outputs.build_api == 'true'
+        run: |
+          docker build -f ./Web/Dockerfile . -t awebre/la-historical-markers:${{ steps.version-api.outputs.version }}
+          docker push awebre/la-historical-markers:${{ steps.version-api.outputs.version }}
+
+      # Version and publish the Queue Workers
       - uses: paulhatch/semantic-version@v5.0.2
+        if: steps.changes.outputs.build_workers == 'true'
         id: version-workers
         with:
-          # The prefix to use to identify tags
           tag_prefix: "v"
           major_pattern: "(MAJOR)"
           major_regexp_flags: ""
           minor_pattern: "(MINOR)"
           version_format: "${major}.${minor}.${patch}-prerelease${increment}"
-          # Named version, will be used as suffix for name version tag
           namespace: workers
-          # Prevents pre-v1.0.0 version from automatically incrementing the major version.
-          # If enabled, when the major version is 0, major releases will be treated as minor and minor as patch. Note that the version_type output is unchanged.
-          # enable_prerelease_mode: true
+
       - name: Create Version Tag for Workers
-        uses: actions/github-script@v5
+        if: steps.changes.outputs.build_workers == 'true'
+        uses: actions/github-script@v7
         with:
           script: |
-            github.rest.git.createRef({
+            await github.rest.git.createRef({
               owner: context.repo.owner,
               repo: context.repo.repo,
               ref: 'refs/tags/${{ steps.version-workers.outputs.version_tag }}',
               sha: context.sha
-            })
-      - name: Build and Tag Image
-        run: docker build -f ./QueueWorkers/Dockerfile . -t awebre/lahm-queue-workers:${{ steps.version-workers.outputs.version }}
-      - name: Push Image
-        run: docker push awebre/lahm-queue-workers:${{ steps.version-workers.outputs.version }}
+            });
+
+      - name: Build and Push Workers Image
+        if: steps.changes.outputs.build_workers == 'true'
+        run: |
+          docker build -f ./QueueWorkers/Dockerfile . -t awebre/lahm-queue-workers:${{ steps.version-workers.outputs.version }}
+          docker push awebre/lahm-queue-workers:${{ steps.version-workers.outputs.version }}
+
+      - name: Resolve image tag outputs
+        id: resolve-tags
+        run: |
+          API_TAG="${{ steps.version-api.outputs.version }}"
+          WORKERS_TAG="${{ steps.version-workers.outputs.version }}"
+          if [ -z "$API_TAG" ] && [ -n "${{ inputs.api_image_tag }}" ]; then
+            API_TAG="${{ inputs.api_image_tag }}"
+          fi
+          if [ -z "$WORKERS_TAG" ] && [ -n "${{ inputs.workers_image_tag }}" ]; then
+            WORKERS_TAG="${{ inputs.workers_image_tag }}"
+          fi
+          echo "api-tag=$API_TAG" >> "$GITHUB_OUTPUT"
+          echo "workers-tag=$WORKERS_TAG" >> "$GITHUB_OUTPUT"
 
   deploy:
-    name: Deploy API
-    needs: publish
+    name: Deploy to Production (Bicep)
+    needs: [validate-bicep, publish]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: production
+    environment: Production
     permissions:
       id-token: write
+      contents: read
     steps:
-      - name: az login (federated identity)
-        uses: azure/login@v1
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure Login (Federated OIDC)
+        uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - name: Enable Extension Installation
-        run: az config set extension.use_dynamic_install=yes_without_prompt
-      - name: Create API Revision
-        run: az containerapp revision copy -n lahm-prod -g lahistoricalmarkersprod -i awebre/la-historical-markers:${{ needs.publish.outputs.api-tag }}
-      - name: Create Worker Revision
-        run: az containerapp revision copy -n lahm-workers-prod -g lahistoricalmarkersprod -i awebre/lahm-queue-workers:${{ needs.publish.outputs.workers-tag }}
+
+      - name: Resolve image tags for Bicep deployment
+        id: tags
+        run: |
+          API_TAG="${{ needs.publish.outputs.api-tag }}"
+          WORKERS_TAG="${{ needs.publish.outputs.workers-tag }}"
+
+          if [ -z "$API_TAG" ]; then
+            CURRENT_API_IMAGE=$(az resource show -g lahistoricalmarkersprod --resource-type Microsoft.App/containerApps -n lahm-prod --query "properties.template.containers[0].image" -o tsv)
+            API_TAG="${CURRENT_API_IMAGE##*:}"
+          fi
+          if [ -z "$WORKERS_TAG" ]; then
+            CURRENT_WORKERS_IMAGE=$(az resource show -g lahistoricalmarkersprod --resource-type Microsoft.App/containerApps -n lahm-workers-prod --query "properties.template.containers[0].image" -o tsv)
+            WORKERS_TAG="${CURRENT_WORKERS_IMAGE##*:}"
+          fi
+
+          if [ -z "$API_TAG" ] || [ -z "$WORKERS_TAG" ]; then
+            echo "::error::Could not determine API or Workers image tag."
+            exit 1
+          fi
+
+          echo "Deploying API tag: $API_TAG"
+          echo "Deploying Workers tag: $WORKERS_TAG"
+          echo "api-tag=$API_TAG" >> "$GITHUB_OUTPUT"
+          echo "workers-tag=$WORKERS_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Preview Bicep Changes (What-If)
+        env:
+          API_IMAGE_TAG: ${{ steps.tags.outputs.api-tag }}
+          WORKERS_IMAGE_TAG: ${{ steps.tags.outputs.workers-tag }}
+          BOOTSTRAP_ADMIN_EMAIL: ${{ vars.BOOTSTRAP_ADMIN_EMAIL }}
+          ANDROID_SHA256_FINGERPRINTS: ${{ vars.ANDROID_SHA256_FINGERPRINTS }}
+          SQL_CONNECTION_STRING: ${{ secrets.SQL_CONNECTION_STRING }}
+          SENDGRID_API_KEY: ${{ secrets.SENDGRID_API_KEY }}
+          JWT_SIGNING_KEY: ${{ secrets.JWT_SIGNING_KEY }}
+        run: |
+          az deployment group what-if \
+            --resource-group lahistoricalmarkersprod \
+            --template-file infra/main.bicep \
+            --parameters infra/main.bicepparam \
+            --no-pretty-print
+
+      - name: Deploy Bicep to Production
+        env:
+          API_IMAGE_TAG: ${{ steps.tags.outputs.api-tag }}
+          WORKERS_IMAGE_TAG: ${{ steps.tags.outputs.workers-tag }}
+          BOOTSTRAP_ADMIN_EMAIL: ${{ vars.BOOTSTRAP_ADMIN_EMAIL }}
+          ANDROID_SHA256_FINGERPRINTS: ${{ vars.ANDROID_SHA256_FINGERPRINTS }}
+          SQL_CONNECTION_STRING: ${{ secrets.SQL_CONNECTION_STRING }}
+          SENDGRID_API_KEY: ${{ secrets.SENDGRID_API_KEY }}
+          JWT_SIGNING_KEY: ${{ secrets.JWT_SIGNING_KEY }}
+        run: |
+          az deployment group create \
+            --resource-group lahistoricalmarkersprod \
+            --name "lahm-${{ github.run_number }}-${{ github.run_attempt }}" \
+            --mode Incremental \
+            --template-file infra/main.bicep \
+            --parameters infra/main.bicepparam \
+            --query "properties.outputs" \
+            -o table

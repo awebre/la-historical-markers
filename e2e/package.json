@@ -1,0 +1,19 @@
+{
+  "name": "la-historical-markers-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "doctor": "npx agent-device doctor",
+    "test:ios": "npx e2e run --target ios",
+    "test:android": "npx e2e run --target android",
+    "test:all": "npx e2e run"
+  },
+  "devDependencies": {
+    "@agentclientprotocol/claude-agent-acp": "latest",
+    "@e2e-dev/acp": "latest",
+    "@e2e-dev/mobile": "latest",
+    "@types/node": "^26.6.12",
+    "e2e": "latest",
+    "typescript": "^5.8.0"
+  }
+}

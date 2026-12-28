@@ -1,0 +1,106 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.47843,0.31373,0.14902,1.00000",
+          "srgb:0.32157,0.20000,0.08627,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.20000,0.12941,0.06275,1.00000",
+          "srgb:0.10196,0.06275,0.02745,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "pelican.png",
+          "name": "Pelican",
+          "position": {
+            "scale": 1.12,
+            "translation-in-points": [
+              -24,
+              0
+            ]
+          }
+        }
+      ],
+      "name": "Pelican",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.55
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0.0
+      }
+    },
+    {
+      "blur-material": 0.2,
+      "layers": [
+        {
+          "image-name": "louisiana.png",
+          "name": "Louisiana",
+          "position": {
+            "scale": 1.12,
+            "translation-in-points": [
+              -24,
+              0
+            ]
+          }
+        }
+      ],
+      "lighting": "individual",
+      "name": "State",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.15
+      }
+    },
+    {
+      "layers": [
+        {
+          "image-name": "plaque_frame.png",
+          "name": "Plaque Border",
+          "position": {
+            "scale": 1.0,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "name": "Border",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.35
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.25
+      }
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}

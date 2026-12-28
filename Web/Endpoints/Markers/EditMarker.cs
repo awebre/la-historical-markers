@@ -1,6 +1,7 @@
 using FastEndpoints;
 using LaHistoricalMarkers.Core.Features.Markers;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
+using LAHistoricalMarkers.Web.Features.Auth;
 
 namespace LAHistoricalMarkers.Web.Endpoints.Markers;
 
@@ -11,11 +12,12 @@ public class EditMarker : OtpAuthenticedEndpoint<EditMarkerRequest, EmptyRespons
     public EditMarker(MarkersService markersService)
     {
         this.markersService = markersService;
-
     }
+
     public override void Configure()
     {
         Put("markers/{markerId}");
+        ConfigureMarkerAccess();
     }
 
     public override async Task HandleAsync(EditMarkerRequest req, CancellationToken ct)
@@ -30,7 +32,27 @@ public class EditMarker : OtpAuthenticedEndpoint<EditMarkerRequest, EmptyRespons
             Longitude = req.Longitude,
             Type = req.Type,
         };
-        await markersService.EditMarker(markerDto, req.Otp);
+
+        if (User.IsModeratorOrAdmin())
+        {
+            var updated = await markersService.EditMarkerAsModeratorAsync(markerDto);
+            if (!updated)
+            {
+                await Send.NotFoundAsync(ct);
+                return;
+            }
+        }
+        else
+        {
+            var result = await markersService.EditMarker(markerDto, req.Otp ?? string.Empty);
+            if (result == EditMarkerResult.Unauthenticated)
+            {
+                await Send.UnauthorizedAsync(ct);
+                return;
+            }
+        }
+
+        await Send.OkAsync(ct);
     }
 }
 

@@ -1,0 +1,1822 @@
+package com.austinwebre.lahistoricalmarkers.android.screens
+
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.PersistableBundle
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.MarkEmailRead
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.austinwebre.lahistoricalmarkers.AppContainer
+import com.austinwebre.lahistoricalmarkers.android.auth.AndroidPasskeyProvider
+import com.austinwebre.lahistoricalmarkers.android.auth.PasskeyCancelledException
+import com.austinwebre.lahistoricalmarkers.android.auth.currentAndroidDeviceLabel
+import com.austinwebre.lahistoricalmarkers.android.components.ConfirmDialog
+import com.austinwebre.lahistoricalmarkers.android.components.EditorialKicker
+import com.austinwebre.lahistoricalmarkers.android.components.FormGroup
+import com.austinwebre.lahistoricalmarkers.android.components.LahmAlert
+import com.austinwebre.lahistoricalmarkers.android.components.LahmButton
+import com.austinwebre.lahistoricalmarkers.android.components.LahmCardBadge
+import com.austinwebre.lahistoricalmarkers.android.components.LahmDivider
+import com.austinwebre.lahistoricalmarkers.android.components.MarkerIconPlaque
+import com.austinwebre.lahistoricalmarkers.android.components.ToastBanner
+import com.austinwebre.lahistoricalmarkers.android.theme.lahmPalette
+import com.austinwebre.lahistoricalmarkers.domain.TestIds
+import com.austinwebre.lahistoricalmarkers.model.DeviceLinkCodeResponse
+import com.austinwebre.lahistoricalmarkers.model.FeedbackItemDto
+import com.austinwebre.lahistoricalmarkers.model.InviteSummaryDto
+import com.austinwebre.lahistoricalmarkers.model.MarkerDto
+import com.austinwebre.lahistoricalmarkers.model.MarkerReportDto
+import com.austinwebre.lahistoricalmarkers.model.PasskeySummaryDto
+import com.austinwebre.lahistoricalmarkers.network.ApiException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val ModerationTopBarBronze = Color(0xFF432812)
+private val ModerationTopBarText = Color(0xFFFAF6F0)
+
+enum class ModerationTab(
+    val label: String,
+    val testId: String,
+) {
+    PENDING("Pending", TestIds.MODERATION_TAB_PENDING),
+    REPORTS("Reports", TestIds.MODERATION_TAB_REPORTS),
+    FEEDBACK("Feedback", TestIds.MODERATION_TAB_FEEDBACK),
+    INVITES("Invites", TestIds.MODERATION_TAB_INVITES),
+    PASSKEYS("Passkeys", TestIds.MODERATION_TAB_PASSKEYS),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ModerationDashboardScreen(
+    container: AppContainer,
+    initialTab: ModerationTab = ModerationTab.PENDING,
+    externalRefreshKey: Int = 0,
+    onEditMarker: (Int) -> Unit,
+    onNavigateBack: () -> Unit,
+) {
+    val palette = lahmPalette
+    val authState by container.authSession.state.collectAsState()
+    val user = authState.user
+
+    val visibleTabs = remember(user?.isModerator, user?.isAdmin) {
+        buildList {
+            if (user?.isModerator == true) {
+                add(ModerationTab.PENDING)
+                add(ModerationTab.REPORTS)
+                add(ModerationTab.FEEDBACK)
+            }
+            if (user?.isAdmin == true) {
+                add(ModerationTab.INVITES)
+            }
+            add(ModerationTab.PASSKEYS)
+        }
+    }
+
+    var selectedTab by remember(initialTab, visibleTabs) {
+        mutableStateOf(
+            if (initialTab in visibleTabs) initialTab else visibleTabs.first(),
+        )
+    }
+    var refreshTrigger by remember { mutableIntStateOf(0) }
+    var toastMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(toastMessage) {
+        if (toastMessage != null) {
+            delay(3000)
+            toastMessage = null
+        }
+    }
+
+    LaunchedEffect(authState.isSignedIn, authState.isRestoring) {
+        if (!authState.isRestoring && !authState.isSignedIn) {
+            onNavigateBack()
+        }
+    }
+
+    val combinedRefreshKey = refreshTrigger + externalRefreshKey
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = if (user?.isModerator == true) "ARCHIVE MODERATION" else "FIELD GUIDE ACCOUNT",
+                            color = palette.accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.4.sp,
+                        )
+                        Text(
+                            text = if (user?.isModerator == true) "Moderation Dashboard" else "Manage Passkeys",
+                            fontFamily = FontFamily.Serif,
+                            color = ModerationTopBarText,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp,
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = ModerationTopBarText,
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { refreshTrigger++ }) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Refresh",
+                            tint = ModerationTopBarText,
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = ModerationTopBarBronze,
+                    titleContentColor = ModerationTopBarText,
+                    navigationIconContentColor = ModerationTopBarText,
+                ),
+            )
+        },
+        containerColor = palette.background,
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(palette.background)
+                .imePadding(),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (visibleTabs.size > 1) {
+                    ModerationPillTabBar(
+                        tabs = visibleTabs,
+                        selectedTab = selectedTab,
+                        onSelectTab = { selectedTab = it },
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    when (selectedTab) {
+                        ModerationTab.PENDING -> PendingMarkersTab(
+                            container = container,
+                            refreshKey = combinedRefreshKey,
+                            onEditMarker = onEditMarker,
+                            onRequestRefresh = { refreshTrigger++ },
+                            onToast = { toastMessage = it },
+                        )
+
+                        ModerationTab.REPORTS -> ReportsTab(
+                            container = container,
+                            refreshKey = combinedRefreshKey,
+                            onEditMarker = onEditMarker,
+                            onToast = { toastMessage = it },
+                        )
+
+                        ModerationTab.FEEDBACK -> FeedbackTab(
+                            container = container,
+                            refreshKey = combinedRefreshKey,
+                            onToast = { toastMessage = it },
+                        )
+
+                        ModerationTab.INVITES -> InvitesTab(
+                            container = container,
+                            refreshKey = combinedRefreshKey,
+                            onToast = { toastMessage = it },
+                        )
+
+                        ModerationTab.PASSKEYS -> PasskeysTab(
+                            container = container,
+                            refreshKey = combinedRefreshKey,
+                            onToast = { toastMessage = it },
+                        )
+                    }
+                }
+            }
+
+            ToastBanner(
+                message = toastMessage,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModerationPillTabBar(
+    tabs: List<ModerationTab>,
+    selectedTab: ModerationTab,
+    onSelectTab: (ModerationTab) -> Unit,
+) {
+    val palette = lahmPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.background)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        tabs.forEach { tab ->
+            val selected = tab == selectedTab
+            Surface(
+                onClick = { onSelectTab(tab) },
+                modifier = Modifier.testTag(tab.testId),
+                shape = RoundedCornerShape(999.dp),
+                color = if (selected) palette.primary else palette.surface,
+                contentColor = if (selected) palette.onPrimary else palette.textPrimary,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (selected) palette.primary else palette.borderSubtle,
+                ),
+                shadowElevation = if (selected) 3.dp else 0.dp,
+            ) {
+                Text(
+                    text = tab.label,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PendingMarkersTab(
+    container: AppContainer,
+    refreshKey: Int,
+    onEditMarker: (Int) -> Unit,
+    onRequestRefresh: () -> Unit,
+    onToast: (String) -> Unit,
+) {
+    val palette = lahmPalette
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    var isLoading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var markers by remember { mutableStateOf<List<MarkerDto>>(emptyList()) }
+
+    fun deletePendingMarker(marker: MarkerDto) {
+        val originalIndex = markers.indexOfFirst { it.id == marker.id }
+        markers = markers.filterNot { it.id == marker.id }
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        scope.launch {
+            runCatching { container.moderationApi.deleteMarker(marker.id) }
+                .onSuccess {
+                    val label = marker.name.trim().ifBlank { "Marker #${marker.id}" }
+                    onToast("Deleted \"$label\".")
+                }
+                .onFailure { t ->
+                    if (markers.none { it.id == marker.id }) {
+                        val updated = markers.toMutableList()
+                        val insertAt = (if (originalIndex >= 0) originalIndex else updated.size).coerceIn(0, updated.size)
+                        updated.add(insertAt, marker)
+                        markers = updated
+                    }
+                    onToast(t.message?.takeIf { it.isNotBlank() } ?: "Failed to delete marker.")
+                }
+        }
+    }
+
+    LaunchedEffect(refreshKey) {
+        isLoading = true
+        error = null
+        runCatching { container.moderationApi.getPendingMarkers() }
+            .onSuccess {
+                markers = it
+                isLoading = false
+            }
+            .onFailure {
+                error = it.message ?: "Failed to load pending markers."
+                isLoading = false
+            }
+    }
+
+    when {
+        isLoading -> ModerationLoadingState()
+        error != null -> ModerationErrorState(
+            message = error.orEmpty(),
+            onRetry = onRequestRefresh,
+        )
+        markers.isEmpty() -> ModerationEmptyState(
+            kicker = "PENDING QUEUE",
+            title = "All Caught Up",
+            subtitle = "There are no pending historical markers waiting for moderation.",
+            actionLabel = "Refresh",
+            onAction = onRequestRefresh,
+        )
+        else -> LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(markers, key = { it.id }) { marker ->
+                val photoCount = marker.displayPhotoUrls(container.config.photosUrl).size
+                val dismissState = rememberSwipeToDismissBoxState(
+                    confirmValueChange = { value ->
+                        if (value == SwipeToDismissBoxValue.EndToStart) {
+                            deletePendingMarker(marker)
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                )
+                SwipeToDismissBox(
+                    state = dismissState,
+                    enableDismissFromStartToEnd = false,
+                    enableDismissFromEndToStart = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem(),
+                    backgroundContent = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(palette.alert)
+                                .padding(horizontal = 22.dp),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Delete,
+                                    contentDescription = "Delete",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = "Delete",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    },
+                ) {
+                    Surface(
+                        onClick = { onEditMarker(marker.id) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = palette.surface,
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        shadowElevation = 2.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MarkerIconPlaque(type = marker.type, size = 28.dp)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = marker.name.ifBlank { "Untitled Marker #${marker.id}" },
+                                        fontFamily = FontFamily.Serif,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.textPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = formatIsoDate(marker.createdTimestamp).ifBlank { "Marker #${marker.id}" },
+                                        fontSize = 12.sp,
+                                        color = palette.textSecondary,
+                                    )
+                                }
+                                LahmCardBadge(text = "Review")
+                            }
+
+                            if (marker.description.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = marker.description,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                    color = palette.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            LahmDivider()
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PhotoLibrary,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (photoCount == 1) "1 photo" else "$photoCount photos",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.textSecondary,
+                                    )
+                                }
+                                Text(
+                                    text = "Tap to edit & approve →",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.primary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportsTab(
+    container: AppContainer,
+    refreshKey: Int,
+    onEditMarker: (Int) -> Unit,
+    onToast: (String) -> Unit,
+) {
+    val palette = lahmPalette
+    val scope = rememberCoroutineScope()
+    var includeResolved by remember { mutableStateOf(false) }
+    var localRefresh by remember { mutableIntStateOf(0) }
+    var isLoading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var reports by remember { mutableStateOf<List<MarkerReportDto>>(emptyList()) }
+    var resolvingId by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(refreshKey, includeResolved, localRefresh) {
+        isLoading = true
+        error = null
+        runCatching { container.moderationApi.getReports(includeResolved = includeResolved) }
+            .onSuccess {
+                reports = it
+                isLoading = false
+            }
+            .onFailure {
+                error = it.message ?: "Failed to load marker reports."
+                isLoading = false
+            }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        FilterToggleRow(
+            label = "Include resolved reports",
+            checked = includeResolved,
+            onCheckedChange = { includeResolved = it },
+        )
+
+        when {
+            isLoading -> ModerationLoadingState()
+            error != null -> ModerationErrorState(
+                message = error.orEmpty(),
+                onRetry = { localRefresh++ },
+            )
+            reports.isEmpty() -> ModerationEmptyState(
+                kicker = "MARKER REPORTS",
+                title = if (includeResolved) "No Reports Yet" else "No Open Reports",
+                subtitle = if (includeResolved) {
+                    "No marker reports have been submitted."
+                } else {
+                    "All submitted marker reports have been resolved."
+                },
+                actionLabel = "Refresh",
+                onAction = { localRefresh++ },
+            )
+            else -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(reports, key = { it.id }) { report ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = palette.surface,
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        shadowElevation = 2.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = report.markerName.ifBlank { "Marker #${report.markerId}" },
+                                        fontFamily = FontFamily.Serif,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.textPrimary,
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Reported ${formatIsoDate(report.createdAt)}",
+                                        fontSize = 12.sp,
+                                        color = palette.textSecondary,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                StatusPill(
+                                    text = if (report.isResolved) "Resolved" else "Open",
+                                    color = if (report.isResolved) palette.goGreen else palette.alert,
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = report.reportText,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                color = palette.textPrimary,
+                            )
+
+                            Spacer(modifier = Modifier.height(14.dp))
+                            LahmDivider()
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                LahmButton(
+                                    text = "Edit Marker",
+                                    color = palette.tonalButtonBg,
+                                    contentColor = palette.tonalButtonText,
+                                    onClick = { onEditMarker(report.markerId) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (!report.isResolved) {
+                                    val busy = resolvingId == report.id
+                                    LahmButton(
+                                        text = if (busy) "Resolving..." else "Resolve",
+                                        color = palette.goGreen,
+                                        enabled = !busy,
+                                        onClick = {
+                                            resolvingId = report.id
+                                            scope.launch {
+                                                runCatching { container.moderationApi.resolveReport(report.id) }
+                                                    .onSuccess {
+                                                        onToast("Report marked resolved.")
+                                                        localRefresh++
+                                                    }
+                                                    .onFailure {
+                                                        onToast(it.message ?: "Failed to resolve report.")
+                                                    }
+                                                resolvingId = null
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedbackTab(
+    container: AppContainer,
+    refreshKey: Int,
+    onToast: (String) -> Unit,
+) {
+    val palette = lahmPalette
+    val scope = rememberCoroutineScope()
+    var includeReviewed by remember { mutableStateOf(false) }
+    var localRefresh by remember { mutableIntStateOf(0) }
+    var isLoading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var feedbackItems by remember { mutableStateOf<List<FeedbackItemDto>>(emptyList()) }
+    var reviewingId by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(refreshKey, includeReviewed, localRefresh) {
+        isLoading = true
+        error = null
+        runCatching { container.moderationApi.getFeedback(includeReviewed = includeReviewed) }
+            .onSuccess {
+                feedbackItems = it
+                isLoading = false
+            }
+            .onFailure {
+                error = it.message ?: "Failed to load feedback."
+                isLoading = false
+            }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        FilterToggleRow(
+            label = "Include reviewed feedback",
+            checked = includeReviewed,
+            onCheckedChange = { includeReviewed = it },
+        )
+
+        when {
+            isLoading -> ModerationLoadingState()
+            error != null -> ModerationErrorState(
+                message = error.orEmpty(),
+                onRetry = { localRefresh++ },
+            )
+            feedbackItems.isEmpty() -> ModerationEmptyState(
+                kicker = "APP FEEDBACK",
+                title = if (includeReviewed) "No Feedback Yet" else "Inbox Clear",
+                subtitle = if (includeReviewed) {
+                    "No user feedback submissions have been recorded."
+                } else {
+                    "All submitted feedback has been reviewed."
+                },
+                actionLabel = "Refresh",
+                onAction = { localRefresh++ },
+            )
+            else -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(feedbackItems, key = { it.id }) { item ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = palette.surface,
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        shadowElevation = 2.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.email?.takeIf { it.isNotBlank() } ?: "Anonymous Explorer",
+                                        fontFamily = FontFamily.Serif,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.textPrimary,
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = formatIsoDate(item.createdAt),
+                                        fontSize = 12.sp,
+                                        color = palette.textSecondary,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                StatusPill(
+                                    text = if (item.isReviewed) "Reviewed" else "New",
+                                    color = if (item.isReviewed) palette.goGreen else palette.accent,
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = item.feedbackText,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                color = palette.textPrimary,
+                            )
+
+                            if (!item.isReviewed) {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                val busy = reviewingId == item.id
+                                LahmButton(
+                                    text = if (busy) "Marking..." else "Mark Reviewed",
+                                    color = palette.primary,
+                                    enabled = !busy,
+                                    onClick = {
+                                        reviewingId = item.id
+                                        scope.launch {
+                                            runCatching { container.moderationApi.markFeedbackReviewed(item.id) }
+                                                .onSuccess {
+                                                    onToast("Feedback marked reviewed.")
+                                                    localRefresh++
+                                                }
+                                                .onFailure {
+                                                    onToast(it.message ?: "Failed to update feedback.")
+                                                }
+                                            reviewingId = null
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private suspend fun <T> withStepUpReauth(
+    container: AppContainer,
+    context: Context,
+    passkeyProvider: AndroidPasskeyProvider,
+    action: suspend () -> T,
+): T {
+    return try {
+        action()
+    } catch (apiEx: ApiException) {
+        val msg = apiEx.message.lowercase()
+        val needsReauth = apiEx.statusCode == 403 &&
+            (msg.contains("reauth_required") || msg.contains("verify your passkey"))
+        if (!needsReauth) throw apiEx
+
+        val options = container.authApi.requestPasskeyLoginOptions()
+        val credentialJson = passkeyProvider.authenticate(
+            activityContext = context,
+            optionsJson = options.optionsJson,
+        )
+        container.authSession.completePasskeyLogin(
+            challengeId = options.challengeId,
+            credentialJson = credentialJson,
+            deviceLabel = currentAndroidDeviceLabel(),
+        )
+        action()
+    }
+}
+
+@Composable
+private fun InvitesTab(
+    container: AppContainer,
+    refreshKey: Int,
+    onToast: (String) -> Unit,
+) {
+    val palette = lahmPalette
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val passkeyProvider = remember { AndroidPasskeyProvider() }
+    var localRefresh by remember { mutableIntStateOf(0) }
+    var isLoading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var invites by remember { mutableStateOf<List<InviteSummaryDto>>(emptyList()) }
+
+    var emailInput by remember { mutableStateOf("") }
+    var selectedRole by remember { mutableStateOf("Moderator") }
+    var isSending by remember { mutableStateOf(false) }
+    var formError by remember { mutableStateOf<String?>(null) }
+    var busyInviteId by remember { mutableStateOf<String?>(null) }
+    var inviteToRevoke by remember { mutableStateOf<InviteSummaryDto?>(null) }
+
+    LaunchedEffect(refreshKey, localRefresh) {
+        isLoading = true
+        error = null
+        runCatching { container.authSession.getInvites() }
+            .onSuccess {
+                invites = it
+                isLoading = false
+            }
+            .onFailure {
+                error = it.message ?: "Failed to load invites."
+                isLoading = false
+            }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 36.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "invite_form") {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = palette.surface,
+                border = BorderStroke(1.dp, palette.borderSubtle),
+                shadowElevation = 2.dp,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                ) {
+                    EditorialKicker(text = "TEAM ACCESS")
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Invite a Moderator",
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary,
+                    )
+
+                    if (!formError.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LahmAlert(
+                            alertText = formError.orEmpty(),
+                            onDismiss = { formError = null },
+                        )
+                    }
+
+                    FormGroup(
+                        label = "Email Address:",
+                        value = emailInput,
+                        onValueChange = { emailInput = it },
+                        inputTestTag = TestIds.MODERATION_INVITE_EMAIL_INPUT,
+                        placeholder = "historian@example.com",
+                        enabled = !isSending,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email,
+                            autoCorrectEnabled = false,
+                        ),
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "Role:",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textSecondary,
+                        modifier = Modifier.padding(start = 2.dp, bottom = 8.dp),
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        listOf("Moderator", "Admin").forEach { role ->
+                            val isSelected = selectedRole == role
+                            Surface(
+                                onClick = { if (!isSending) selectedRole = role },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isSelected) palette.primary else palette.surfaceSecondary,
+                                contentColor = if (isSelected) palette.onPrimary else palette.textPrimary,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) palette.primary else palette.borderSubtle,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    text = role,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    LahmButton(
+                        text = if (isSending) "Sending Invite..." else "Send Invite",
+                        color = palette.primary,
+                        enabled = !isSending && emailInput.isNotBlank(),
+                        elevated = true,
+                        onClick = {
+                            formError = null
+                            isSending = true
+                            scope.launch {
+                                try {
+                                    val created = withStepUpReauth(container, context, passkeyProvider) {
+                                        container.authSession.createInvite(
+                                            email = emailInput.trim(),
+                                            role = selectedRole,
+                                        )
+                                    }
+                                    emailInput = ""
+                                    onToast("Invite sent to ${created.email}.")
+                                    localRefresh++
+                                } catch (_: PasskeyCancelledException) {
+                                    // Silent cancel
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (t: Throwable) {
+                                    formError = t.message ?: "Failed to send invite."
+                                } finally {
+                                    isSending = false
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(TestIds.MODERATION_INVITE_SEND_BUTTON),
+                    )
+                }
+            }
+        }
+
+        when {
+            isLoading -> item(key = "invites_loading") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = palette.primary)
+                }
+            }
+
+            error != null -> item(key = "invites_error") {
+                LahmAlert(
+                    alertText = error.orEmpty(),
+                    onDismiss = { localRefresh++ },
+                )
+            }
+
+            invites.isEmpty() -> item(key = "invites_empty") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                ) {
+                    Text(
+                        text = "No invites have been sent yet.",
+                        fontSize = 14.sp,
+                        color = palette.textSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                    )
+                }
+            }
+
+            else -> items(invites, key = { it.id }) { invite ->
+                val canManage = !invite.status.equals("Used", ignoreCase = true) &&
+                    !invite.status.equals("Revoked", ignoreCase = true)
+                val busy = busyInviteId == invite.id
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                    shadowElevation = 2.dp,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = invite.email,
+                                    fontFamily = FontFamily.Serif,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.textPrimary,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    LahmCardBadge(text = invite.targetRole)
+                                    Text(
+                                        text = formatIsoDate(invite.createdAt),
+                                        fontSize = 12.sp,
+                                        color = palette.textSecondary,
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            StatusPill(
+                                text = invite.status,
+                                color = inviteStatusColor(invite.status),
+                            )
+                        }
+
+                        if (!invite.expiresAt.isNullOrBlank() && canManage) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Expires ${formatIsoDate(invite.expiresAt.orEmpty())}" +
+                                    if (invite.resendCount > 0) " · Resent ${invite.resendCount}×" else "",
+                                fontSize = 12.sp,
+                                color = palette.textSecondary,
+                            )
+                        }
+
+                        if (canManage) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            LahmDivider()
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                LahmButton(
+                                    text = if (busy) "Working..." else "Resend",
+                                    color = palette.tonalButtonBg,
+                                    contentColor = palette.tonalButtonText,
+                                    enabled = !busy,
+                                    onClick = {
+                                        busyInviteId = invite.id
+                                        scope.launch {
+                                            try {
+                                                withStepUpReauth(container, context, passkeyProvider) {
+                                                    container.authSession.resendInvite(invite.id)
+                                                }
+                                                onToast("Invite resent to ${invite.email}.")
+                                                localRefresh++
+                                            } catch (_: PasskeyCancelledException) {
+                                                // Silent cancel
+                                            } catch (ce: CancellationException) {
+                                                throw ce
+                                            } catch (t: Throwable) {
+                                                onToast(t.message ?: "Failed to resend invite.")
+                                            } finally {
+                                                busyInviteId = null
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                LahmButton(
+                                    text = "Revoke",
+                                    color = palette.alert,
+                                    enabled = !busy,
+                                    onClick = { inviteToRevoke = invite },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    inviteToRevoke?.let { target ->
+        ConfirmDialog(
+            message = "Revoke the invite for ${target.email}? They will no longer be able to redeem it.",
+            onConfirm = {
+                busyInviteId = target.id
+                scope.launch {
+                    runCatching { container.authSession.revokeInvite(target.id) }
+                        .onSuccess {
+                            onToast("Invite revoked.")
+                            localRefresh++
+                        }
+                        .onFailure {
+                            onToast(it.message ?: "Failed to revoke invite.")
+                        }
+                    busyInviteId = null
+                }
+            },
+            onDismiss = { inviteToRevoke = null },
+        )
+    }
+}
+
+@Composable
+private fun PasskeysTab(
+    container: AppContainer,
+    refreshKey: Int,
+    onToast: (String) -> Unit,
+) {
+    val palette = lahmPalette
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val passkeyProvider = remember { AndroidPasskeyProvider() }
+
+    var localRefresh by remember { mutableIntStateOf(0) }
+    var isLoading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var passkeys by remember { mutableStateOf<List<PasskeySummaryDto>>(emptyList()) }
+    var isAddingPasskey by remember { mutableStateOf(false) }
+    var isGeneratingLink by remember { mutableStateOf(false) }
+    var deviceLinkCode by remember { mutableStateOf<DeviceLinkCodeResponse?>(null) }
+    var revokingId by remember { mutableStateOf<String?>(null) }
+    var passkeyToRevoke by remember { mutableStateOf<PasskeySummaryDto?>(null) }
+
+    LaunchedEffect(refreshKey, localRefresh) {
+        isLoading = true
+        error = null
+        runCatching { container.authSession.getPasskeys() }
+            .onSuccess {
+                passkeys = it
+                isLoading = false
+            }
+            .onFailure {
+                error = it.message ?: "Failed to load passkeys."
+                isLoading = false
+            }
+    }
+
+    suspend fun <T> runStepUp(action: suspend () -> T): T =
+        withStepUpReauth(container, context, passkeyProvider, action)
+
+    fun addPasskeyOnThisDevice() {
+        scope.launch {
+            actionError = null
+            isAddingPasskey = true
+            try {
+                val options = runStepUp {
+                    container.authSession.requestPasskeyRegisterOptionsForCurrentUser()
+                }
+                val credentialJson = passkeyProvider.register(
+                    activityContext = context,
+                    optionsJson = options.optionsJson,
+                )
+                container.authSession.completePasskeyRegistration(
+                    challengeId = options.challengeId,
+                    credentialJson = credentialJson,
+                    deviceLabel = currentAndroidDeviceLabel(),
+                )
+                onToast("Passkey added to your account!")
+                localRefresh++
+            } catch (_: PasskeyCancelledException) {
+                // Silent cancel
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                actionError = t.message?.takeIf { it.isNotBlank() }
+                    ?: "Failed to register passkey on this device."
+            } finally {
+                isAddingPasskey = false
+            }
+        }
+    }
+
+    fun generateDeviceLinkCode() {
+        scope.launch {
+            actionError = null
+            isGeneratingLink = true
+            try {
+                deviceLinkCode = runStepUp {
+                    container.authSession.createDeviceLinkCode()
+                }
+            } catch (_: PasskeyCancelledException) {
+                // Silent cancel
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                actionError = t.message?.takeIf { it.isNotBlank() }
+                    ?: "Failed to create device link code."
+            } finally {
+                isGeneratingLink = false
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 36.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "passkey_actions") {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = palette.surface,
+                border = BorderStroke(1.dp, palette.borderSubtle),
+                shadowElevation = 2.dp,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                ) {
+                    EditorialKicker(text = "PASSWORDLESS CREDENTIALS")
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Your Passkeys",
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Register another passkey on this device or generate a 15-minute link code to enroll another phone or tablet.",
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = palette.textSecondary,
+                    )
+
+                    if (!actionError.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LahmAlert(
+                            alertText = actionError.orEmpty(),
+                            onDismiss = { actionError = null },
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        LahmButton(
+                            text = if (isAddingPasskey) "Adding..." else "Add Passkey",
+                            color = palette.primary,
+                            enabled = !isAddingPasskey && !isGeneratingLink,
+                            onClick = { addPasskeyOnThisDevice() },
+                            modifier = Modifier.weight(1f),
+                        )
+                        LahmButton(
+                            text = if (isGeneratingLink) "Generating..." else "Link Another Device",
+                            color = palette.tonalButtonBg,
+                            contentColor = palette.tonalButtonText,
+                            enabled = !isAddingPasskey && !isGeneratingLink,
+                            onClick = { generateDeviceLinkCode() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag(TestIds.MODERATION_DEVICE_LINK_BUTTON),
+                        )
+                    }
+                }
+            }
+        }
+
+        when {
+            isLoading -> item(key = "passkeys_loading") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = palette.primary)
+                }
+            }
+
+            error != null -> item(key = "passkeys_error") {
+                LahmAlert(
+                    alertText = error.orEmpty(),
+                    onDismiss = { localRefresh++ },
+                )
+            }
+
+            passkeys.isEmpty() -> item(key = "passkeys_empty") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                ) {
+                    Text(
+                        text = "No passkeys are registered yet. Tap Add Passkey above to register this device.",
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = palette.textSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                    )
+                }
+            }
+
+            else -> items(passkeys, key = { it.credentialIdBase64Url }) { passkey ->
+                val canRevoke = passkeys.size > 1
+                val busy = revokingId == passkey.credentialIdBase64Url
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                    shadowElevation = 2.dp,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Key,
+                                contentDescription = null,
+                                tint = palette.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = passkey.name?.takeIf { it.isNotBlank() } ?: "Passkey",
+                                    fontFamily = FontFamily.Serif,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.textPrimary,
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Added ${formatIsoDate(passkey.createdAt)}",
+                                    fontSize = 12.sp,
+                                    color = palette.textSecondary,
+                                )
+                                Text(
+                                    text = if (!passkey.lastUsedAt.isNullOrBlank()) {
+                                        "Last used ${formatIsoDate(passkey.lastUsedAt.orEmpty())}"
+                                    } else {
+                                        "Never used"
+                                    },
+                                    fontSize = 12.sp,
+                                    color = palette.textSecondary,
+                                )
+                            }
+                            if (passkey.isBackedUp) {
+                                LahmCardBadge(text = "Synced")
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        LahmDivider()
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (canRevoke) {
+                                    passkey.transports.joinToString(", ").ifBlank { "Hardware / platform passkey" }
+                                } else {
+                                    "At least one passkey is required"
+                                },
+                                fontSize = 12.sp,
+                                color = palette.textSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            LahmButton(
+                                text = if (busy) "Revoking..." else "Revoke",
+                                color = palette.alert,
+                                enabled = canRevoke && !busy,
+                                onClick = { passkeyToRevoke = passkey },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    deviceLinkCode?.let { link ->
+        val apiHost = runCatching { android.net.Uri.parse(container.config.apiUrl).host.orEmpty() }
+            .getOrDefault("")
+            .takeIf { it.isNotBlank() && it != "localhost" && it != "127.0.0.1" && it != "10.0.2.2" }
+            ?: "api.lahistoricalmarkers.com"
+        val deepLinkUri = "https://$apiHost/invite#${link.code}"
+        AlertDialog(
+            onDismissRequest = { deviceLinkCode = null },
+            containerColor = palette.surface,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = {
+                Column {
+                    EditorialKicker(text = "LINK ANOTHER DEVICE")
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "15-Minute Device Code",
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        color = palette.textPrimary,
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "On your other device, open Account & Moderation → Have an invite code? and enter this one-time code:",
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = palette.textSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.surfaceSecondary)
+                            .border(1.5.dp, palette.accent.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                            .padding(vertical = 16.dp, horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = link.code,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.6.sp,
+                            color = palette.textPrimary,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Expires ${formatIsoDateTime(link.expiresAt)}",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        LahmButton(
+                            text = "Copy Code",
+                            color = palette.tonalButtonBg,
+                            contentColor = palette.tonalButtonText,
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                val clip = ClipData.newPlainText("LAHM Device Link Code", link.code)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    clip.description.extras = PersistableBundle().apply {
+                                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                    }
+                                }
+                                clipboard?.setPrimaryClip(clip)
+                                onToast("Device link code copied!")
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        LahmButton(
+                            text = "Share",
+                            color = palette.primary,
+                            onClick = {
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(
+                                        Intent.EXTRA_TEXT,
+                                        "Link your Louisiana Historical Markers device with code ${link.code} or open $deepLinkUri",
+                                    )
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share Device Link Code"))
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { deviceLinkCode = null }) {
+                    Text("Done", color = palette.primary, fontWeight = FontWeight.SemiBold)
+                }
+            },
+        )
+    }
+
+    passkeyToRevoke?.let { target ->
+        ConfirmDialog(
+            message = "Revoke passkey \"${target.name?.ifBlank { null } ?: "Passkey"}\"? You will no longer be able to sign in with it.",
+            onConfirm = {
+                revokingId = target.credentialIdBase64Url
+                scope.launch {
+                    try {
+                        runStepUp {
+                            container.authSession.deletePasskey(target.credentialIdBase64Url)
+                        }
+                        onToast("Passkey revoked.")
+                        localRefresh++
+                    } catch (_: PasskeyCancelledException) {
+                        // Silent cancel
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        onToast(t.message ?: "Failed to revoke passkey.")
+                    } finally {
+                        revokingId = null
+                    }
+                }
+            },
+            onDismiss = { passkeyToRevoke = null },
+        )
+    }
+}
+
+@Composable
+private fun FilterToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val palette = lahmPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.textSecondary,
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.onPrimary,
+                checkedTrackColor = palette.primary,
+                uncheckedThumbColor = palette.textSecondary,
+                uncheckedTrackColor = palette.surfaceSecondary,
+                uncheckedBorderColor = palette.borderSubtle,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun StatusPill(
+    text: String,
+    color: Color,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = color,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun ModerationLoadingState() {
+    val palette = lahmPalette
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        CircularProgressIndicator(color = palette.primary)
+    }
+}
+
+@Composable
+private fun ModerationErrorState(
+    message: String,
+    onRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        LahmAlert(alertText = message)
+        Spacer(modifier = Modifier.height(12.dp))
+        LahmButton(
+            text = "Try Again",
+            color = lahmPalette.primary,
+            onClick = onRetry,
+        )
+    }
+}
+
+@Composable
+private fun ModerationEmptyState(
+    kicker: String,
+    title: String,
+    subtitle: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    val palette = lahmPalette
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.borderSubtle),
+            shadowElevation = 2.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = palette.goGreen,
+                    modifier = Modifier.size(38.dp),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                EditorialKicker(text = kicker)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = title,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = palette.textSecondary,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+                LahmButton(
+                    text = actionLabel,
+                    color = palette.tonalButtonBg,
+                    contentColor = palette.tonalButtonText,
+                    onClick = onAction,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun inviteStatusColor(status: String): Color {
+    val palette = lahmPalette
+    return when (status.lowercase(Locale.US)) {
+        "used" -> palette.goGreen
+        "sent" -> palette.primary
+        "pending" -> palette.warning
+        "revoked" -> palette.alert
+        else -> palette.textSecondary
+    }
+}
+
+private val DATE_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+
+private val DATE_TIME_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d, yyyy · h:mm a", Locale.US)
+
+private fun formatIsoDate(raw: String): String {
+    if (raw.isBlank()) return ""
+    return parseIsoInstant(raw)
+        ?.atZone(ZoneId.systemDefault())
+        ?.format(DATE_FORMATTER)
+        ?: raw.take(10)
+}
+
+private fun formatIsoDateTime(raw: String): String {
+    if (raw.isBlank()) return ""
+    return parseIsoInstant(raw)
+        ?.atZone(ZoneId.systemDefault())
+        ?.format(DATE_TIME_FORMATTER)
+        ?: raw.take(16)
+}
+
+private fun parseIsoInstant(raw: String): Instant? =
+    runCatching { OffsetDateTime.parse(raw).toInstant() }
+        .recoverCatching { Instant.parse(raw) }
+        .getOrNull()

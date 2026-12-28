@@ -22,9 +22,18 @@ public class SubmitMarker : PublicApiEndpoint<SubmitMarkerRequest, PendingSubmis
         base.Configure();
     }
 
-    public override Task<PendingSubmissionDto> ExecuteAsync(SubmitMarkerRequest req, CancellationToken ct)
+    public override async Task HandleAsync(SubmitMarkerRequest req, CancellationToken ct)
     {
-        return mediator.Send(req, ct);
+        try
+        {
+            var result = await mediator.Send(req, ct);
+            await Send.OkAsync(result, ct);
+        }
+        catch (DuplicateMarkerPhotoException ex)
+        {
+            AddError(ex.Message);
+            await Send.ErrorsAsync(400, ct);
+        }
     }
 }
 
@@ -34,10 +43,18 @@ public class MarkerSubmissionValidator : Validator<SubmitMarkerRequest>
     {
         RuleFor(x => x.Name)
             .NotEmpty()
-            .WithMessage("Name is required");
+            .WithMessage("Name is required")
+            .MaximumLength(256)
+            .WithMessage("Name must be 256 characters or fewer");
 
         RuleFor(x => x.Description)
             .NotEmpty()
-            .WithMessage("Description is required");
+            .WithMessage("Description is required")
+            .MaximumLength(20000)
+            .WithMessage("Description must be 20,000 characters or fewer");
+
+        RuleFor(x => x.ImageGuids)
+            .Must(guids => guids is null || guids.Count <= SubmitMarkerRequestHandler.MaxPhotosPerMarker)
+            .WithMessage($"At most {SubmitMarkerRequestHandler.MaxPhotosPerMarker} photos may be attached");
     }
 }

@@ -6,9 +6,13 @@ public class QueueSettings
 {
     public Uri Uri { get; set; }
 
+    public string ConnectionString { get; set; }
+
     public string ApprovalEmailQueue { get; set; }
 
     public string UserReportEmailQueue { get; set; }
 
     public string UserFeedbackEmailQueue { get; set; }
+
+    public string InviteEmailQueue { get; set; } = "la-hm-invites";
 }
