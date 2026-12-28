@@ -28,8 +28,8 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
         await connection.OpenAsync(cancellationToken);
         var marker = await connection.QueryFirstAsync<MarkerDto>(@"
             SELECT TOP (1) [Id]
-                ,[Name]
-                ,[Description]
+                ,COALESCE([Name], '') AS [Name]
+                ,COALESCE([Description], '') AS [Description]
                 ,[Location].[Lat] AS [Latitude]
                 ,[Location].[Long] AS [Longitude]
                 ,[ImageFileName]

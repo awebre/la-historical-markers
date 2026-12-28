@@ -160,8 +160,8 @@ public class ModerationService : BaseSqlService
         var markers = (await connection.QueryAsync<MarkerDto>(
             @"
                 SELECT [Id]
-                    ,[Name]
-                    ,[Description]
+                    ,COALESCE([Name], '') AS [Name]
+                    ,COALESCE([Description], '') AS [Description]
                     ,[Location].[Lat] AS [Latitude]
                     ,[Location].[Long] AS [Longitude]
                     ,[ImageFileName]
@@ -301,7 +301,7 @@ public class ModerationService : BaseSqlService
         await connection.OpenAsync(cancellationToken);
 
         const string sql = @"
-                SELECT r.[Id], r.[MarkerId], m.[Name] AS [MarkerName], r.[ReportText],
+                SELECT r.[Id], r.[MarkerId], COALESCE(m.[Name], '') AS [MarkerName], r.[ReportText],
                        r.[CreatedAt], r.[ResolvedAt], r.[ResolvedByUserId]
                 FROM [dbo].[MarkerReports] r
                 INNER JOIN [dbo].[Marker] m ON m.[Id] = r.[MarkerId]

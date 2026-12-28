@@ -33,8 +33,8 @@ public class GetMarkerTextSearchRequestHandler : IRequestHandler<GetMarkerTextSe
         var markers = (await connection.QueryAsync<MarkerDto>(@"
             SELECT TOP (50)
                  [Id]
-                ,[Name]
-                ,[Description]
+                ,COALESCE([Name], '') AS [Name]
+                ,COALESCE([Description], '') AS [Description]
                 ,[Location].[Lat] AS [Latitude]
                 ,[Location].[Long] AS [Longitude]
                 ,[ImageFileName]
@@ -55,12 +55,17 @@ public class GetMarkerTextSearchRequestHandler : IRequestHandler<GetMarkerTextSe
                 userLongitude = request.UserLocation?.Longitude
             })).ToList();
 
+        if (markers.Count == 0)
+        {
+            return markers;
+        }
+
         var markerIds = markers.Select(x => x.Id).ToList();
         var photos = await handleMarkerPhotosRequest.Handle(new GetMarkerPhotosByMarkerIdsQuery(markerIds), token);
-        var photosById = photos.GroupBy(x => x.MarkerId).ToList();
+        var photosById = photos.ToLookup(x => x.MarkerId);
         foreach (var marker in markers)
         {
-            marker.Photos = photosById.FirstOrDefault(x => x.Key == marker.Id)?.ToList() ?? new List<MarkerPhotoDto>();
+            marker.Photos = photosById[marker.Id].ToList();
         }
 
         return markers;
