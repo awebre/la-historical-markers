@@ -73,6 +73,7 @@ import com.austinwebre.lahistoricalmarkers.android.components.openExternalNaviga
 import com.austinwebre.lahistoricalmarkers.android.screens.AdminScreen
 import com.austinwebre.lahistoricalmarkers.android.screens.AuthModal
 import com.austinwebre.lahistoricalmarkers.android.screens.ExploreScreen
+import com.austinwebre.lahistoricalmarkers.android.screens.MergeMarkersScreen
 import com.austinwebre.lahistoricalmarkers.android.screens.ModerationDashboardScreen
 import com.austinwebre.lahistoricalmarkers.android.screens.ModerationTab
 import com.austinwebre.lahistoricalmarkers.android.screens.MyMarkersScreen
@@ -85,6 +86,7 @@ import com.austinwebre.lahistoricalmarkers.config.AppConfig
 import com.austinwebre.lahistoricalmarkers.domain.DeepLinkDestination
 import com.austinwebre.lahistoricalmarkers.domain.DeepLinkParser
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
+import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.storage.SharedPreferencesKeyValueStore
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -171,6 +173,7 @@ private fun LahmAppRoot(
 
     var selectedTab by remember { mutableStateOf(MainTab.EXPLORE) }
     var activeAdminRoute by remember { mutableStateOf<AdminRoute?>(null) }
+    var activeMergeRoute by remember { mutableStateOf<Triple<MarkerDto, MarkerDto, Boolean>?>(null) }
     var showModerationDashboard by remember { mutableStateOf(false) }
     var moderationInitialTab by remember { mutableStateOf(ModerationTab.PENDING) }
     var moderationRefreshKey by remember { mutableIntStateOf(0) }
@@ -276,8 +279,11 @@ private fun LahmAppRoot(
             .semantics { testTagsAsResourceId = true },
     ) {
         val admin = activeAdminRoute
-        BackHandler(enabled = admin != null || showModerationDashboard || selectedTab != MainTab.EXPLORE) {
-            if (activeAdminRoute != null) {
+        val merge = activeMergeRoute
+        BackHandler(enabled = merge != null || admin != null || showModerationDashboard || selectedTab != MainTab.EXPLORE) {
+            if (activeMergeRoute != null) {
+                activeMergeRoute = null
+            } else if (activeAdminRoute != null) {
                 activeAdminRoute = null
                 moderationRefreshKey++
             } else if (showModerationDashboard) {
@@ -292,6 +298,9 @@ private fun LahmAppRoot(
                 container = container,
                 markerId = admin.markerId,
                 otp = admin.otp,
+                onMergeMarkers = { first, second ->
+                    activeMergeRoute = Triple(first, second, true)
+                },
                 onNavigateBack = {
                     activeAdminRoute = null
                     moderationRefreshKey++
@@ -305,6 +314,9 @@ private fun LahmAppRoot(
                 onTabSelected = { moderationInitialTab = it },
                 onEditMarker = { markerId ->
                     activeAdminRoute = AdminRoute(markerId = markerId, otp = null)
+                },
+                onMergeMarkers = { first, second ->
+                    activeMergeRoute = Triple(first, second, false)
                 },
                 onNavigateBack = { showModerationDashboard = false },
             )
@@ -324,6 +336,9 @@ private fun LahmAppRoot(
                         onTabSelected = { moderationInitialTab = it },
                         onEditMarker = { markerId ->
                             activeAdminRoute = AdminRoute(markerId = markerId, otp = null)
+                        },
+                        onMergeMarkers = { first, second ->
+                            activeMergeRoute = Triple(first, second, false)
                         },
                         onNavigateBack = { selectedTab = MainTab.EXPLORE },
                     )
@@ -368,6 +383,24 @@ private fun LahmAppRoot(
                         .zIndex(40f),
                 )
             }
+        }
+
+        // Overlay MergeMarkersScreen on top of AdminScreen/ModerationDashboard so cancelling preserves edits
+        if (merge != null) {
+            MergeMarkersScreen(
+                container = container,
+                firstMarker = merge.first,
+                secondMarker = merge.second,
+                onMerged = {
+                    val closeAdmin = merge.third
+                    activeMergeRoute = null
+                    if (closeAdmin) {
+                        activeAdminRoute = null
+                    }
+                    moderationRefreshKey++
+                },
+                onNavigateBack = { activeMergeRoute = null },
+            )
         }
 
         val pendingAuthModal = authModalLaunch

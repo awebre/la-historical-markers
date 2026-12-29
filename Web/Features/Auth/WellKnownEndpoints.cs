@@ -6,8 +6,9 @@ public static class WellKnownEndpoints
 {
     public static WebApplication MapWellKnownAuthEndpoints(this WebApplication app)
     {
-        app.MapGet("/.well-known/apple-app-site-association", (PasskeySettings settings) =>
+        app.MapGet("/.well-known/apple-app-site-association", (HttpContext httpContext, PasskeySettings settings) =>
         {
+            httpContext.Response.Headers.CacheControl = "public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800";
             var details = new AppleDetails(settings.AppleAppIds,
                 [new() { ["/"] = "/invite" }, new() { ["/"] = "/invite/*" }]);
             var payload = new AppleAssociation(new AppleLinks([details]), new WebCredentials(settings.AppleAppIds));
@@ -41,8 +42,9 @@ public static class WellKnownEndpoints
             return Results.Content(html, "text/html; charset=utf-8");
         }).AllowAnonymous();
 
-        app.MapGet("/.well-known/assetlinks.json", (PasskeySettings settings) =>
+        app.MapGet("/.well-known/assetlinks.json", (HttpContext httpContext, PasskeySettings settings) =>
         {
+            httpContext.Response.Headers.CacheControl = "public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800";
             var target = new AndroidTarget("android_app", settings.AndroidPackageName,
                 settings.AndroidSha256Fingerprints ?? []);
             AssetLink[] payload = [new(

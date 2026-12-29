@@ -12,6 +12,7 @@
 		1AFD5C62AB4CF214D4230ECD /* LAHistoricalMarkersApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D5FD1BF832125E96C5BBFE1 /* LAHistoricalMarkersApp.swift */; };
 		21232DBE0254F726679A7211 /* ExploreScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BE97851E6584F3516A8E0D1 /* ExploreScreen.swift */; };
 		2A4F7AE3BE9216854F155BBB /* IosPasskeyProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FD8B94D3429DE5B62C15E48 /* IosPasskeyProvider.swift */; };
+		333A939569D0F7F48E91904F /* MergeMarkersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33BE630ECB94DB7F6E5BC301 /* MergeMarkersView.swift */; };
 		3E1721F214662765483C2374 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B312989C7DE8782345BA5AE8 /* Assets.xcassets */; };
 		54118F6C2E1D9549AB392E55 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 7595D7C959956EDB5CFC4E4B /* AppIcon.icon */; };
 		5E4D09F6D27561E6E8194DE9 /* SafariView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 897CDB643EECD2A31D80B1CF /* SafariView.swift */; };
@@ -33,6 +34,7 @@
 		028A54830B31A5E3EDF7CB64 /* AuthSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSheetView.swift; sourceTree = "<group>"; };
 		2C25DB0BA253AB886BEF7799 /* AdminScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdminScreen.swift; sourceTree = "<group>"; };
 		2C29354144F32074E9CA012E /* Colors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Colors.swift; sourceTree = "<group>"; };
+		33BE630ECB94DB7F6E5BC301 /* MergeMarkersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergeMarkersView.swift; sourceTree = "<group>"; };
 		3D5FD1BF832125E96C5BBFE1 /* LAHistoricalMarkersApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LAHistoricalMarkersApp.swift; sourceTree = "<group>"; };
 		49A09BC611FABA0160B7CD46 /* LAHistoricalMarkers.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = LAHistoricalMarkers.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		4FA03BC277256A241A780992 /* LocationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationManager.swift; sourceTree = "<group>"; };
@@ -131,6 +133,7 @@
 				2C25DB0BA253AB886BEF7799 /* AdminScreen.swift */,
 				028A54830B31A5E3EDF7CB64 /* AuthSheetView.swift */,
 				9BE97851E6584F3516A8E0D1 /* ExploreScreen.swift */,
+				33BE630ECB94DB7F6E5BC301 /* MergeMarkersView.swift */,
 				A06AA6107DB91C436F245C96 /* ModerationDashboardView.swift */,
 				C8E611625DF022814AEA60EB /* MyMarkersScreen.swift */,
 				CF8F9DCE4C0B9C517BCAAFCA /* SavedMarkerModal.swift */,
@@ -246,6 +249,7 @@
 				A092EFECB45FAB3A3F492077 /* KeychainTokenStorage.swift in Sources */,
 				1AFD5C62AB4CF214D4230ECD /* LAHistoricalMarkersApp.swift in Sources */,
 				B65D9D66A32D3F8A423EAD04 /* LocationManager.swift in Sources */,
+				333A939569D0F7F48E91904F /* MergeMarkersView.swift in Sources */,
 				7EC153D0FFA47FA39C8C779A /* ModerationDashboardView.swift in Sources */,
 				D3CB4CCEE69558106D24B85B /* MyMarkersScreen.swift in Sources */,
 				640D53DCE0160EAB9C50599E /* OnDeviceIntelligence.swift in Sources */,

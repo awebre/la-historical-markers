@@ -2,6 +2,7 @@ package com.austinwebre.lahistoricalmarkers.android.ml
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -77,8 +78,21 @@ object OnDeviceIntelligence {
         return extractPlaqueText(bitmap)
     }
 
+    suspend fun extractPlaqueText(
+        context: Context,
+        localUri: Uri,
+    ): PlaqueOcrResult {
+        val inputImage = withContext(Dispatchers.IO) {
+            InputImage.fromFilePath(context, localUri)
+        }
+        return recognizeInputImage(inputImage)
+    }
+
     suspend fun extractPlaqueText(bitmap: Bitmap): PlaqueOcrResult {
-        val inputImage = InputImage.fromBitmap(bitmap, 0)
+        return recognizeInputImage(InputImage.fromBitmap(bitmap, 0))
+    }
+
+    private suspend fun recognizeInputImage(inputImage: InputImage): PlaqueOcrResult {
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         val recognized = try {
             suspendCancellableCoroutine { cont ->

@@ -93,13 +93,17 @@ struct ModerationDashboardView: View {
     @State private var deviceLinkCode: DeviceLinkCodeResponse? = nil
     @State private var passkeyToRevoke: PasskeySummaryDto? = nil
 
-    // Duplicates Audit
-    @State private var duplicatePairs: [DuplicatePair] = []
+    // Duplicates Audit (server-side)
+    @State private var duplicatePairs: [ServerDuplicatePairDto] = []
+    @State private var duplicatesScannedCount: Int32 = 0
+    @State private var showDismissedDuplicates = false
     @State private var isLoadingDuplicates = false
     @State private var duplicatesError = ""
     @State private var duplicatePairVerdicts: [String: SemanticDuplicateVerdict] = [:]
     @State private var judgingPairKeys: Set<String> = []
+    @State private var busyPairKeys: Set<String> = []
     @State private var duplicateMarkerToDelete: MarkerDto? = nil
+    @State private var mergingDestination: MergeDestination? = nil
 
     init(
         initialTab: ModerationTab = .pending,
@@ -200,6 +204,23 @@ struct ModerationDashboardView: View {
                 },
                 onDismiss: {
                     editingDestination = nil
+                }
+            )
+            .environmentObject(appState)
+        }
+        .fullScreenCover(item: $mergingDestination) { dest in
+            MergeMarkersView(
+                firstMarker: dest.first,
+                secondMarker: dest.second,
+                photosBaseUrl: appState.container.config.photosUrl,
+                onMerged: { _ in
+                    Task {
+                        await loadPending()
+                        await loadDuplicates()
+                    }
+                },
+                onDismiss: {
+                    mergingDestination = nil
                 }
             )
             .environmentObject(appState)
@@ -1145,6 +1166,21 @@ struct ModerationDashboardView: View {
     private var duplicatesTabContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                Toggle("Show dismissed pairs", isOn: $showDismissedDuplicates)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(LahmColors.textPrimary)
+                    .tint(LahmColors.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(LahmColors.separator, lineWidth: 1)
+                    )
+                    .onChange(of: showDismissedDuplicates) { _, _ in
+                        Task { await loadDuplicates() }
+                    }
+
                 if !duplicatesError.isEmpty {
                     LahmAlert(text: duplicatesError) { duplicatesError = "" }
                 }
@@ -1155,10 +1191,12 @@ struct ModerationDashboardView: View {
                     emptyPlaceholder(
                         icon: "checkmark.seal.fill",
                         title: "No Suspected Duplicates",
-                        subtitle: "No approved markers appear unusually close or identically named right now."
+                        subtitle: duplicatesScannedCount > 0
+                            ? "Scanned \(duplicatesScannedCount) approved markers across Louisiana — no active duplicates found."
+                            : "No approved markers appear unusually close or identically named right now."
                     )
                 } else {
-                    Text("\(duplicatePairs.count) suspected duplicate \(duplicatePairs.count == 1 ? "pair" : "pairs") found across approved markers.")
+                    Text("Scanned \(duplicatesScannedCount) approved markers • \(duplicatePairs.count) suspected \(duplicatePairs.count == 1 ? "pair" : "pairs")")
                         .font(.system(size: 13))
                         .foregroundColor(LahmColors.textSecondary)
                         .padding(.horizontal, 4)
@@ -1175,12 +1213,13 @@ struct ModerationDashboardView: View {
         }
     }
 
-    private func duplicatePairCard(_ pair: DuplicatePair) -> some View {
+    private func duplicatePairCard(_ pair: ServerDuplicatePairDto) -> some View {
         let key = pair.pairKey
         let verdict = duplicatePairVerdicts[key]
         let isJudging = judgingPairKeys.contains(key)
+        let isBusy = busyPairKeys.contains(key)
         let badgeColor: Color = {
-            switch pair.confidence {
+            switch pair.parsedConfidence {
             case .high: return LahmColors.alert
             case .medium: return LahmColors.yellow400
             case .low: return LahmColors.textSecondary
@@ -1189,7 +1228,10 @@ struct ModerationDashboardView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                statusPill(pair.confidence.name, color: badgeColor)
+                statusPill(pair.confidence, color: badgeColor)
+                if pair.isDismissed {
+                    statusPill("Dismissed", color: LahmColors.textSecondary)
+                }
                 Text(pair.reason)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundColor(LahmColors.textSecondary)
@@ -1238,12 +1280,55 @@ struct ModerationDashboardView: View {
                 .fill(LahmColors.separator)
                 .frame(height: 0.5)
             duplicateMemberRow(pair.second, label: "B")
+
+            Rectangle()
+                .fill(LahmColors.separator)
+                .frame(height: 0.5)
+
+            HStack(spacing: 8) {
+                LahmButton(
+                    title: "Merge",
+                    color: LahmColors.primary,
+                    style: .solid,
+                    systemImage: "arrow.triangle.merge",
+                    fullWidth: true,
+                    disabled: isBusy,
+                    testId: TestIds.shared.DUPLICATE_MERGE_BUTTON
+                ) {
+                    mergingDestination = MergeDestination(first: pair.first, second: pair.second)
+                }
+
+                if pair.isDismissed {
+                    LahmButton(
+                        title: isBusy ? "Restoring..." : "Restore",
+                        color: LahmColors.secondaryPin,
+                        style: .tonal,
+                        systemImage: "arrow.uturn.backward",
+                        fullWidth: true,
+                        disabled: isBusy
+                    ) {
+                        Task { await restoreDismissedPair(pair) }
+                    }
+                } else {
+                    LahmButton(
+                        title: isBusy ? "Saving..." : "Not Duplicates",
+                        color: LahmColors.textSecondary,
+                        style: .tonal,
+                        systemImage: "hand.thumbsup",
+                        fullWidth: true,
+                        disabled: isBusy,
+                        testId: TestIds.shared.DUPLICATE_NOT_DUPLICATES_BUTTON
+                    ) {
+                        Task { await dismissDuplicatePair(pair) }
+                    }
+                }
+            }
         }
         .padding(14)
         .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(LahmColors.separator, lineWidth: 1)
+                .strokeBorder(pair.isDismissed ? LahmColors.separator : badgeColor.opacity(0.35), lineWidth: 1)
         )
     }
 
@@ -1386,22 +1471,11 @@ struct ModerationDashboardView: View {
         duplicatesError = ""
         defer { isLoadingDuplicates = false }
         do {
-            let statewide = RegionDto(
-                latitude: Locations.shared.center.latitude,
-                longitude: Locations.shared.center.longitude,
-                latitudeDelta: 6.0,
-                longitudeDelta: 6.0
+            let response = try await appState.container.moderationApi.getDuplicatePairs(
+                includeDismissed: showDismissedDuplicates
             )
-            let approved = try await appState.container.api.getMarkersByRegion(
-                region: statewide,
-                userLocation: nil,
-                typeFilters: [MarkerType.official, MarkerType.other]
-            )
-            duplicatePairs = DuplicateDetector.shared.findDuplicatePairs(
-                approvedMarkers: approved,
-                maxProximityMeters: 200.0,
-                maxResults: 50
-            )
+            duplicatesScannedCount = response.scannedCount
+            duplicatePairs = response.pairs
         } catch {
             duplicatesError = error.localizedDescription.isEmpty
                 ? "Failed to scan markers for duplicates."
@@ -1409,7 +1483,45 @@ struct ModerationDashboardView: View {
         }
     }
 
-    private func judgeDuplicatePairWithAi(_ pair: DuplicatePair) async {
+    private func dismissDuplicatePair(_ pair: ServerDuplicatePairDto) async {
+        let key = pair.pairKey
+        busyPairKeys.insert(key)
+        duplicatesError = ""
+        defer { busyPairKeys.remove(key) }
+        do {
+            _ = try await appState.container.moderationApi.dismissDuplicates(
+                markerIds: [KotlinInt(int: pair.first.id), KotlinInt(int: pair.second.id)],
+                anchorMarkerId: nil
+            )
+            appState.showToast("Marked #\(pair.first.id) & #\(pair.second.id) as not duplicates.")
+            await loadDuplicates()
+        } catch {
+            duplicatesError = error.localizedDescription.isEmpty
+                ? "Failed to mark pair as not duplicates."
+                : error.localizedDescription
+        }
+    }
+
+    private func restoreDismissedPair(_ pair: ServerDuplicatePairDto) async {
+        let key = pair.pairKey
+        busyPairKeys.insert(key)
+        duplicatesError = ""
+        defer { busyPairKeys.remove(key) }
+        do {
+            try await appState.container.moderationApi.restoreDismissedDuplicate(
+                markerIdA: pair.first.id,
+                markerIdB: pair.second.id
+            )
+            appState.showToast("Restored pair #\(pair.first.id) & #\(pair.second.id).")
+            await loadDuplicates()
+        } catch {
+            duplicatesError = error.localizedDescription.isEmpty
+                ? "Failed to restore pair."
+                : error.localizedDescription
+        }
+    }
+
+    private func judgeDuplicatePairWithAi(_ pair: ServerDuplicatePairDto) async {
         let key = pair.pairKey
         judgingPairKeys.insert(key)
         defer { judgingPairKeys.remove(key) }
@@ -1699,11 +1811,5 @@ struct ModerationDashboardView: View {
             return displayDateFormatter.string(from: date)
         }
         return raw
-    }
-}
-
-private extension DuplicatePair {
-    var pairKey: String {
-        "\(first.id)-\(second.id)"
     }
 }

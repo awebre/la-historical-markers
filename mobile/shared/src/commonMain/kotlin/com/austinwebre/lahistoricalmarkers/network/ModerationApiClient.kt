@@ -2,10 +2,16 @@ package com.austinwebre.lahistoricalmarkers.network
 
 import com.austinwebre.lahistoricalmarkers.auth.AuthSessionManager
 import com.austinwebre.lahistoricalmarkers.config.AppConfig
+import com.austinwebre.lahistoricalmarkers.model.DismissDuplicatesRequestDto
+import com.austinwebre.lahistoricalmarkers.model.DismissDuplicatesResponseDto
+import com.austinwebre.lahistoricalmarkers.model.DuplicateAuditResponseDto
 import com.austinwebre.lahistoricalmarkers.model.EditMarkerRequestDto
 import com.austinwebre.lahistoricalmarkers.model.FeedbackItemDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerDto
+import com.austinwebre.lahistoricalmarkers.model.MarkerDuplicateCheckRequestDto
+import com.austinwebre.lahistoricalmarkers.model.MarkerDuplicateCheckResponseDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerReportDto
+import com.austinwebre.lahistoricalmarkers.model.MergeMarkersRequestDto
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
@@ -214,6 +220,96 @@ class ModerationApiClient internal constructor(
                 extractApiErrorMessage(response, "Failed to mark feedback $feedbackId as reviewed"),
             )
         }
+    }
+
+    @Throws(Throwable::class)
+    suspend fun getDuplicatePairs(includeDismissed: Boolean = false): DuplicateAuditResponseDto =
+        withAuthenticatedRequest { token ->
+            val response = client.get("$apiBaseUrl/moderation/duplicates") {
+                bearerAuth(token)
+                parameter("includeDismissed", includeDismissed)
+            }
+            if (!response.status.isSuccess()) {
+                throw ApiException(
+                    response.status.value,
+                    extractApiErrorMessage(response, "Failed to load duplicate markers"),
+                )
+            }
+            response.body()
+        }
+
+    @Throws(Throwable::class)
+    suspend fun checkMarkerDuplicates(
+        markerId: Int,
+        request: MarkerDuplicateCheckRequestDto,
+    ): MarkerDuplicateCheckResponseDto = withAuthenticatedRequest { token ->
+        val response = client.post("$apiBaseUrl/moderation/markers/$markerId/duplicates") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to check marker duplicates"),
+            )
+        }
+        response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun dismissDuplicates(
+        markerIds: List<Int>,
+        anchorMarkerId: Int? = null,
+    ): Int =
+        withAuthenticatedRequest { token ->
+            val response = client.post("$apiBaseUrl/moderation/duplicates/dismissals") {
+                bearerAuth(token)
+                contentType(ContentType.Application.Json)
+                setBody(DismissDuplicatesRequestDto(markerIds = markerIds, anchorMarkerId = anchorMarkerId))
+            }
+            if (!response.status.isSuccess()) {
+                throw ApiException(
+                    response.status.value,
+                    extractApiErrorMessage(response, "Failed to dismiss duplicate markers"),
+                )
+            }
+            response.body<DismissDuplicatesResponseDto>().dismissedPairsCount
+        }
+
+    @Throws(Throwable::class)
+    suspend fun restoreDismissedDuplicate(markerIdA: Int, markerIdB: Int) =
+        withAuthenticatedRequest { token ->
+            val response = client.delete("$apiBaseUrl/moderation/duplicates/dismissals") {
+                bearerAuth(token)
+                parameter("markerIdA", markerIdA)
+                parameter("markerIdB", markerIdB)
+            }
+            if (!response.status.isSuccess()) {
+                throw ApiException(
+                    response.status.value,
+                    extractApiErrorMessage(response, "Failed to restore duplicate pair"),
+                )
+            }
+        }
+
+    @Throws(Throwable::class)
+    suspend fun mergeMarkers(
+        targetMarkerId: Int,
+        request: MergeMarkersRequestDto,
+    ): MarkerDto = withAuthenticatedRequest { token ->
+        val response = client.post("$apiBaseUrl/moderation/markers/$targetMarkerId/merge") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to merge markers"),
+            )
+        }
+        response.body()
     }
 
     fun close() {

@@ -40,6 +40,10 @@ struct AdminScreen: View {
 
     // Duplicate detection & on-device OCR / AI
     @State private var nearbyApprovedMarkers: [MarkerDto] = []
+    @State private var serverDuplicateCandidates: [DuplicateCandidate]? = nil
+    @State private var dismissedCandidateIds: Set<Int32> = []
+    @State private var isDismissingDuplicates = false
+    @State private var mergingDestination: MergeDestination? = nil
     @State private var expandedDuplicateId: Int32? = nil
     @State private var duplicateVerdicts: [Int32: SemanticDuplicateVerdict] = [:]
     @State private var judgingDuplicateIds: Set<Int32> = []
@@ -57,13 +61,16 @@ struct AdminScreen: View {
 
     private var duplicateCandidates: [DuplicateCandidate] {
         guard let marker else { return [] }
+        if let serverCandidates = serverDuplicateCandidates {
+            return serverCandidates.filter { !dismissedCandidateIds.contains($0.marker.id) }
+        }
         return DuplicateDetector.shared.findCandidatesForMarker(
             targetId: marker.id,
             targetName: name,
             targetDescription: descriptionText,
             targetLatitude: latitude,
             targetLongitude: longitude,
-            approvedMarkers: nearbyApprovedMarkers,
+            approvedMarkers: nearbyApprovedMarkers.filter { !dismissedCandidateIds.contains($0.id) },
             ocrText: ocrResult?.rawText,
             maxProximityMeters: 300.0,
             maxResults: 5
@@ -601,9 +608,24 @@ struct AdminScreen: View {
             guard marker != nil else { return }
             await fetchLookAroundScene(latitude: latitude, longitude: longitude)
         }
-        .task(id: "\(marker?.id ?? -1)-\(Int(latitude * 250))-\(Int(longitude * 250))") {
+        .task(id: "\(marker?.id ?? -1)-\(Int(latitude * 250))-\(Int(longitude * 250))-\(ocrResult?.rawText.hashValue ?? 0)") {
             guard let marker else { return }
             await loadNearbyApprovedMarkers(markerId: marker.id, latitude: latitude, longitude: longitude, searchName: name)
+        }
+        .fullScreenCover(item: $mergingDestination) { dest in
+            MergeMarkersView(
+                firstMarker: dest.first,
+                secondMarker: dest.second,
+                photosBaseUrl: appState.container.config.photosUrl,
+                onMerged: { _ in
+                    onMarkerMutated?()
+                    onDismiss()
+                },
+                onDismiss: {
+                    mergingDestination = nil
+                }
+            )
+            .environmentObject(appState)
         }
         .alert("Delete Marker?", isPresented: $showDeleteConfirm) {
             Button("Delete", role: .destructive) {
@@ -1116,6 +1138,52 @@ struct AdminScreen: View {
                                 .buttonStyle(.plain)
                                 .disabled(isJudging)
                             }
+
+                            if destination.isModeratorSession, let currentMarker = marker {
+                                HStack(spacing: 8) {
+                                    Button {
+                                        let draft = MarkerDto(
+                                            id: currentMarker.id,
+                                            name: name,
+                                            description: descriptionText,
+                                            latitude: latitude,
+                                            longitude: longitude,
+                                            imageFileName: currentMarker.imageFileName,
+                                            isApproved: isApproved,
+                                            createdTimestamp: currentMarker.createdTimestamp,
+                                            distance: currentMarker.distance,
+                                            type: markerType,
+                                            photos: currentMarker.photos
+                                        )
+                                        mergingDestination = MergeDestination(first: candidate.marker, second: draft)
+                                    } label: {
+                                        Label("Merge", systemImage: "arrow.triangle.merge")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(LahmColors.onPrimary)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 7)
+                                            .background(LahmColors.primary, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isDismissingDuplicates || isSubmitting || isDeleting)
+                                    .accessibilityIdentifier(TestIds.shared.DUPLICATE_MERGE_BUTTON)
+
+                                    Button {
+                                        Task { await dismissDuplicateCandidates([candidate.marker.id]) }
+                                    } label: {
+                                        Label("Not Duplicate", systemImage: "hand.thumbsup")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(LahmColors.textSecondary)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 7)
+                                            .background(LahmColors.surfaceSecondary, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(LahmColors.separator, lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isDismissingDuplicates || isSubmitting || isDeleting)
+                                    .accessibilityIdentifier(TestIds.shared.DUPLICATE_NOT_DUPLICATES_BUTTON)
+                                }
+                            }
                         }
                         .padding(.top, 2)
                     }
@@ -1126,6 +1194,29 @@ struct AdminScreen: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(LahmColors.separator, lineWidth: 1)
                 )
+            }
+
+            if destination.isModeratorSession && candidates.count >= 2 {
+                Button {
+                    Task { await dismissDuplicateCandidates(candidates.map { $0.marker.id }) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "hand.thumbsup")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(isDismissingDuplicates ? "Saving..." : "Not a duplicate of any (\(candidates.count))")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundColor(LahmColors.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(LahmColors.separator, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(isDismissingDuplicates || isSubmitting || isDeleting)
             }
         }
         .padding(12)
@@ -1160,6 +1251,26 @@ struct AdminScreen: View {
         longitude: Double,
         searchName: String
     ) async {
+        if destination.isModeratorSession {
+            let req = MarkerDuplicateCheckRequestDto(
+                latitude: latitude,
+                longitude: longitude,
+                name: searchName,
+                description: descriptionText,
+                ocrText: ocrResult?.rawText
+            )
+            if let response = try? await appState.container.moderationApi.checkMarkerDuplicates(
+                markerId: markerId,
+                request: req
+            ) {
+                guard !Task.isCancelled else { return }
+                serverDuplicateCandidates = response.candidates.map { $0.toDuplicateCandidate() }
+                nearbyApprovedMarkers = response.nearbyMarkers
+                return
+            }
+        }
+
+        // Fallback for OTP deep-link sessions (no moderator JWT)
         let region = RegionDto(
             latitude: latitude,
             longitude: longitude,
@@ -1191,7 +1302,37 @@ struct AdminScreen: View {
         }
 
         guard !Task.isCancelled else { return }
+        serverDuplicateCandidates = nil
         nearbyApprovedMarkers = Array(merged.values)
+    }
+
+    private func dismissDuplicateCandidates(_ otherIds: [Int32]) async {
+        guard let marker, !otherIds.isEmpty else { return }
+        isDismissingDuplicates = true
+        defer { isDismissingDuplicates = false }
+        let ids = otherIds.map { KotlinInt(int: $0) }
+        do {
+            _ = try await appState.container.moderationApi.dismissDuplicates(
+                markerIds: ids,
+                anchorMarkerId: KotlinInt(int: marker.id)
+            )
+            for id in otherIds {
+                dismissedCandidateIds.insert(id)
+            }
+            if let expanded = expandedDuplicateId, otherIds.contains(expanded) {
+                expandedDuplicateId = nil
+            }
+            appState.showToast(
+                otherIds.count == 1
+                    ? "Marked as not a duplicate."
+                    : "Marked \(otherIds.count) nearby markers as not duplicates."
+            )
+            onMarkerMutated?()
+        } catch {
+            self.error = error.localizedDescription.isEmpty
+                ? "Failed to dismiss duplicate."
+                : error.localizedDescription
+        }
     }
 
     private func scanTextFromPhoto(url: URL) async {

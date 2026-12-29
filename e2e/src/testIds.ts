@@ -103,4 +103,7 @@ export const TestIds = {
   MODERATION_INVITE_EMAIL_INPUT: 'moderation_invite_email_input',
   MODERATION_INVITE_SEND_BUTTON: 'moderation_invite_send_button',
   MODERATION_DEVICE_LINK_BUTTON: 'moderation_device_link_button',
+  DUPLICATE_MERGE_BUTTON: 'duplicate_merge_button',
+  DUPLICATE_NOT_DUPLICATES_BUTTON: 'duplicate_not_duplicates_button',
+  MERGE_MARKERS_SUBMIT_BUTTON: 'merge_markers_submit_button',
 } as const;

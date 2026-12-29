@@ -57,6 +57,11 @@ data class MarkerPhotoDto(
         fileName.ifBlank { "${fileGuid.lowercase()}.png" }
 }
 
+data class MarkerPhotoEntry(
+    val guid: String,
+    val url: String,
+)
+
 @Serializable
 data class MarkerDto(
     val id: Int,
@@ -80,6 +85,26 @@ data class MarkerDto(
             return listOf("$base/$imageFileName")
         }
         return emptyList()
+    }
+
+    fun displayPhotoEntries(photosBaseUrl: String): List<MarkerPhotoEntry> {
+        val base = photosBaseUrl.trimEnd('/')
+        val seen = linkedSetOf<String>()
+        val result = mutableListOf<MarkerPhotoEntry>()
+        for (photo in photos) {
+            val clean = photo.fileGuid.trim().lowercase().removeSuffix(".png")
+            if (clean.isNotEmpty() && seen.add(clean)) {
+                result.add(MarkerPhotoEntry(guid = clean, url = "$base/${photo.resolvedFileName()}"))
+            }
+        }
+        if (result.isEmpty() && !imageFileName.isNullOrBlank()) {
+            val raw = imageFileName.trim()
+            val clean = raw.lowercase().removeSuffix(".png")
+            if (clean.isNotEmpty()) {
+                result.add(MarkerPhotoEntry(guid = clean, url = "$base/$raw"))
+            }
+        }
+        return result
     }
 }
 

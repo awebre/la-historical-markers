@@ -3,6 +3,7 @@ package com.austinwebre.lahistoricalmarkers.android.screens
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,11 +20,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -64,6 +70,7 @@ import com.austinwebre.lahistoricalmarkers.android.components.MarkerTypeSelector
 import com.austinwebre.lahistoricalmarkers.android.components.PhotoSelectionManager
 import com.austinwebre.lahistoricalmarkers.android.components.fetchCurrentLocation
 import com.austinwebre.lahistoricalmarkers.android.components.hasLocationPermission
+import com.austinwebre.lahistoricalmarkers.android.ml.OnDeviceIntelligence
 import com.austinwebre.lahistoricalmarkers.android.theme.lahmPalette
 import com.austinwebre.lahistoricalmarkers.domain.Locations
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
@@ -73,7 +80,9 @@ import com.austinwebre.lahistoricalmarkers.model.SavedMarkerCategory
 import com.austinwebre.lahistoricalmarkers.model.SubmitMarkerRequestDto
 import com.austinwebre.lahistoricalmarkers.model.UserLocationDto
 import com.austinwebre.lahistoricalmarkers.photos.PhotoUploadStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val CONFIRM_ZOOM_DELTA = 0.003
 
@@ -151,6 +160,93 @@ fun SubmitMarkerView(
     var type by remember { mutableStateOf(MarkerType.OFFICIAL) }
     var cancelConfirmVisible by remember { mutableStateOf(false) }
     var permissionGranted by remember { mutableStateOf(hasLocationPermission(context)) }
+
+    // On-device photo auto-fill state (runs on full-res local photo)
+    var scannedPhotoId by remember { mutableStateOf<String?>(null) }
+    var isReadingPhoto by remember { mutableStateOf(false) }
+    var photoAutoFillSkipped by remember { mutableStateOf(false) }
+    var filledFromPhoto by remember { mutableStateOf(false) }
+    var photoSuggestion by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var preFillSnapshot by remember { mutableStateOf("" to "") }
+    var lastAutoFilledValues by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val firstPhoto = uploadedPhotos.firstOrNull()
+    LaunchedEffect(firstPhoto?.id) {
+        val target = firstPhoto
+        if (target?.id != scannedPhotoId) {
+            isReadingPhoto = false
+            photoSuggestion = null
+            photoAutoFillSkipped = false
+            if (filledFromPhoto) {
+                lastAutoFilledValues?.let { (filledName, filledDesc) ->
+                    if (name == filledName) name = preFillSnapshot.first
+                    if (description == filledDesc) description = preFillSnapshot.second
+                }
+            }
+            filledFromPhoto = false
+            lastAutoFilledValues = null
+            scannedPhotoId = null
+        }
+        if (target == null) return@LaunchedEffect
+        val uri = photoManager.uriFor(target) ?: return@LaunchedEffect
+        scannedPhotoId = target.id
+        isReadingPhoto = true
+        try {
+            val ocr = OnDeviceIntelligence.extractPlaqueText(context, uri)
+            if (ocr.rawText.isBlank()) {
+                photoSuggestion = null
+                return@LaunchedEffect
+            }
+            val cleaned = withTimeoutOrNull(5_000L) {
+                OnDeviceIntelligence.cleanPlaqueOcrText(ocr.rawText)
+            }
+            val suggestedTitle = cleaned?.first?.takeIf { it.isNotBlank() } ?: ocr.suggestedTitle
+            val suggestedDesc = cleaned?.second?.takeIf { it.isNotBlank() }
+                ?: ocr.suggestedDescription.ifBlank { ocr.rawText }
+            photoSuggestion = suggestedTitle to suggestedDesc
+
+            if (!photoAutoFillSkipped && name.isBlank() && description.isBlank()) {
+                preFillSnapshot = name to description
+                name = suggestedTitle
+                description = suggestedDesc
+                lastAutoFilledValues = suggestedTitle to suggestedDesc
+                filledFromPhoto = true
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Non-fatal: user can type normally
+        } finally {
+            if (scannedPhotoId == target.id) {
+                isReadingPhoto = false
+            }
+        }
+    }
+
+    fun undoPhotoAutoFill() {
+        val filled = lastAutoFilledValues
+        if (filled != null) {
+            if (name == filled.first) name = preFillSnapshot.first
+            if (description == filled.second) description = preFillSnapshot.second
+        } else {
+            name = preFillSnapshot.first
+            description = preFillSnapshot.second
+        }
+        lastAutoFilledValues = null
+        filledFromPhoto = false
+    }
+
+    fun applyPhotoSuggestion() {
+        photoSuggestion?.let { (t, d) ->
+            preFillSnapshot = name to description
+            val appliedName = t.ifBlank { name }
+            val appliedDesc = d.ifBlank { description }
+            name = appliedName
+            description = appliedDesc
+            lastAutoFilledValues = appliedName to appliedDesc
+            filledFromPhoto = true
+        }
+    }
 
     fun transitionToStep(
         next: SubmitStep,
@@ -563,13 +659,35 @@ fun SubmitMarkerView(
                             color = palette.textSecondary,
                             modifier = Modifier.padding(top = 4.dp),
                         )
+                        PhotoAutoFillBanner(
+                            isReading = isReadingPhoto && !photoAutoFillSkipped,
+                            filledFromPhoto = filledFromPhoto,
+                            hasSuggestion = photoSuggestion != null,
+                            onSkip = { photoAutoFillSkipped = true },
+                            onUndo = { undoPhotoAutoFill() },
+                            onApply = { applyPhotoSuggestion() },
+                        )
                         MarkerFormFields(
                             type = type,
                             onTypeChange = { type = it },
                             name = name,
-                            onNameChange = { name = it },
+                            onNameChange = {
+                                if (isReadingPhoto) photoAutoFillSkipped = true
+                                name = it
+                                val filled = lastAutoFilledValues
+                                if (filledFromPhoto && filled != null && it != filled.first && description != filled.second) {
+                                    filledFromPhoto = false
+                                }
+                            },
                             description = description,
-                            onDescriptionChange = { description = it },
+                            onDescriptionChange = {
+                                if (isReadingPhoto) photoAutoFillSkipped = true
+                                description = it
+                                val filled = lastAutoFilledValues
+                                if (filledFromPhoto && filled != null && name != filled.first && it != filled.second) {
+                                    filledFromPhoto = false
+                                }
+                            },
                         )
                         SkipHintText()
                     }
@@ -647,13 +765,35 @@ fun SubmitMarkerView(
                         }
 
                         if (location != null) {
+                            PhotoAutoFillBanner(
+                                isReading = isReadingPhoto && !photoAutoFillSkipped,
+                                filledFromPhoto = filledFromPhoto,
+                                hasSuggestion = photoSuggestion != null,
+                                onSkip = { photoAutoFillSkipped = true },
+                                onUndo = { undoPhotoAutoFill() },
+                                onApply = { applyPhotoSuggestion() },
+                            )
                             MarkerFormFields(
                                 type = type,
                                 onTypeChange = { type = it },
                                 name = name,
-                                onNameChange = { name = it },
+                                onNameChange = {
+                                    if (isReadingPhoto) photoAutoFillSkipped = true
+                                    name = it
+                                    val filled = lastAutoFilledValues
+                                    if (filledFromPhoto && filled != null && it != filled.first && description != filled.second) {
+                                        filledFromPhoto = false
+                                    }
+                                },
                                 description = description,
-                                onDescriptionChange = { description = it },
+                                onDescriptionChange = {
+                                    if (isReadingPhoto) photoAutoFillSkipped = true
+                                    description = it
+                                    val filled = lastAutoFilledValues
+                                    if (filledFromPhoto && filled != null && name != filled.first && it != filled.second) {
+                                        filledFromPhoto = false
+                                    }
+                                },
                                 enabled = !isSubmitting,
                             )
                         } else {
@@ -839,6 +979,155 @@ private fun SkipHintText() {
             .fillMaxWidth()
             .padding(top = 12.dp),
     )
+}
+
+@Composable
+private fun PhotoAutoFillBanner(
+    isReading: Boolean,
+    filledFromPhoto: Boolean,
+    hasSuggestion: Boolean,
+    onSkip: () -> Unit,
+    onUndo: () -> Unit,
+    onApply: () -> Unit,
+) {
+    val palette = lahmPalette
+    when {
+        isReading -> {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = palette.surfaceSecondary,
+                border = BorderStroke(1.dp, palette.borderSubtle),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = palette.primary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = "Reading photo...",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                        )
+                    }
+                    Surface(
+                        onClick = onSkip,
+                        shape = CircleShape,
+                        color = palette.surface,
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                    ) {
+                        Text(
+                            text = "Skip",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        filledFromPhoto -> {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = palette.accent.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = palette.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Filled from photo",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.primary,
+                        )
+                    }
+                    Surface(
+                        onClick = onUndo,
+                        shape = CircleShape,
+                        color = palette.surface,
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                    ) {
+                        Text(
+                            text = "Undo",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        hasSuggestion -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                horizontalArrangement = Arrangement.Start,
+            ) {
+                Surface(
+                    onClick = onApply,
+                    shape = CircleShape,
+                    color = palette.surfaceSecondary,
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = palette.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "Fill from photo",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.primary,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CallMerge
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Streetview
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -110,6 +112,7 @@ import com.austinwebre.lahistoricalmarkers.domain.TestIds
 import com.austinwebre.lahistoricalmarkers.model.EditMarkerOutcome
 import com.austinwebre.lahistoricalmarkers.model.EditMarkerRequestDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerDto
+import com.austinwebre.lahistoricalmarkers.model.MarkerDuplicateCheckRequestDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerType
 import com.austinwebre.lahistoricalmarkers.model.RegionDto
 import com.austinwebre.lahistoricalmarkers.model.UserLocationDto
@@ -130,6 +133,7 @@ fun AdminScreen(
     container: AppContainer,
     markerId: Int,
     otp: String? = null,
+    onMergeMarkers: ((MarkerDto, MarkerDto) -> Unit)? = null,
     onNavigateBack: () -> Unit,
 ) {
     val palette = lahmPalette
@@ -156,6 +160,9 @@ fun AdminScreen(
 
     // Duplicate detection + on-device OCR / Gemini Nano state
     var nearbyApprovedMarkers by remember { mutableStateOf<List<MarkerDto>>(emptyList()) }
+    var serverDuplicateCandidates by remember { mutableStateOf<List<DuplicateCandidate>?>(null) }
+    var dismissedCandidateIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var isDismissingDuplicates by remember { mutableStateOf(false) }
     var expandedDuplicateId by remember { mutableStateOf<Int?>(null) }
     var duplicateVerdicts by remember { mutableStateOf<Map<Int, SemanticDuplicateVerdict>>(emptyMap()) }
     var judgingDuplicateIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
@@ -195,6 +202,8 @@ fun AdminScreen(
         isMapMoving = false
         coordinatesValid = true
         nearbyApprovedMarkers = emptyList()
+        serverDuplicateCandidates = null
+        dismissedCandidateIds = emptySet()
         expandedDuplicateId = null
         duplicateVerdicts = emptyMap()
         ocrResult = null
@@ -217,8 +226,31 @@ fun AdminScreen(
     val currentLatBucket = markerDto?.let { (it.latitude * 250.0).toInt() }
     val currentLngBucket = markerDto?.let { (it.longitude * 250.0).toInt() }
     val currentIdForNearby = markerDto?.id
-    LaunchedEffect(currentIdForNearby, currentLatBucket, currentLngBucket) {
+    val currentOcrText = ocrResult?.rawText
+    LaunchedEffect(currentIdForNearby, currentLatBucket, currentLngBucket, currentOcrText) {
         val current = markerDto ?: return@LaunchedEffect
+        if (isModeratorMode) {
+            try {
+                val response = container.moderationApi.checkMarkerDuplicates(
+                    markerId = current.id,
+                    request = MarkerDuplicateCheckRequestDto(
+                        latitude = current.latitude,
+                        longitude = current.longitude,
+                        name = current.name,
+                        description = current.description,
+                        ocrText = currentOcrText,
+                    ),
+                )
+                serverDuplicateCandidates = response.candidates.map { it.toDuplicateCandidate() }
+                nearbyApprovedMarkers = response.nearbyMarkers
+                return@LaunchedEffect
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Fall back to public region/search endpoints below
+            }
+        }
+
         val region = RegionDto(
             latitude = current.latitude,
             longitude = current.longitude,
@@ -253,6 +285,7 @@ fun AdminScreen(
                 // Non-fatal
             }
         }
+        serverDuplicateCandidates = null
         nearbyApprovedMarkers = merged.values.toList()
     }
 
@@ -458,17 +491,24 @@ fun AdminScreen(
                             current.latitude,
                             current.longitude,
                             nearbyApprovedMarkers,
+                            serverDuplicateCandidates,
+                            dismissedCandidateIds,
                             ocrResult?.rawText,
                         ) {
-                            DuplicateDetector.findCandidatesForMarker(
-                                targetId = current.id,
-                                targetName = current.name,
-                                targetDescription = current.description,
-                                targetLatitude = current.latitude,
-                                targetLongitude = current.longitude,
-                                approvedMarkers = nearbyApprovedMarkers,
-                                ocrText = ocrResult?.rawText,
-                            )
+                            val serverList = serverDuplicateCandidates
+                            if (serverList != null) {
+                                serverList.filterNot { it.marker.id in dismissedCandidateIds }
+                            } else {
+                                DuplicateDetector.findCandidatesForMarker(
+                                    targetId = current.id,
+                                    targetName = current.name,
+                                    targetDescription = current.description,
+                                    targetLatitude = current.latitude,
+                                    targetLongitude = current.longitude,
+                                    approvedMarkers = nearbyApprovedMarkers.filterNot { it.id in dismissedCandidateIds },
+                                    ocrText = ocrResult?.rawText,
+                                )
+                            }
                         }
                         val nearbyPins = remember(nearbyApprovedMarkers) {
                             nearbyApprovedMarkers.map { m ->
@@ -843,6 +883,8 @@ fun AdminScreen(
                                 verdicts = duplicateVerdicts,
                                 judgingIds = judgingDuplicateIds,
                                 llmAvailable = llmAvailable,
+                                isModeratorMode = isModeratorMode,
+                                isDismissing = isDismissingDuplicates,
                                 onJudgeWithAi = { candidate ->
                                     scope.launch {
                                         judgingDuplicateIds = judgingDuplicateIds + candidate.marker.id
@@ -861,6 +903,42 @@ fun AdminScreen(
                                         }
                                         judgingDuplicateIds = judgingDuplicateIds - candidate.marker.id
                                     }
+                                },
+                                onMergeWithCandidate = if (isModeratorMode && onMergeMarkers != null) {
+                                    { candidate ->
+                                        onMergeMarkers(candidate.marker, markerDto ?: current)
+                                    }
+                                } else {
+                                    null
+                                },
+                                onDismissCandidates = if (isModeratorMode) {
+                                    { otherIds ->
+                                        scope.launch {
+                                            isDismissingDuplicates = true
+                                            runCatching {
+                                                container.moderationApi.dismissDuplicates(
+                                                    markerIds = otherIds,
+                                                    anchorMarkerId = current.id,
+                                                )
+                                            }.onSuccess {
+                                                dismissedCandidateIds = dismissedCandidateIds + otherIds
+                                                if (expandedDuplicateId in otherIds) {
+                                                    expandedDuplicateId = null
+                                                }
+                                                actionToast = if (otherIds.size == 1) {
+                                                    "Marked as not a duplicate."
+                                                } else {
+                                                    "Marked ${otherIds.size} nearby markers as not duplicates."
+                                                }
+                                            }.onFailure { t ->
+                                                error = t.message?.takeIf { it.isNotBlank() }
+                                                    ?: "Failed to dismiss duplicate."
+                                            }
+                                            isDismissingDuplicates = false
+                                        }
+                                    }
+                                } else {
+                                    null
                                 },
                             )
                         }
@@ -1391,7 +1469,11 @@ private fun DuplicateWarningCard(
     verdicts: Map<Int, SemanticDuplicateVerdict>,
     judgingIds: Set<Int>,
     llmAvailable: Boolean,
+    isModeratorMode: Boolean,
+    isDismissing: Boolean,
     onJudgeWithAi: (DuplicateCandidate) -> Unit,
+    onMergeWithCandidate: ((DuplicateCandidate) -> Unit)?,
+    onDismissCandidates: ((List<Int>) -> Unit)?,
 ) {
     val palette = lahmPalette
     val hasHigh = candidates.any { it.confidence == DuplicateConfidence.HIGH }
@@ -1616,7 +1698,108 @@ private fun DuplicateWarningCard(
                                     }
                                 }
                             }
+                            if (isModeratorMode && (onMergeWithCandidate != null || onDismissCandidates != null)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (onMergeWithCandidate != null) {
+                                        Surface(
+                                            onClick = { onMergeWithCandidate(candidate) },
+                                            enabled = !isDismissing,
+                                            shape = CircleShape,
+                                            color = palette.primary,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag(TestIds.DUPLICATE_MERGE_BUTTON),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(vertical = 7.dp),
+                                                horizontalArrangement = Arrangement.Center,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.CallMerge,
+                                                    contentDescription = null,
+                                                    tint = palette.onPrimary,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text(
+                                                    text = "Merge",
+                                                    color = palette.onPrimary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (onDismissCandidates != null) {
+                                        Surface(
+                                            onClick = { onDismissCandidates(listOf(candidate.marker.id)) },
+                                            enabled = !isDismissing,
+                                            shape = CircleShape,
+                                            color = palette.surfaceSecondary,
+                                            border = BorderStroke(1.dp, palette.borderSubtle),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag(TestIds.DUPLICATE_NOT_DUPLICATES_BUTTON),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(vertical = 7.dp),
+                                                horizontalArrangement = Arrangement.Center,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.ThumbUp,
+                                                    contentDescription = null,
+                                                    tint = palette.textSecondary,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text(
+                                                    text = "Not Duplicate",
+                                                    color = palette.textSecondary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
+                    }
+                }
+            }
+
+            if (isModeratorMode && onDismissCandidates != null && candidates.size >= 2) {
+                Surface(
+                    onClick = { onDismissCandidates(candidates.map { it.marker.id }) },
+                    enabled = !isDismissing,
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ThumbUp,
+                            contentDescription = null,
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isDismissing) "Saving..." else "Not a duplicate of any (${candidates.size})",
+                            color = palette.textSecondary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }

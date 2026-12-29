@@ -242,6 +242,10 @@ public class ModerationService : BaseSqlService
             await authService.RevokeOtpsForMarkerAsync(markerId, transaction);
 
             await connection.ExecuteAsync(
+                "DELETE FROM [dbo].[MarkerDuplicateDismissals] WHERE [MarkerIdA] = @MarkerId OR [MarkerIdB] = @MarkerId",
+                new { MarkerId = markerId, cancellationToken }, transaction);
+
+            await connection.ExecuteAsync(
                 "DELETE FROM [dbo].[MarkerPhotos] WHERE [MarkerId] = @MarkerId",
                 new { MarkerId = markerId, cancellationToken }, transaction);
 
@@ -358,5 +362,632 @@ public class ModerationService : BaseSqlService
             new { Id = feedbackId, ReviewedByUserId = reviewedByUserId, cancellationToken });
 
         return affected > 0;
+    }
+
+    public async Task<DuplicateAuditResponseDto> GetDuplicatePairsAsync(
+        bool includeDismissed = false,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = GetConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        var approved = (await connection.QueryAsync<MarkerDto>(
+            @"
+                SELECT [Id]
+                    ,COALESCE([Name], '') AS [Name]
+                    ,COALESCE([Description], '') AS [Description]
+                    ,[Location].[Lat] AS [Latitude]
+                    ,[Location].[Long] AS [Longitude]
+                    ,[ImageFileName]
+                    ,[IsApproved]
+                    ,[CreatedTimestamp]
+                    ,[Type]
+                FROM [dbo].[Marker]
+                WHERE [IsApproved] = 1
+                ORDER BY [Id]",
+            new { cancellationToken })).ToList();
+
+        var dismissedRows = (await connection.QueryAsync<DismissedPairRow>(
+            "SELECT [MarkerIdA], [MarkerIdB] FROM [dbo].[MarkerDuplicateDismissals]",
+            new { cancellationToken })).ToList();
+
+        var dismissedSet = new HashSet<(int A, int B)>(dismissedRows.Count);
+        foreach (var row in dismissedRows)
+        {
+            dismissedSet.Add(DuplicateDetectionEngine.CanonicalPair(row.MarkerIdA, row.MarkerIdB));
+        }
+
+        var pairs = DuplicateDetectionEngine.FindDuplicatePairs(
+            approvedMarkers: approved,
+            dismissedPairs: dismissedSet,
+            includeDismissed: includeDismissed,
+            maxProximityMeters: 200.0,
+            maxResults: 50);
+
+        if (pairs.Count > 0)
+        {
+            var markerIds = pairs
+                .SelectMany(p => new[] { p.First.Id, p.Second.Id })
+                .Distinct()
+                .ToArray();
+
+            var photos = (await connection.QueryAsync<MarkerPhotoDto>(
+                @"
+                    SELECT [FileGuid], [MarkerId]
+                    FROM [dbo].[MarkerPhotos]
+                    WHERE [MarkerId] IN @MarkerIds
+                    ORDER BY [Id]",
+                new { MarkerIds = markerIds, cancellationToken })).ToLookup(p => p.MarkerId);
+
+            foreach (var pair in pairs)
+            {
+                pair.First.Photos = photos[pair.First.Id].ToList();
+                pair.Second.Photos = photos[pair.Second.Id].ToList();
+            }
+        }
+
+        return new DuplicateAuditResponseDto
+        {
+            ScannedCount = approved.Count,
+            Pairs = pairs,
+        };
+    }
+
+    public async Task<MarkerDuplicateCheckResponseDto> FindMarkerDuplicatesAsync(
+        int targetId,
+        double latitude,
+        double longitude,
+        string name,
+        string description,
+        string? ocrText,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = GetConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        var approved = (await connection.QueryAsync<MarkerDto>(
+            @"
+                SELECT m.[Id]
+                    ,COALESCE(m.[Name], '') AS [Name]
+                    ,COALESCE(m.[Description], '') AS [Description]
+                    ,m.[Location].[Lat] AS [Latitude]
+                    ,m.[Location].[Long] AS [Longitude]
+                    ,m.[ImageFileName]
+                    ,m.[IsApproved]
+                    ,m.[CreatedTimestamp]
+                    ,m.[Type]
+                FROM [dbo].[Marker] m
+                WHERE m.[IsApproved] = 1
+                  AND m.[Id] <> @TargetId",
+            new { TargetId = targetId, cancellationToken })).ToList();
+
+        var dismissedRows = (await connection.QueryAsync<DismissedPairRow>(
+            @"
+                SELECT [MarkerIdA], [MarkerIdB]
+                FROM [dbo].[MarkerDuplicateDismissals]
+                WHERE [MarkerIdA] = @TargetId OR [MarkerIdB] = @TargetId",
+            new { TargetId = targetId, cancellationToken })).ToList();
+
+        var dismissedSet = new HashSet<(int A, int B)>(dismissedRows.Count);
+        foreach (var row in dismissedRows)
+        {
+            dismissedSet.Add(DuplicateDetectionEngine.CanonicalPair(row.MarkerIdA, row.MarkerIdB));
+        }
+
+        var candidates = DuplicateDetectionEngine.FindCandidatesForMarker(
+            targetId: targetId,
+            targetName: name ?? string.Empty,
+            targetDescription: description ?? string.Empty,
+            targetLatitude: latitude,
+            targetLongitude: longitude,
+            approvedMarkers: approved,
+            dismissedPairs: dismissedSet,
+            ocrText: ocrText,
+            maxProximityMeters: 300.0,
+            maxResults: 6);
+
+        var nearbyMarkers = approved
+            .Where(m => Math.Abs((double)m.Latitude - latitude) <= 0.08
+                        && Math.Abs((double)m.Longitude - longitude) <= 0.08)
+            .OrderBy(m => DuplicateDetectionEngine.DistanceMeters(
+                latitude, longitude, (double)m.Latitude, (double)m.Longitude))
+            .Take(40)
+            .ToList();
+
+        if (candidates.Count > 0)
+        {
+            var candidateIds = candidates.Select(c => c.Marker.Id).Distinct().ToArray();
+            var photos = (await connection.QueryAsync<MarkerPhotoDto>(
+                @"
+                    SELECT [FileGuid], [MarkerId]
+                    FROM [dbo].[MarkerPhotos]
+                    WHERE [MarkerId] IN @MarkerIds
+                    ORDER BY [Id]",
+                new { MarkerIds = candidateIds, cancellationToken })).ToLookup(p => p.MarkerId);
+
+            foreach (var candidate in candidates)
+            {
+                candidate.Marker.Photos = photos[candidate.Marker.Id].ToList();
+            }
+        }
+
+        return new MarkerDuplicateCheckResponseDto
+        {
+            Candidates = candidates,
+            NearbyMarkers = nearbyMarkers,
+        };
+    }
+
+    public async Task<int> DismissDuplicatesAsync(
+        IReadOnlyList<int>? markerIds,
+        Guid dismissedByUserId,
+        int? anchorMarkerId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (markerIds is null)
+        {
+            return -1;
+        }
+
+        var distinct = markerIds
+            .Where(id => id > 0)
+            .Distinct()
+            .OrderBy(id => id)
+            .ToList();
+
+        if (anchorMarkerId.HasValue)
+        {
+            var anchor = anchorMarkerId.Value;
+            if (anchor <= 0) return -1;
+            var others = distinct.Where(id => id != anchor).ToList();
+            if (others.Count < 1 || others.Count > 24) return -1;
+
+            var allRequested = others.Append(anchor).Distinct().OrderBy(id => id).ToArray();
+            await using var anchorConn = GetConnection();
+            await anchorConn.OpenAsync(cancellationToken);
+            await using var anchorTx = await anchorConn.BeginTransactionAsync(cancellationToken);
+
+            try
+            {
+                var existingIds = (await anchorConn.QueryAsync<int>(
+                    "SELECT [Id] FROM [dbo].[Marker] WHERE [Id] IN @Ids",
+                    new { Ids = allRequested, cancellationToken }, anchorTx)).ToHashSet();
+
+                if (!existingIds.Contains(anchor))
+                {
+                    await anchorTx.RollbackAsync(cancellationToken);
+                    return 0;
+                }
+
+                var validOthers = others.Where(existingIds.Contains).ToList();
+                if (validOthers.Count == 0)
+                {
+                    await anchorTx.RollbackAsync(cancellationToken);
+                    return 0;
+                }
+
+                var count = 0;
+                foreach (var otherId in validOthers)
+                {
+                    var (idA, idB) = DuplicateDetectionEngine.CanonicalPair(anchor, otherId);
+                    await anchorConn.ExecuteAsync(
+                        @"
+                            IF NOT EXISTS (
+                                SELECT 1 FROM [dbo].[MarkerDuplicateDismissals]
+                                WHERE [MarkerIdA] = @IdA AND [MarkerIdB] = @IdB
+                            )
+                            BEGIN
+                                INSERT INTO [dbo].[MarkerDuplicateDismissals] ([MarkerIdA], [MarkerIdB], [DismissedByUserId], [CreatedAt])
+                                VALUES (@IdA, @IdB, @UserId, SYSUTCDATETIME())
+                            END",
+                        new { IdA = idA, IdB = idB, UserId = dismissedByUserId, cancellationToken },
+                        anchorTx);
+                    count++;
+                }
+
+                await anchorTx.CommitAsync(cancellationToken);
+                return count;
+            }
+            catch
+            {
+                await anchorTx.RollbackAsync(cancellationToken);
+                throw;
+            }
+        }
+
+        if (distinct.Count < 2 || distinct.Count > 25)
+        {
+            return -1;
+        }
+
+        await using var connection = GetConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        try
+        {
+            var existingIds = (await connection.QueryAsync<int>(
+                "SELECT [Id] FROM [dbo].[Marker] WHERE [Id] IN @Ids",
+                new { Ids = distinct.ToArray(), cancellationToken }, transaction)).ToHashSet();
+
+            var valid = distinct.Where(existingIds.Contains).ToList();
+            if (valid.Count < 2)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return 0;
+            }
+
+            var insertedOrConfirmed = 0;
+            for (var i = 0; i < valid.Count; i++)
+            {
+                for (var j = i + 1; j < valid.Count; j++)
+                {
+                    var (idA, idB) = DuplicateDetectionEngine.CanonicalPair(valid[i], valid[j]);
+                    await connection.ExecuteAsync(
+                        @"
+                            IF NOT EXISTS (
+                                SELECT 1 FROM [dbo].[MarkerDuplicateDismissals]
+                                WHERE [MarkerIdA] = @IdA AND [MarkerIdB] = @IdB
+                            )
+                            BEGIN
+                                INSERT INTO [dbo].[MarkerDuplicateDismissals] ([MarkerIdA], [MarkerIdB], [DismissedByUserId], [CreatedAt])
+                                VALUES (@IdA, @IdB, @UserId, SYSUTCDATETIME())
+                            END",
+                        new { IdA = idA, IdB = idB, UserId = dismissedByUserId, cancellationToken },
+                        transaction);
+                    insertedOrConfirmed++;
+                }
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return insertedOrConfirmed;
+        }
+        catch
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<bool> RestoreDismissedDuplicateAsync(
+        int markerIdA,
+        int markerIdB,
+        CancellationToken cancellationToken = default)
+    {
+        if (markerIdA <= 0 || markerIdB <= 0 || markerIdA == markerIdB)
+        {
+            return false;
+        }
+
+        var (idA, idB) = DuplicateDetectionEngine.CanonicalPair(markerIdA, markerIdB);
+        await using var connection = GetConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        var affected = await connection.ExecuteAsync(
+            "DELETE FROM [dbo].[MarkerDuplicateDismissals] WHERE [MarkerIdA] = @IdA AND [MarkerIdB] = @IdB",
+            new { IdA = idA, IdB = idB, cancellationToken });
+
+        return affected > 0;
+    }
+
+    public async Task<MergeMarkersResult> MergeMarkersAsync(
+        MergeMarkersCommand cmd,
+        ImageStorageService? imageStorageService,
+        CancellationToken cancellationToken = default)
+    {
+        if (cmd.TargetMarkerId <= 0 || cmd.SourceMarkerId <= 0 || cmd.TargetMarkerId == cmd.SourceMarkerId)
+        {
+            return new MergeMarkersResult
+            {
+                Status = MergeMarkersStatus.InvalidRequest,
+                ErrorMessage = "Target and source markers must be two distinct valid markers.",
+            };
+        }
+
+        if (string.IsNullOrWhiteSpace(cmd.Name))
+        {
+            return new MergeMarkersResult
+            {
+                Status = MergeMarkersStatus.InvalidRequest,
+                ErrorMessage = "Merged marker name is required.",
+            };
+        }
+
+        var trimmedName = cmd.Name.Trim();
+        if (trimmedName.Length > 256)
+        {
+            return new MergeMarkersResult
+            {
+                Status = MergeMarkersStatus.InvalidRequest,
+                ErrorMessage = "Merged marker name cannot exceed 256 characters.",
+            };
+        }
+
+        var trimmedDescription = (cmd.Description ?? string.Empty).Trim();
+
+        if (cmd.Latitude < -90m || cmd.Latitude > 90m || cmd.Longitude < -180m || cmd.Longitude > 180m)
+        {
+            return new MergeMarkersResult
+            {
+                Status = MergeMarkersStatus.InvalidRequest,
+                ErrorMessage = "Invalid marker coordinates.",
+            };
+        }
+
+        var safeToDeleteBlobs = new List<Guid>();
+        MarkerDto? mergedMarker = null;
+
+        await using var connection = GetConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        try
+        {
+            // Acquire row locks in ascending ID order so opposite concurrent merges (A->B and B->A) never deadlock.
+            var (minLockId, maxLockId) = DuplicateDetectionEngine.CanonicalPair(cmd.TargetMarkerId, cmd.SourceMarkerId);
+            var bothMarkers = (await connection.QueryAsync<MarkerDto>(
+                @"
+                    SELECT [Id]
+                        ,COALESCE([Name], '') AS [Name]
+                        ,COALESCE([Description], '') AS [Description]
+                        ,[Location].[Lat] AS [Latitude]
+                        ,[Location].[Long] AS [Longitude]
+                        ,[ImageFileName]
+                        ,[IsApproved]
+                        ,[CreatedTimestamp]
+                        ,[Type]
+                    FROM [dbo].[Marker] WITH (UPDLOCK, HOLDLOCK)
+                    WHERE [Id] IN (@MinId, @MaxId)
+                    ORDER BY [Id]",
+                new { MinId = minLockId, MaxId = maxLockId, cancellationToken },
+                transaction)).ToList();
+
+            var target = bothMarkers.FirstOrDefault(m => m.Id == cmd.TargetMarkerId);
+            var source = bothMarkers.FirstOrDefault(m => m.Id == cmd.SourceMarkerId);
+            if (target is null || source is null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return new MergeMarkersResult
+                {
+                    Status = MergeMarkersStatus.NotFound,
+                    ErrorMessage = "One or both markers no longer exist.",
+                };
+            }
+
+            var existingPhotos = (await connection.QueryAsync<MarkerPhotoDto>(
+                @"
+                    SELECT [FileGuid], [MarkerId]
+                    FROM [dbo].[MarkerPhotos]
+                    WHERE [MarkerId] IN @Ids
+                    ORDER BY [Id]",
+                new { Ids = new[] { cmd.TargetMarkerId, cmd.SourceMarkerId }, cancellationToken },
+                transaction)).ToList();
+
+            // Gather every photo GUID legitimately owned by either marker (MarkerPhotos + legacy ImageFileName)
+            var ownedGuids = new HashSet<Guid>();
+            foreach (var photo in existingPhotos)
+            {
+                if (TryParsePhotoGuid(photo.FileGuid, out var parsed))
+                {
+                    ownedGuids.Add(parsed);
+                }
+            }
+            foreach (var legacy in new[] { target.ImageFileName, source.ImageFileName })
+            {
+                if (TryParsePhotoGuid(legacy, out var parsed))
+                {
+                    ownedGuids.Add(parsed);
+                }
+            }
+
+            // Build ordered deduplicated list of kept photo GUIDs restricted strictly to ownedGuids
+            var keptGuids = new List<Guid>();
+            var keptSet = new HashSet<Guid>();
+            foreach (var raw in cmd.KeepPhotoGuids ?? new List<string>())
+            {
+                if (TryParsePhotoGuid(raw, out var parsed) && ownedGuids.Contains(parsed) && keptSet.Add(parsed))
+                {
+                    keptGuids.Add(parsed);
+                }
+            }
+
+            // Put PrimaryPhotoGuid first if it is in the kept list
+            if (TryParsePhotoGuid(cmd.PrimaryPhotoGuid, out var primaryGuid) && keptSet.Contains(primaryGuid))
+            {
+                keptGuids.Remove(primaryGuid);
+                keptGuids.Insert(0, primaryGuid);
+            }
+
+            if (keptGuids.Count > 10)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return new MergeMarkersResult
+                {
+                    Status = MergeMarkersStatus.InvalidRequest,
+                    ErrorMessage = "A marker cannot keep more than 10 photos.",
+                };
+            }
+
+            var droppedGuids = ownedGuids.Where(g => !keptSet.Contains(g)).ToList();
+
+            // Re-sync MarkerPhotos for both markers in exact desired order (primary first!)
+            await connection.ExecuteAsync(
+                "DELETE FROM [dbo].[MarkerPhotos] WHERE [MarkerId] IN @Ids",
+                new { Ids = new[] { cmd.TargetMarkerId, cmd.SourceMarkerId }, cancellationToken },
+                transaction);
+
+            foreach (var guid in keptGuids)
+            {
+                var guidStr = guid.ToString("D");
+                await connection.ExecuteAsync(
+                    @"
+                        IF NOT EXISTS (SELECT 1 FROM [dbo].[MarkerPhotos] WHERE LOWER([FileGuid]) = @GuidStr)
+                        BEGIN
+                            INSERT INTO [dbo].[MarkerPhotos] ([FileGuid], [MarkerId])
+                            VALUES (@GuidStr, @TargetId)
+                        END",
+                    new { GuidStr = guidStr, TargetId = cmd.TargetMarkerId, cancellationToken },
+                    transaction);
+            }
+
+            string? newImageFileName = keptGuids.Count > 0 ? $"{keptGuids[0]:D}.png" : null;
+
+            // Update surviving target marker
+            await connection.ExecuteAsync(
+                @"
+                    UPDATE [dbo].[Marker]
+                    SET [Name] = @Name,
+                        [Description] = @Description,
+                        [Location] = GEOGRAPHY::Point(@Latitude, @Longitude, 4326),
+                        [Type] = @Type,
+                        [IsApproved] = @IsApproved,
+                        [ImageFileName] = @ImageFileName
+                    WHERE [Id] = @TargetId",
+                new
+                {
+                    Name = trimmedName,
+                    Description = trimmedDescription,
+                    Latitude = cmd.Latitude,
+                    Longitude = cmd.Longitude,
+                    Type = cmd.Type.ToString(),
+                    IsApproved = cmd.IsApproved,
+                    ImageFileName = newImageFileName,
+                    TargetId = cmd.TargetMarkerId,
+                    cancellationToken,
+                },
+                transaction);
+
+            // Transfer any user reports from source -> target
+            await connection.ExecuteAsync(
+                "UPDATE [dbo].[MarkerReports] SET [MarkerId] = @TargetId WHERE [MarkerId] = @SourceId",
+                new { TargetId = cmd.TargetMarkerId, SourceId = cmd.SourceMarkerId, cancellationToken },
+                transaction);
+
+            // Re-point any duplicate dismissals referencing source -> target (skipping self/existing)
+            var sourceDismissals = (await connection.QueryAsync<DismissedPairRow>(
+                @"
+                    SELECT [MarkerIdA], [MarkerIdB]
+                    FROM [dbo].[MarkerDuplicateDismissals]
+                    WHERE [MarkerIdA] = @SourceId OR [MarkerIdB] = @SourceId",
+                new { SourceId = cmd.SourceMarkerId, cancellationToken },
+                transaction)).ToList();
+
+            foreach (var row in sourceDismissals)
+            {
+                var otherId = row.MarkerIdA == cmd.SourceMarkerId ? row.MarkerIdB : row.MarkerIdA;
+                if (otherId == cmd.TargetMarkerId) continue;
+                var (idA, idB) = DuplicateDetectionEngine.CanonicalPair(cmd.TargetMarkerId, otherId);
+                await connection.ExecuteAsync(
+                    @"
+                        IF NOT EXISTS (
+                            SELECT 1 FROM [dbo].[MarkerDuplicateDismissals]
+                            WHERE [MarkerIdA] = @IdA AND [MarkerIdB] = @IdB
+                        )
+                        BEGIN
+                            INSERT INTO [dbo].[MarkerDuplicateDismissals] ([MarkerIdA], [MarkerIdB], [CreatedAt])
+                            VALUES (@IdA, @IdB, SYSUTCDATETIME())
+                        END",
+                    new { IdA = idA, IdB = idB, cancellationToken },
+                    transaction);
+            }
+
+            await connection.ExecuteAsync(
+                "DELETE FROM [dbo].[MarkerDuplicateDismissals] WHERE [MarkerIdA] = @SourceId OR [MarkerIdB] = @SourceId",
+                new { SourceId = cmd.SourceMarkerId, cancellationToken },
+                transaction);
+
+            // Revoke OTPs for BOTH target and source markers (matches moderator edit/approve behavior)
+            await authService.RevokeOtpsForMarkerAsync(cmd.TargetMarkerId, transaction);
+            await authService.RevokeOtpsForMarkerAsync(cmd.SourceMarkerId, transaction);
+
+            await connection.ExecuteAsync(
+                "DELETE FROM [dbo].[Marker] WHERE [Id] = @SourceId",
+                new { SourceId = cmd.SourceMarkerId, cancellationToken },
+                transaction);
+
+            // Only delete dropped blobs that are no longer referenced by any remaining marker
+            foreach (var guid in droppedGuids)
+            {
+                var forms = new[] { guid.ToString("D"), $"{guid:D}.png", guid.ToString("N") };
+                var stillReferenced = await connection.ExecuteScalarAsync<int>(
+                    @"
+                        SELECT CASE
+                            WHEN EXISTS (SELECT 1 FROM [dbo].[MarkerPhotos] WHERE [FileGuid] IN @Forms)
+                              OR EXISTS (SELECT 1 FROM [dbo].[Marker] WHERE [ImageFileName] IN @Forms)
+                            THEN 1 ELSE 0
+                        END",
+                    new { Forms = forms, cancellationToken }, transaction) == 1;
+
+                if (!stillReferenced)
+                {
+                    safeToDeleteBlobs.Add(guid);
+                }
+            }
+
+            mergedMarker = await connection.QuerySingleAsync<MarkerDto>(
+                @"
+                    SELECT [Id]
+                        ,COALESCE([Name], '') AS [Name]
+                        ,COALESCE([Description], '') AS [Description]
+                        ,[Location].[Lat] AS [Latitude]
+                        ,[Location].[Long] AS [Longitude]
+                        ,[ImageFileName]
+                        ,[IsApproved]
+                        ,[CreatedTimestamp]
+                        ,[Type]
+                    FROM [dbo].[Marker]
+                    WHERE [Id] = @TargetId",
+                new { TargetId = cmd.TargetMarkerId, cancellationToken },
+                transaction);
+
+            mergedMarker.Photos = (await connection.QueryAsync<MarkerPhotoDto>(
+                @"
+                    SELECT [FileGuid], [MarkerId]
+                    FROM [dbo].[MarkerPhotos]
+                    WHERE [MarkerId] = @TargetId
+                    ORDER BY [Id]",
+                new { TargetId = cmd.TargetMarkerId, cancellationToken },
+                transaction)).ToList();
+
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw;
+        }
+
+        if (imageStorageService is not null)
+        {
+            foreach (var guid in safeToDeleteBlobs)
+            {
+                try
+                {
+                    await imageStorageService.Delete(guid);
+                }
+                catch
+                {
+                    // Best-effort blob cleanup after DB merge succeeds.
+                }
+            }
+        }
+
+        return new MergeMarkersResult
+        {
+            Status = MergeMarkersStatus.Success,
+            MergedMarker = mergedMarker,
+        };
+    }
+
+    private static bool TryParsePhotoGuid(string? raw, out Guid parsed)
+    {
+        parsed = Guid.Empty;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var trimmed = raw.Trim();
+        if (trimmed.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^4];
+        }
+        return Guid.TryParse(trimmed, out parsed);
     }
 }

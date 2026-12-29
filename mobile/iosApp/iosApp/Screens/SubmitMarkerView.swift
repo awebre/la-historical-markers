@@ -486,6 +486,16 @@ struct SubmitMarkerView: View {
     @State private var showCancelConfirm = false
     @State private var coordinateFocusTask: Task<Void, Never>? = nil
 
+    // On-device photo auto-fill (runs on full-res local photo)
+    @State private var scannedPhotoId: String? = nil
+    @State private var isReadingPhoto = false
+    @State private var photoAutoFillSkipped = false
+    @State private var filledFromPhoto = false
+    @State private var photoSuggestion: (title: String, description: String)? = nil
+    @State private var preFillSnapshot: (name: String, description: String) = ("", "")
+    @State private var lastAutoFilledValues: (name: String, description: String)? = nil
+    @State private var photoScanTask: Task<Void, Never>? = nil
+
     private static let confirmZoomDelta: Double = 0.003
 
     private var hasNameAndDescription: Bool {
@@ -570,6 +580,35 @@ struct SubmitMarkerView: View {
                 let fallback = locationManager.currentLocation ?? Locations.shared.center
                 location = fallback
             }
+        }
+        .onChange(of: photoStore.photos.first?.id) { _, newId in
+            handleFirstPhotoChanged(newId: newId)
+        }
+        .onChange(of: photoStore.photos.first?.image != nil) { _, hasImage in
+            if hasImage {
+                maybeStartPhotoAutoFill()
+            }
+        }
+        .onChange(of: name) { _, newValue in
+            if isReadingPhoto && !newValue.isEmpty {
+                photoAutoFillSkipped = true
+            }
+            if filledFromPhoto, let filled = lastAutoFilledValues,
+               newValue != filled.name && descriptionText != filled.description {
+                filledFromPhoto = false
+            }
+        }
+        .onChange(of: descriptionText) { _, newValue in
+            if isReadingPhoto && !newValue.isEmpty {
+                photoAutoFillSkipped = true
+            }
+            if filledFromPhoto, let filled = lastAutoFilledValues,
+               name != filled.name && newValue != filled.description {
+                filledFromPhoto = false
+            }
+        }
+        .onDisappear {
+            photoScanTask?.cancel()
         }
         .alert("Confirm", isPresented: $showCancelConfirm) {
             Button("No", role: .cancel) {}
@@ -668,6 +707,8 @@ struct SubmitMarkerView: View {
                 .font(.system(size: 14))
                 .foregroundColor(LahmColors.textSecondary)
 
+            photoAutoFillBanner
+
             MarkerTypeSelector(selectedType: $markerType)
 
             FormGroup(
@@ -746,6 +787,8 @@ struct SubmitMarkerView: View {
                 .frame(maxWidth: .infinity)
 
             if location != nil {
+                photoAutoFillBanner
+
                 MarkerTypeSelector(selectedType: $markerType, disabled: isSubmitting)
 
                 FormGroup(
@@ -781,6 +824,186 @@ struct SubmitMarkerView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.top, 6)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var photoAutoFillBanner: some View {
+        if isReadingPhoto && !photoAutoFillSkipped {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .scaleEffect(0.8)
+                    .tint(LahmColors.primary)
+                Text("Reading photo...")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(LahmColors.textPrimary)
+                Spacer()
+                Button("Skip") {
+                    photoAutoFillSkipped = true
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(LahmColors.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(LahmColors.lightBackground, in: Capsule())
+                .overlay(Capsule().strokeBorder(LahmColors.separator, lineWidth: 1))
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(LahmColors.separator, lineWidth: 1)
+            )
+        } else if filledFromPhoto {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(LahmColors.primary)
+                Text("Filled from photo")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(LahmColors.primary)
+                Spacer()
+                Button("Undo") {
+                    if let filled = lastAutoFilledValues {
+                        if name == filled.name {
+                            name = preFillSnapshot.name
+                        }
+                        if descriptionText == filled.description {
+                            descriptionText = preFillSnapshot.description
+                        }
+                    } else {
+                        name = preFillSnapshot.name
+                        descriptionText = preFillSnapshot.description
+                    }
+                    lastAutoFilledValues = nil
+                    filledFromPhoto = false
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(LahmColors.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(LahmColors.lightBackground, in: Capsule())
+                .overlay(Capsule().strokeBorder(LahmColors.separator, lineWidth: 1))
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(LahmColors.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(LahmColors.accent.opacity(0.45), lineWidth: 1)
+            )
+        } else if let suggestion = photoSuggestion {
+            HStack {
+                Button {
+                    preFillSnapshot = (name, descriptionText)
+                    let appliedName = suggestion.title.isEmpty ? name : suggestion.title
+                    let appliedDesc = suggestion.description.isEmpty ? descriptionText : suggestion.description
+                    name = appliedName
+                    descriptionText = appliedDesc
+                    lastAutoFilledValues = (appliedName, appliedDesc)
+                    filledFromPhoto = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Fill from photo")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundColor(LahmColors.primary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(LahmColors.surfaceSecondary, in: Capsule())
+                    .overlay(Capsule().strokeBorder(LahmColors.separator, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+        }
+    }
+
+    private func handleFirstPhotoChanged(newId: String?) {
+        if newId != scannedPhotoId {
+            photoScanTask?.cancel()
+            isReadingPhoto = false
+            photoSuggestion = nil
+            photoAutoFillSkipped = false
+            if filledFromPhoto, let filled = lastAutoFilledValues {
+                if name == filled.name {
+                    name = preFillSnapshot.name
+                }
+                if descriptionText == filled.description {
+                    descriptionText = preFillSnapshot.description
+                }
+            }
+            filledFromPhoto = false
+            lastAutoFilledValues = nil
+            scannedPhotoId = nil
+        }
+        if newId != nil {
+            maybeStartPhotoAutoFill()
+        }
+    }
+
+    private func maybeStartPhotoAutoFill() {
+        guard let first = photoStore.photos.first,
+              let image = first.image,
+              scannedPhotoId != first.id else {
+            return
+        }
+        let targetPhotoId = first.id
+        scannedPhotoId = targetPhotoId
+        photoAutoFillSkipped = false
+        isReadingPhoto = true
+        photoScanTask?.cancel()
+        photoScanTask = Task {
+            defer {
+                if scannedPhotoId == targetPhotoId {
+                    isReadingPhoto = false
+                }
+            }
+            guard let ocr = try? await OnDeviceIntelligence.extractPlaqueText(from: image),
+                  !Task.isCancelled,
+                  scannedPhotoId == targetPhotoId else {
+                return
+            }
+            let rawTrimmed = ocr.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawTrimmed.isEmpty else {
+                photoSuggestion = nil
+                return
+            }
+
+            let cleaned: (title: String, description: String)? = await withTaskGroup(of: (String, String)?.self) { group in
+                group.addTask {
+                    await OnDeviceIntelligence.cleanPlaqueOcrText(rawTrimmed)
+                }
+                group.addTask {
+                    try? await Task.sleep(for: .seconds(5))
+                    return nil
+                }
+                let firstResult = await group.next() ?? nil
+                group.cancelAll()
+                return firstResult
+            }
+
+            guard !Task.isCancelled, scannedPhotoId == targetPhotoId else { return }
+            let suggestedTitle = (cleaned?.title.isEmpty == false ? cleaned?.title : nil) ?? ocr.suggestedTitle
+            let suggestedDesc = (cleaned?.description.isEmpty == false ? cleaned?.description : nil)
+                ?? (ocr.suggestedDescription.isEmpty ? rawTrimmed : ocr.suggestedDescription)
+
+            photoSuggestion = (suggestedTitle, suggestedDesc)
+
+            let nameEmpty = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let descEmpty = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if !photoAutoFillSkipped && nameEmpty && descEmpty {
+                preFillSnapshot = (name, descriptionText)
+                name = suggestedTitle
+                descriptionText = suggestedDesc
+                lastAutoFilledValues = (suggestedTitle, suggestedDesc)
+                filledFromPhoto = true
             }
         }
     }

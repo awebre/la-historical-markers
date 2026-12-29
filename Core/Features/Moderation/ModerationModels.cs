@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using LaHistoricalMarkers.Core.Features.Markers;
 
 namespace LaHistoricalMarkers.Core.Features.Moderation;
 
@@ -22,4 +24,72 @@ public sealed class FeedbackItemDto
     public bool IsReviewed { get; set; }
     public DateTimeOffset? ReviewedAt { get; set; }
     public Guid? ReviewedByUserId { get; set; }
+}
+
+public sealed class DuplicatePairDto
+{
+    public MarkerDto First { get; set; } = new();
+    public MarkerDto Second { get; set; } = new();
+    public double DistanceMeters { get; set; }
+    public double NameSimilarity { get; set; }
+    public double DescriptionSimilarity { get; set; }
+    public string Confidence { get; set; } = "LOW";
+    public string Reason { get; set; } = string.Empty;
+    public bool IsDismissed { get; set; }
+}
+
+public sealed class DuplicateAuditResponseDto
+{
+    public int ScannedCount { get; set; }
+    public List<DuplicatePairDto> Pairs { get; set; } = new();
+}
+
+public sealed class DuplicateCandidateDto
+{
+    public MarkerDto Marker { get; set; } = new();
+    public double DistanceMeters { get; set; }
+    public double NameSimilarity { get; set; }
+    public double TextSimilarity { get; set; }
+    public string Confidence { get; set; } = "LOW";
+    public string Reason { get; set; } = string.Empty;
+}
+
+public sealed class MarkerDuplicateCheckResponseDto
+{
+    public List<DuplicateCandidateDto> Candidates { get; set; } = new();
+    public List<MarkerDto> NearbyMarkers { get; set; } = new();
+}
+
+public sealed class DismissedPairRow
+{
+    public int MarkerIdA { get; set; }
+    public int MarkerIdB { get; set; }
+}
+
+public sealed class MergeMarkersCommand
+{
+    public int TargetMarkerId { get; set; }
+    public int SourceMarkerId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
+    public decimal Latitude { get; set; }
+    public decimal Longitude { get; set; }
+    public MarkerType Type { get; set; } = MarkerType.Official;
+    public bool IsApproved { get; set; } = true;
+    public List<string> KeepPhotoGuids { get; set; } = new();
+    public string? PrimaryPhotoGuid { get; set; }
+}
+
+public enum MergeMarkersStatus
+{
+    Success,
+    NotFound,
+    InvalidRequest,
+}
+
+public sealed class MergeMarkersResult
+{
+    public MergeMarkersStatus Status { get; set; }
+    public string? ErrorMessage { get; set; }
+    public MarkerDto? MergedMarker { get; set; }
 }

@@ -49,7 +49,10 @@ class TermsRepository(private val store: KeyValueStore) {
 
 class SavedMarkersRepository(
     private val store: KeyValueStore,
-    private val json: Json = Json { ignoreUnknownKeys = true },
+    private val json: Json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    },
 ) {
     companion object {
         const val KEY_SAVED_MARKERS = "SAVED_MARKERS"
