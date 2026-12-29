@@ -33,13 +33,16 @@ public class MarkersService : BaseSqlService
         //deltas map to 1 degree and represent the total number of degree from edge to edge
         //so we can calculate the lat/long of various edges by adding/subtracting half the delta
         //Note: this is an assumption that SEEMS to work - it may need re-evaluation
-        var longitudeDelta = region.LongitudeDelta;
-        var latitudeDelta = region.LongitudeDelta;
+        var longitudeDelta = Math.Clamp(region.LongitudeDelta, 0.0001m, 170m);
+        var latitudeDelta = Math.Clamp(
+            region.LatitudeDelta > 0 ? region.LatitudeDelta : longitudeDelta,
+            0.0001m,
+            170m);
 
-        var topLat = (latitude + latitudeDelta / 2).ToString();
-        var bottomLat = (latitude - latitudeDelta / 2).ToString();
-        var leftLong = (longitude - longitudeDelta / 2).ToString();
-        var rightLong = (longitude + longitudeDelta / 2).ToString();
+        var topLat = Math.Clamp(latitude + latitudeDelta / 2, -89.9m, 89.9m).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var bottomLat = Math.Clamp(latitude - latitudeDelta / 2, -89.9m, 89.9m).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var leftLong = Math.Clamp(longitude - longitudeDelta / 2, -179.9m, 179.9m).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var rightLong = Math.Clamp(longitude + longitudeDelta / 2, -179.9m, 179.9m).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
         //user lat/long are used to calculate distance
         //if no user lat/long is supplied, we'll use the center of the map

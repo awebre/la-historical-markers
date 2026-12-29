@@ -297,6 +297,28 @@ resource apiApp 'Microsoft.App/containerApps@2025-01-01' = if (!migrationOnly) {
       scale: {
         minReplicas: 0
         maxReplicas: 1
+        rules: [
+          {
+            name: 'http-scaling'
+            http: {
+              metadata: {
+                concurrentRequests: '10'
+              }
+            }
+          }
+          {
+            name: 'daytime-warm'
+            custom: {
+              type: 'cron'
+              metadata: {
+                timezone: 'America/Chicago'
+                start: '0 9 * * *'
+                end: '0 16 * * *'
+                desiredReplicas: '1'
+              }
+            }
+          }
+        ]
       }
     }
   }

@@ -41,14 +41,16 @@ public class GetMarkersByRegionRequestHandler : IRequestHandler<GetMarkersByRegi
 
         //deltas map to 1 degree and represent the total number of degree from edge to edge
         //so we can calculate the lat/long of various edges by adding/subtracting half the delta
-        //Note: this is an assumption that SEEMS to work - it may need re-evaluation
-        var longitudeDelta = request.Region.LongitudeDelta;
-        var latitudeDelta = request.Region.LongitudeDelta;
+        var longitudeDelta = Math.Clamp(request.Region.LongitudeDelta, 0.0001m, 170m);
+        var latitudeDelta = Math.Clamp(
+            request.Region.LatitudeDelta > 0 ? request.Region.LatitudeDelta : longitudeDelta,
+            0.0001m,
+            170m);
 
-        var topLat = (latitude + latitudeDelta / 2).ToString(CultureInfo.InvariantCulture);
-        var bottomLat = (latitude - latitudeDelta / 2).ToString(CultureInfo.InvariantCulture);
-        var leftLong = (longitude - longitudeDelta / 2).ToString(CultureInfo.InvariantCulture);
-        var rightLong = (longitude + longitudeDelta / 2).ToString(CultureInfo.InvariantCulture);
+        var topLat = Math.Clamp(latitude + latitudeDelta / 2, -89.9m, 89.9m).ToString(CultureInfo.InvariantCulture);
+        var bottomLat = Math.Clamp(latitude - latitudeDelta / 2, -89.9m, 89.9m).ToString(CultureInfo.InvariantCulture);
+        var leftLong = Math.Clamp(longitude - longitudeDelta / 2, -179.9m, 179.9m).ToString(CultureInfo.InvariantCulture);
+        var rightLong = Math.Clamp(longitude + longitudeDelta / 2, -179.9m, 179.9m).ToString(CultureInfo.InvariantCulture);
 
         //user lat/long are used to calculate distance
         //if no user lat/long is supplied, we'll use the center of the map
