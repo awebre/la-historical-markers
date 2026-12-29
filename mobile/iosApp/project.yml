@@ -63,7 +63,7 @@ targets:
         API_URL: "http://localhost:5295"
         PHOTOS_URL: "http://localhost:10000/devstoreaccount1/marker-photos"
         WEBSITE_URL: "https://lahistoricalmarkers.com"
-        PRIVACY_POLICY_URL: "https://www.termsfeed.com/live/306db7ec-6f34-4f1d-a1c8-c80b66986e01"
+        PRIVACY_POLICY_URL: "https://lahistoricalmarkers.com/privacy-policy/"
         GITHUB_URL: "https://github.com/awebre/la-historical-markers"
         FRAMEWORK_SEARCH_PATHS:
           - $(inherited)

@@ -571,7 +571,7 @@ struct FormGroup: View {
                         .disabled(disabled)
                         .font(.system(size: 15))
                         .foregroundColor(LahmColors.textPrimary)
-                        .frame(minHeight: 108)
+                        .frame(height: 148)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
                         .modifier(OptionalTestId(testId: testId))
@@ -1148,26 +1148,51 @@ struct RemoteOrLocalImagePreview: View {
             }
         }
         .fullScreenCover(isPresented: $showFullScreen) {
-            ZStack(alignment: .topTrailing) {
-                Color.black.ignoresSafeArea()
-                if let img = activeImage {
-                    LiveTextImageView(image: img, contentMode: .scaleAspectFit)
-                        .ignoresSafeArea()
-                }
-                Button {
-                    showFullScreen = false
-                } label: {
+            FullScreenPhotoViewer(image: activeImage) {
+                showFullScreen = false
+            }
+        }
+    }
+}
+
+private struct FullScreenPhotoViewer: View {
+    let image: UIImage?
+    let onDismiss: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private func close() {
+        onDismiss()
+        dismiss()
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if let image {
+                LiveTextImageView(image: image, contentMode: .scaleAspectFit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack {
+                Spacer()
+                Button(action: close) {
                     Image(systemName: "xmark")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(.white)
                         .frame(width: 44, height: 44)
-                        .lahmGlassCircle(tint: Color.black.opacity(0.45), interactive: true)
+                        .lahmGlassCircle(tint: Color.black.opacity(0.55), interactive: true)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Close")
                 .accessibilityIdentifier(TestIds.shared.PHOTO_FULLSCREEN_CLOSE)
-                .padding(.top, 56)
-                .padding(.trailing, 18)
             }
+            .padding(.horizontal, 18)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
+            .background(Color.black)
         }
     }
 }

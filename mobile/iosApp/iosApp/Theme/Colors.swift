@@ -45,7 +45,7 @@ enum LahmColors {
     static let plaqueBronzeFill = Color.adaptive(light: 0x432812, dark: 0x56351A)
     static let plaqueCypressFill = Color.adaptive(light: 0x1E6B3A, dark: 0x247A44)
     static let plaqueBrassRim = Color.adaptive(light: 0xD4AA63, dark: 0xE6C27A)
-    static let plaqueHeaderBar = Color.adaptive(light: 0x432812, dark: 0x2A1B10)
+    static let plaqueHeaderBar = Color.adaptive(light: 0x432812, dark: 0x17120D)
 
     static func markerColor(_ type: MarkerType) -> Color {
         switch type {

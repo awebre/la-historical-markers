@@ -78,6 +78,8 @@ export const TestIds = {
   ADMIN_APPROVED_SWITCH: 'admin_approved_switch',
   ADMIN_SUBMIT_BUTTON: 'admin_submit_button',
   ADMIN_ERROR_ALERT: 'admin_error_alert',
+  ADMIN_DUPLICATE_CARD: 'admin_duplicate_card',
+  ADMIN_SCAN_TEXT_BUTTON: 'admin_scan_text_button',
 
   // Auth & Account
   MORE_ACCOUNT_ROW: 'more_account_row',
@@ -93,6 +95,7 @@ export const TestIds = {
   // Moderation
   MODERATION_DASHBOARD_BUTTON: 'moderation_dashboard_button',
   MODERATION_TAB_PENDING: 'moderation_tab_pending',
+  MODERATION_TAB_DUPLICATES: 'moderation_tab_duplicates',
   MODERATION_TAB_REPORTS: 'moderation_tab_reports',
   MODERATION_TAB_FEEDBACK: 'moderation_tab_feedback',
   MODERATION_TAB_INVITES: 'moderation_tab_invites',

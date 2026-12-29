@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Build and lint Bicep templates
         env:
@@ -72,7 +72,7 @@ jobs:
       workers-tag: ${{ steps.resolve-tags.outputs.workers-tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -115,7 +115,7 @@ jobs:
           docker push "awebre/lahm-migrator:$GITHUB_SHA"
 
       # Version and publish the API
-      - uses: paulhatch/semantic-version@v5.0.2
+      - uses: paulhatch/semantic-version@v6
         if: steps.changes.outputs.build_api == 'true'
         id: version-api
         with:
@@ -128,7 +128,7 @@ jobs:
 
       - name: Create Version Tag for API
         if: steps.changes.outputs.build_api == 'true'
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             await github.rest.git.createRef({
@@ -145,7 +145,7 @@ jobs:
           docker push awebre/la-historical-markers:${{ steps.version-api.outputs.version }}
 
       # Version and publish the Queue Workers
-      - uses: paulhatch/semantic-version@v5.0.2
+      - uses: paulhatch/semantic-version@v6
         if: steps.changes.outputs.build_workers == 'true'
         id: version-workers
         with:
@@ -158,7 +158,7 @@ jobs:
 
       - name: Create Version Tag for Workers
         if: steps.changes.outputs.build_workers == 'true'
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             await github.rest.git.createRef({
@@ -199,10 +199,10 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Azure Login (Federated OIDC)
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}

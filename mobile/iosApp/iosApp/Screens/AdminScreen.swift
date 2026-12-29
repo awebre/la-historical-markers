@@ -37,10 +37,37 @@ struct AdminScreen: View {
     @State private var suppressCameraTask: Task<Void, Never>? = nil
     @State private var cameraNudgeSign: Double = 1
     @State private var cameraPosition: MapCameraPosition = .region(Locations.shared.defaultRegion.mkRegion)
-    @StateObject private var keyboard = KeyboardObserver()
+
+    // Duplicate detection & on-device OCR / AI
+    @State private var nearbyApprovedMarkers: [MarkerDto] = []
+    @State private var expandedDuplicateId: Int32? = nil
+    @State private var duplicateVerdicts: [Int32: SemanticDuplicateVerdict] = [:]
+    @State private var judgingDuplicateIds: Set<Int32> = []
+    @State private var isScanningOcr = false
+    @State private var ocrError = ""
+    @State private var ocrResult: PlaqueOcrResult? = nil
+    @State private var isCleaningOcrWithAi = false
+    @State private var ocrCleanedWithAi = false
+    @FocusState private var isDescriptionFocused: Bool
+    @State private var descriptionScrollTask: Task<Void, Never>?
 
     private var currentCoordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    private var duplicateCandidates: [DuplicateCandidate] {
+        guard let marker else { return [] }
+        return DuplicateDetector.shared.findCandidatesForMarker(
+            targetId: marker.id,
+            targetName: name,
+            targetDescription: descriptionText,
+            targetLatitude: latitude,
+            targetLongitude: longitude,
+            approvedMarkers: nearbyApprovedMarkers,
+            ocrText: ocrResult?.rawText,
+            maxProximityMeters: 300.0,
+            maxResults: 5
+        )
     }
 
     private var hasMovedPin: Bool {
@@ -53,7 +80,7 @@ struct AdminScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Deep cast-bronze header bar
+            // Deep cast-bronze header bar with always-visible Save action
             ZStack {
                 HStack {
                     Button(action: onDismiss) {
@@ -66,7 +93,27 @@ struct AdminScreen: View {
                         .foregroundColor(LahmColors.lightText)
                     }
                     .buttonStyle(.plain)
+
                     Spacer()
+
+                    let canSave = !isSubmitting && !isDeleting && !isLoading && marker != nil && coordinatesValid
+                    Button {
+                        dismissActiveKeyboard()
+                        Task { await submit() }
+                    } label: {
+                        Text(isSubmitting ? "Saving..." : "Save")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(canSave ? Color(hex: 0x17120D) : LahmColors.lightText.opacity(0.45))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(
+                                canSave ? LahmColors.accent : LahmColors.lightText.opacity(0.16),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSave)
+                    .accessibilityIdentifier(TestIds.shared.ADMIN_SUBMIT_BUTTON)
                 }
 
                 VStack(spacing: 1) {
@@ -79,6 +126,11 @@ struct AdminScreen: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .background(LahmColors.plaqueHeaderBar.ignoresSafeArea(edges: .top))
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(LahmColors.separator)
+                    .frame(height: 0.5)
+            }
 
             if !error.isEmpty {
                 LahmAlert(text: error) {
@@ -90,9 +142,9 @@ struct AdminScreen: View {
                 .accessibilityIdentifier(TestIds.shared.ADMIN_ERROR_ALERT)
             }
 
-            ZStack(alignment: .bottom) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+            ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
                         if isLoading {
                             VStack(spacing: 12) {
                                 ProgressView()
@@ -108,6 +160,14 @@ struct AdminScreen: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 ZStack {
                                     Map(position: $cameraPosition) {
+                                        ForEach(nearbyApprovedMarkers.filter { $0.id != marker.id }, id: \.id) { existing in
+                                            Annotation(existing.name, coordinate: existing.coordinate, anchor: .bottom) {
+                                                MarkerIconPlaque(type: existing.type, size: 22)
+                                                    .opacity(0.72)
+                                            }
+                                            .annotationTitles(.hidden)
+                                        }
+
                                         if !isAdjustingPin {
                                             Annotation(name, coordinate: currentCoordinate, anchor: .bottom) {
                                                 PlaqueMapPin(type: markerType, isSelected: true)
@@ -402,10 +462,31 @@ struct AdminScreen: View {
                                 }
                             }
 
+                            let candidates = duplicateCandidates
+                            if !candidates.isEmpty {
+                                duplicateWarningCard(candidates: candidates)
+                            }
+
                             let photoUrls = marker.displayPhotoUrls(
                                 photosBaseUrl: appState.container.config.photosUrl
                             )
-                            PhotoCarousel(photoUrls: photoUrls, height: 240)
+                            if photoUrls.isEmpty {
+                                noPhotoCallout
+                            } else {
+                                PhotoCarousel(photoUrls: photoUrls, height: 240)
+                            }
+
+                            verificationToolsRow(photoUrls: photoUrls)
+
+                            if !ocrError.isEmpty {
+                                LahmAlert(text: ocrError) {
+                                    ocrError = ""
+                                }
+                            }
+
+                            if let ocrResult {
+                                ocrResultCard(ocrResult)
+                            }
 
                             MarkerTypeSelector(selectedType: $markerType, disabled: isSubmitting)
 
@@ -423,6 +504,8 @@ struct AdminScreen: View {
                                 disabled: isSubmitting,
                                 testId: TestIds.shared.MARKER_DESCRIPTION_INPUT
                             )
+                            .focused($isDescriptionFocused)
+                            .id("admin_description_field")
 
                             Toggle(isOn: $isApproved) {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -445,50 +528,71 @@ struct AdminScreen: View {
                             )
                             .padding(.top, 6)
                             .accessibilityIdentifier(TestIds.shared.ADMIN_APPROVED_SWITCH)
+
+                            VStack(spacing: 10) {
+                                LahmButton(
+                                    title: isSubmitting ? "Submitting..." : "Submit",
+                                    color: LahmColors.primary,
+                                    style: .solid,
+                                    fullWidth: true,
+                                    disabled: isSubmitting || isDeleting || isLoading || !coordinatesValid
+                                ) {
+                                    dismissActiveKeyboard()
+                                    Task { await submit() }
+                                }
+
+                                if destination.isModeratorSession {
+                                    LahmButton(
+                                        title: isDeleting ? "Deleting..." : "Delete Marker",
+                                        color: LahmColors.alert,
+                                        style: .tonal,
+                                        systemImage: "trash",
+                                        fullWidth: true,
+                                        disabled: isSubmitting || isDeleting || isLoading
+                                    ) {
+                                        showDeleteConfirm = true
+                                    }
+                                }
+                            }
+                            .padding(.top, 10)
                         }
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 18)
-                    .padding(.bottom, keyboard.isVisible ? max(48, keyboard.height * 0.25 + 48) : 108)
-                    .background {
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                dismissActiveKeyboard()
-                            }
-                    }
+                .padding(.horizontal, 18)
+                .padding(.top, 18)
+                .padding(.bottom, 32)
+                .background {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            dismissActiveKeyboard()
+                        }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(LahmColors.lightBackground)
-                .scrollDismissesKeyboard(.interactively)
-
-                if !keyboard.isVisible {
-                    FloatingGlassActionBar {
-                        if destination.isModeratorSession {
-                            DetachedGlassOrbButton(
-                                systemImage: "trash",
-                                color: LahmColors.alert,
-                                disabled: isSubmitting || isDeleting || isLoading || marker == nil,
-                                accessibilityLabelText: "Delete Marker"
-                            ) {
-                                showDeleteConfirm = true
-                            }
-                        }
-
-                        LahmButton(
-                            title: isSubmitting ? "Submitting..." : "Submit",
-                            color: LahmColors.primary,
-                            style: .solid,
-                            fullWidth: true,
-                            floating: true,
-                            disabled: isSubmitting || isDeleting || isLoading || marker == nil || !coordinatesValid,
-                            testId: TestIds.shared.ADMIN_SUBMIT_BUTTON
-                        ) {
-                            Task { await submit() }
-                        }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(LahmColors.lightBackground)
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: isDescriptionFocused) { _, focused in
+                descriptionScrollTask?.cancel()
+                guard focused else { return }
+                descriptionScrollTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(160))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        scrollProxy.scrollTo("admin_description_field", anchor: .center)
+                    }
+                    try? await Task.sleep(for: .milliseconds(220))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        scrollProxy.scrollTo("admin_description_field", anchor: .center)
                     }
                 }
             }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            ToastBanner(message: appState.toastMessage)
+                .padding(.bottom, 16)
+                .animation(.easeInOut(duration: 0.2), value: appState.toastMessage)
         }
         .task(id: destination.id) {
             await loadMarker()
@@ -497,13 +601,17 @@ struct AdminScreen: View {
             guard marker != nil else { return }
             await fetchLookAroundScene(latitude: latitude, longitude: longitude)
         }
+        .task(id: "\(marker?.id ?? -1)-\(Int(latitude * 250))-\(Int(longitude * 250))") {
+            guard let marker else { return }
+            await loadNearbyApprovedMarkers(markerId: marker.id, latitude: latitude, longitude: longitude, searchName: name)
+        }
         .alert("Delete Marker?", isPresented: $showDeleteConfirm) {
             Button("Delete", role: .destructive) {
                 Task { await deleteMarker() }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This will permanently remove \"\(name.isEmpty ? "this marker" : name)\" and cannot be undone.")
+            Text("This will permanently remove \"\(name.isEmpty ? "this marker" : name)\" (#\(destination.markerId)) and cannot be undone.")
         }
     }
 
@@ -688,5 +796,463 @@ struct AdminScreen: View {
         if let webUrl = URL(string: "https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=\(latitude),\(longitude)") {
             UIApplication.shared.open(webUrl)
         }
+    }
+
+    // MARK: - Duplicate Detection, OCR & Web Search Helpers
+
+    private var noPhotoCallout: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "photo.badge.exclamationmark")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(LahmColors.yellow400)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("No Photo Submitted")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundColor(LahmColors.textPrimary)
+                Text("Verify plaque location via Street View, Look Around, or Web Search before approving.")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(LahmColors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(LahmColors.yellow400.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(LahmColors.yellow400.opacity(0.4), lineWidth: 1)
+        )
+    }
+
+    private func verificationToolsRow(photoUrls: [String]) -> some View {
+        HStack(spacing: 8) {
+            if let firstUrlString = photoUrls.first, let firstUrl = URL(string: firstUrlString) {
+                Button {
+                    Task { await scanTextFromPhoto(url: firstUrl) }
+                } label: {
+                    HStack(spacing: 6) {
+                        if isScanningOcr {
+                            ProgressView()
+                                .scaleEffect(0.8)
+                                .tint(LahmColors.primary)
+                        } else {
+                            Image(systemName: "text.viewfinder")
+                                .font(.system(size: 14, weight: .semibold))
+                        }
+                        Text(isScanningOcr ? "Scanning..." : "Scan Text")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundColor(LahmColors.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(LahmColors.separator, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(isScanningOcr || isSubmitting || isDeleting)
+                .accessibilityIdentifier(TestIds.shared.ADMIN_SCAN_TEXT_BUTTON)
+            }
+
+            Button {
+                openWebSearchForMarker()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass.circle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("Web Search")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundColor(LahmColors.primary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(LahmColors.separator, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    private func ocrResultCard(_ result: PlaqueOcrResult) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: ocrCleanedWithAi ? "sparkles" : "text.viewfinder")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(LahmColors.primary)
+                    Text(ocrCleanedWithAi ? "SCANNED PLAQUE TEXT (AI CLEANED)" : "SCANNED PLAQUE TEXT")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundColor(LahmColors.textSecondary)
+                }
+                Spacer()
+                Button {
+                    ocrResult = nil
+                    ocrCleanedWithAi = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(LahmColors.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss scanned text")
+            }
+
+            Text(result.suggestedDescription.isEmpty ? result.rawText : result.suggestedDescription)
+                .font(.system(size: 13))
+                .foregroundColor(LahmColors.textPrimary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Button {
+                        descriptionText = result.suggestedDescription.isEmpty ? result.rawText : result.suggestedDescription
+                        appState.showToast("Applied scanned text to Description.")
+                    } label: {
+                        Label("Use Description", systemImage: "text.insert")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(LahmColors.onPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(LahmColors.primary, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    if !result.suggestedTitle.isEmpty {
+                        Button {
+                            name = result.suggestedTitle
+                            appState.showToast("Applied scanned title to Name.")
+                        } label: {
+                            Label("Use Title", systemImage: "textformat")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(LahmColors.primary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(LahmColors.surfaceSecondary, in: Capsule())
+                                .overlay(Capsule().strokeBorder(LahmColors.separator, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if OnDeviceIntelligence.isOnDeviceLlmAvailable && !ocrCleanedWithAi {
+                        Button {
+                            Task { await cleanOcrWithOnDeviceAi() }
+                        } label: {
+                            Label(isCleaningOcrWithAi ? "Cleaning..." : "Clean with AI", systemImage: "sparkles")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(LahmColors.primary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(LahmColors.accent.opacity(0.22), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isCleaningOcrWithAi)
+                    }
+
+                    Button {
+                        UIPasteboard.general.string = result.suggestedDescription.isEmpty ? result.rawText : result.suggestedDescription
+                        appState.showToast("Scanned text copied.")
+                    } label: {
+                        Label("Copy", systemImage: "doc.on.doc")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(LahmColors.textSecondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(LahmColors.surfaceSecondary, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(12)
+        .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(LahmColors.primary.opacity(0.35), lineWidth: 1)
+        )
+    }
+
+    private func duplicateWarningCard(candidates: [DuplicateCandidate]) -> some View {
+        let hasHigh = candidates.contains { $0.confidence == .high }
+        let borderColor = hasHigh ? LahmColors.alert : LahmColors.yellow400
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(borderColor)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(hasHigh ? "POSSIBLE DUPLICATE NEARBY" : "NEARBY APPROVED MARKERS")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundColor(borderColor)
+                    Text("\(candidates.count) existing \(candidates.count == 1 ? "marker" : "markers") found — tap to compare")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(LahmColors.textSecondary)
+                }
+                Spacer()
+            }
+
+            ForEach(candidates, id: \.marker.id) { candidate in
+                let isExpanded = expandedDuplicateId == candidate.marker.id
+                let verdict = duplicateVerdicts[candidate.marker.id]
+                let isJudging = judgingDuplicateIds.contains(candidate.marker.id)
+                let photoUrls = candidate.marker.displayPhotoUrls(photosBaseUrl: appState.container.config.photosUrl)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            expandedDuplicateId = isExpanded ? nil : candidate.marker.id
+                        }
+                    } label: {
+                        HStack(alignment: .top, spacing: 10) {
+                            if let first = photoUrls.first, let url = URL(string: first) {
+                                AsyncImage(url: url) { phase in
+                                    switch phase {
+                                    case .success(let img):
+                                        img.resizable().scaledToFill()
+                                    default:
+                                        ZStack {
+                                            LahmColors.surfaceSecondary
+                                            MarkerIconPlaque(type: candidate.marker.type, size: 22)
+                                        }
+                                    }
+                                }
+                                .frame(width: 44, height: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            } else {
+                                ZStack {
+                                    LahmColors.surfaceSecondary
+                                    MarkerIconPlaque(type: candidate.marker.type, size: 22)
+                                }
+                                .frame(width: 44, height: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(candidate.marker.name)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(LahmColors.textPrimary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Text(candidate.confidence.name)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(confidenceColor(candidate.confidence))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(confidenceColor(candidate.confidence).opacity(0.15), in: Capsule())
+                                }
+
+                                Text(candidate.reason)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(LahmColors.textSecondary)
+                                    .lineLimit(2)
+
+                                if let verdict {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "sparkles")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                        Text("\(verdict.kind.label): \(verdict.reason)")
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .lineLimit(2)
+                                    }
+                                    .foregroundColor(verdictColor(verdict.kind))
+                                    .padding(.top, 1)
+                                }
+                            }
+
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(LahmColors.textSecondary)
+                                .padding(.top, 4)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    if isExpanded {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if !photoUrls.isEmpty {
+                                PhotoCarousel(photoUrls: photoUrls, height: 150)
+                            }
+                            Text(candidate.marker.description_)
+                                .font(.system(size: 12.5))
+                                .foregroundColor(LahmColors.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(9)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                            if OnDeviceIntelligence.isOnDeviceLlmAvailable && verdict == nil {
+                                Button {
+                                    Task { await runOnDeviceDuplicateJudge(for: candidate) }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if isJudging {
+                                            ProgressView().scaleEffect(0.75).tint(LahmColors.primary)
+                                        } else {
+                                            Image(systemName: "sparkles")
+                                                .font(.system(size: 12, weight: .semibold))
+                                        }
+                                        Text(isJudging ? "Checking on-device..." : "Compare with On-Device AI")
+                                            .font(.system(size: 12, weight: .semibold))
+                                    }
+                                    .foregroundColor(LahmColors.primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(LahmColors.accent.opacity(0.22), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isJudging)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(10)
+                .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(LahmColors.separator, lineWidth: 1)
+                )
+            }
+        }
+        .padding(12)
+        .background(borderColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(borderColor.opacity(0.45), lineWidth: 1.2)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(TestIds.shared.ADMIN_DUPLICATE_CARD)
+    }
+
+    private func confidenceColor(_ confidence: DuplicateConfidence) -> Color {
+        switch confidence {
+        case .high: return LahmColors.alert
+        case .medium: return LahmColors.yellow400
+        case .low: return LahmColors.textSecondary
+        }
+    }
+
+    private func verdictColor(_ kind: SemanticVerdictKind) -> Color {
+        switch kind {
+        case .likelyDuplicate: return LahmColors.alert
+        case .sameSiteDifferentPlaque: return LahmColors.secondaryPin
+        case .distinct: return LahmColors.textSecondary
+        }
+    }
+
+    private func loadNearbyApprovedMarkers(
+        markerId: Int32,
+        latitude: Double,
+        longitude: Double,
+        searchName: String
+    ) async {
+        let region = RegionDto(
+            latitude: latitude,
+            longitude: longitude,
+            latitudeDelta: 0.15,
+            longitudeDelta: 0.15
+        )
+        let userLoc = UserLocationDto(latitude: latitude, longitude: longitude)
+        var merged: [Int32: MarkerDto] = [:]
+
+        if let nearby = try? await appState.container.api.getMarkersByRegion(
+            region: region,
+            userLocation: userLoc,
+            typeFilters: [MarkerType.official, MarkerType.other]
+        ) {
+            for item in nearby where item.id != markerId {
+                merged[item.id] = item
+            }
+        }
+
+        let trimmedName = searchName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedName.count >= 4,
+           let byName = try? await appState.container.api.searchMarkers(
+               search: trimmedName,
+               userLocation: userLoc
+           ) {
+            for item in byName where item.id != markerId {
+                merged[item.id] = item
+            }
+        }
+
+        guard !Task.isCancelled else { return }
+        nearbyApprovedMarkers = Array(merged.values)
+    }
+
+    private func scanTextFromPhoto(url: URL) async {
+        ocrError = ""
+        isScanningOcr = true
+        ocrCleanedWithAi = false
+        defer { isScanningOcr = false }
+
+        do {
+            let result = try await OnDeviceIntelligence.extractPlaqueText(from: url)
+            if result.rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ocrError = "No readable text found in this photo."
+                ocrResult = nil
+            } else {
+                ocrResult = result
+            }
+        } catch {
+            ocrError = error.localizedDescription.isEmpty
+                ? "Could not scan text from this photo."
+                : error.localizedDescription
+        }
+    }
+
+    private func cleanOcrWithOnDeviceAi() async {
+        guard let current = ocrResult else { return }
+        isCleaningOcrWithAi = true
+        defer { isCleaningOcrWithAi = false }
+        if let cleaned = await OnDeviceIntelligence.cleanPlaqueOcrText(current.rawText) {
+            ocrResult = PlaqueOcrResult(
+                rawText: current.rawText,
+                suggestedTitle: cleaned.title.isEmpty ? current.suggestedTitle : cleaned.title,
+                suggestedDescription: cleaned.description
+            )
+            ocrCleanedWithAi = true
+        } else {
+            appState.showToast("On-device AI isn't ready on this device right now.")
+        }
+    }
+
+    private func runOnDeviceDuplicateJudge(for candidate: DuplicateCandidate) async {
+        judgingDuplicateIds.insert(candidate.marker.id)
+        defer { judgingDuplicateIds.remove(candidate.marker.id) }
+        if let verdict = await OnDeviceIntelligence.judgeDuplicate(
+            nameA: name,
+            descriptionA: descriptionText,
+            ocrTextA: ocrResult?.rawText,
+            nameB: candidate.marker.name,
+            descriptionB: candidate.marker.description_,
+            distanceMeters: candidate.distanceMeters
+        ) {
+            duplicateVerdicts[candidate.marker.id] = verdict
+        } else {
+            appState.showToast("On-device AI isn't ready on this device right now.")
+        }
+    }
+
+    private func openWebSearchForMarker() {
+        let query = "\"\(name.trimmingCharacters(in: .whitespacesAndNewlines))\" louisiana historical marker"
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://www.google.com/search?q=\(encoded)")
+        else { return }
+        UIApplication.shared.open(url)
     }
 }

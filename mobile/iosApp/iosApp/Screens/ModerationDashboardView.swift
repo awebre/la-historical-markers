@@ -9,6 +9,7 @@ enum ModerationTab: String, CaseIterable, Identifiable {
     case feedback
     case invites
     case passkeys
+    case duplicates
 
     var id: String { rawValue }
 
@@ -19,6 +20,7 @@ enum ModerationTab: String, CaseIterable, Identifiable {
         case .feedback: return "Feedback"
         case .invites: return "Invites"
         case .passkeys: return "Passkeys"
+        case .duplicates: return "Duplicates"
         }
     }
 
@@ -29,6 +31,7 @@ enum ModerationTab: String, CaseIterable, Identifiable {
         case .feedback: return "bubble.left.and.text.bubble.right"
         case .invites: return "envelope.badge"
         case .passkeys: return "key.fill"
+        case .duplicates: return "square.on.square"
         }
     }
 
@@ -39,6 +42,7 @@ enum ModerationTab: String, CaseIterable, Identifiable {
         case .feedback: return TestIds.shared.MODERATION_TAB_FEEDBACK
         case .invites: return TestIds.shared.MODERATION_TAB_INVITES
         case .passkeys: return TestIds.shared.MODERATION_TAB_PASSKEYS
+        case .duplicates: return TestIds.shared.MODERATION_TAB_DUPLICATES
         }
     }
 }
@@ -89,6 +93,14 @@ struct ModerationDashboardView: View {
     @State private var deviceLinkCode: DeviceLinkCodeResponse? = nil
     @State private var passkeyToRevoke: PasskeySummaryDto? = nil
 
+    // Duplicates Audit
+    @State private var duplicatePairs: [DuplicatePair] = []
+    @State private var isLoadingDuplicates = false
+    @State private var duplicatesError = ""
+    @State private var duplicatePairVerdicts: [String: SemanticDuplicateVerdict] = [:]
+    @State private var judgingPairKeys: Set<String> = []
+    @State private var duplicateMarkerToDelete: MarkerDto? = nil
+
     init(
         initialTab: ModerationTab = .pending,
         embeddedInTab: Bool = false,
@@ -113,6 +125,9 @@ struct ModerationDashboardView: View {
             tabs.append(.invites)
         }
         tabs.append(.passkeys)
+        if isModerator {
+            tabs.append(.duplicates)
+        }
         return tabs
     }
 
@@ -138,6 +153,8 @@ struct ModerationDashboardView: View {
                     invitesTabContent
                 case .passkeys:
                     passkeysTabContent
+                case .duplicates:
+                    duplicatesTabContent
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -176,6 +193,9 @@ struct ModerationDashboardView: View {
                         if selectedTab == .reports {
                             await loadReports()
                         }
+                        if selectedTab == .duplicates {
+                            await loadDuplicates()
+                        }
                     }
                 },
                 onDismiss: {
@@ -202,6 +222,25 @@ struct ModerationDashboardView: View {
             }
         } message: {
             Text("This device will no longer be able to sign in using \"\(passkeyToRevoke?.name ?? "Passkey")\".")
+        }
+        .alert(
+            "Delete Duplicate Marker?",
+            isPresented: Binding(
+                get: { duplicateMarkerToDelete != nil },
+                set: { if !$0 { duplicateMarkerToDelete = nil } }
+            )
+        ) {
+            Button("Delete", role: .destructive) {
+                if let target = duplicateMarkerToDelete {
+                    duplicateMarkerToDelete = nil
+                    Task { await deleteDuplicateMarker(target) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                duplicateMarkerToDelete = nil
+            }
+        } message: {
+            Text("Permanently remove \"\(duplicateMarkerToDelete?.name ?? "this marker")\" (#\(duplicateMarkerToDelete?.id ?? 0))? This cannot be undone.")
         }
     }
 
@@ -247,6 +286,11 @@ struct ModerationDashboardView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background(LahmColors.plaqueHeaderBar.ignoresSafeArea(edges: .top))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(LahmColors.separator)
+                .frame(height: 0.5)
+        }
     }
 
     private var tabStrip: some View {
@@ -1096,6 +1140,187 @@ struct ModerationDashboardView: View {
         )
     }
 
+    // MARK: - Duplicates Tab
+
+    private var duplicatesTabContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if !duplicatesError.isEmpty {
+                    LahmAlert(text: duplicatesError) { duplicatesError = "" }
+                }
+
+                if isLoadingDuplicates && duplicatePairs.isEmpty {
+                    loadingPlaceholder("Scanning approved markers for duplicates...")
+                } else if duplicatePairs.isEmpty {
+                    emptyPlaceholder(
+                        icon: "checkmark.seal.fill",
+                        title: "No Suspected Duplicates",
+                        subtitle: "No approved markers appear unusually close or identically named right now."
+                    )
+                } else {
+                    Text("\(duplicatePairs.count) suspected duplicate \(duplicatePairs.count == 1 ? "pair" : "pairs") found across approved markers.")
+                        .font(.system(size: 13))
+                        .foregroundColor(LahmColors.textSecondary)
+                        .padding(.horizontal, 4)
+
+                    ForEach(duplicatePairs, id: \.pairKey) { pair in
+                        duplicatePairCard(pair)
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .refreshable {
+            await loadDuplicates()
+        }
+    }
+
+    private func duplicatePairCard(_ pair: DuplicatePair) -> some View {
+        let key = pair.pairKey
+        let verdict = duplicatePairVerdicts[key]
+        let isJudging = judgingPairKeys.contains(key)
+        let badgeColor: Color = {
+            switch pair.confidence {
+            case .high: return LahmColors.alert
+            case .medium: return LahmColors.yellow400
+            case .low: return LahmColors.textSecondary
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                statusPill(pair.confidence.name, color: badgeColor)
+                Text(pair.reason)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(LahmColors.textSecondary)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+            }
+
+            if let verdict {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("\(verdict.kind.label): \(verdict.reason)")
+                        .font(.system(size: 12, weight: .medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundColor(
+                    verdict.kind == .likelyDuplicate
+                        ? LahmColors.alert
+                        : (verdict.kind == .sameSiteDifferentPlaque ? LahmColors.secondaryPin : LahmColors.textSecondary)
+                )
+            } else if OnDeviceIntelligence.isOnDeviceLlmAvailable {
+                Button {
+                    Task { await judgeDuplicatePairWithAi(pair) }
+                } label: {
+                    HStack(spacing: 5) {
+                        if isJudging {
+                            ProgressView().scaleEffect(0.7).tint(LahmColors.primary)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        Text(isJudging ? "Analyzing..." : "Compare with On-Device AI")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundColor(LahmColors.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(LahmColors.accent.opacity(0.2), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(isJudging)
+            }
+
+            duplicateMemberRow(pair.first, label: "A")
+            Rectangle()
+                .fill(LahmColors.separator)
+                .frame(height: 0.5)
+            duplicateMemberRow(pair.second, label: "B")
+        }
+        .padding(14)
+        .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(LahmColors.separator, lineWidth: 1)
+        )
+    }
+
+    private func duplicateMemberRow(_ marker: MarkerDto, label: String) -> some View {
+        let photoUrls = marker.displayPhotoUrls(photosBaseUrl: appState.container.config.photosUrl)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                ZStack {
+                    if let first = photoUrls.first, let url = URL(string: first) {
+                        AsyncImage(url: url) { phase in
+                            switch phase {
+                            case .success(let img): img.resizable().scaledToFill()
+                            default:
+                                ZStack {
+                                    LahmColors.surfaceSecondary
+                                    MarkerIconPlaque(type: marker.type, size: 22)
+                                }
+                            }
+                        }
+                    } else {
+                        ZStack {
+                            LahmColors.surfaceSecondary
+                            MarkerIconPlaque(type: marker.type, size: 22)
+                        }
+                    }
+                }
+                .frame(width: 50, height: 50)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(label)
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(LahmColors.primary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(LahmColors.surfaceSecondary, in: Capsule())
+                        Text(marker.name)
+                            .font(LahmTypography.serifRowTitle(15, weight: .bold))
+                            .foregroundColor(LahmColors.textPrimary)
+                            .lineLimit(1)
+                    }
+                    Text(marker.description_)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(LahmColors.textSecondary)
+                        .lineLimit(2)
+                    Text("#\(marker.id) • \(photoUrls.count) \(photoUrls.count == 1 ? "photo" : "photos")")
+                        .font(.system(size: 11))
+                        .foregroundColor(LahmColors.textSecondary.opacity(0.85))
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 8) {
+                LahmButton(
+                    title: "Review",
+                    color: LahmColors.primary,
+                    style: .tonal,
+                    systemImage: "pencil"
+                ) {
+                    editingDestination = AdminDestination(markerId: marker.id, otp: nil)
+                }
+
+                Spacer()
+
+                LahmButton(
+                    title: "Delete",
+                    color: LahmColors.alert,
+                    style: .tonal,
+                    systemImage: "trash"
+                ) {
+                    duplicateMarkerToDelete = marker
+                }
+            }
+        }
+    }
+
     // MARK: - Shared UI Helpers
 
     private func statusPill(_ text: String, color: Color) -> some View {
@@ -1152,6 +1377,66 @@ struct ModerationDashboardView: View {
         case .feedback: await loadFeedback()
         case .invites: await loadInvites()
         case .passkeys: await loadPasskeys()
+        case .duplicates: await loadDuplicates()
+        }
+    }
+
+    private func loadDuplicates() async {
+        isLoadingDuplicates = true
+        duplicatesError = ""
+        defer { isLoadingDuplicates = false }
+        do {
+            let statewide = RegionDto(
+                latitude: Locations.shared.center.latitude,
+                longitude: Locations.shared.center.longitude,
+                latitudeDelta: 6.0,
+                longitudeDelta: 6.0
+            )
+            let approved = try await appState.container.api.getMarkersByRegion(
+                region: statewide,
+                userLocation: nil,
+                typeFilters: [MarkerType.official, MarkerType.other]
+            )
+            duplicatePairs = DuplicateDetector.shared.findDuplicatePairs(
+                approvedMarkers: approved,
+                maxProximityMeters: 200.0,
+                maxResults: 50
+            )
+        } catch {
+            duplicatesError = error.localizedDescription.isEmpty
+                ? "Failed to scan markers for duplicates."
+                : error.localizedDescription
+        }
+    }
+
+    private func judgeDuplicatePairWithAi(_ pair: DuplicatePair) async {
+        let key = pair.pairKey
+        judgingPairKeys.insert(key)
+        defer { judgingPairKeys.remove(key) }
+        if let verdict = await OnDeviceIntelligence.judgeDuplicate(
+            nameA: pair.first.name,
+            descriptionA: pair.first.description_,
+            ocrTextA: nil,
+            nameB: pair.second.name,
+            descriptionB: pair.second.description_,
+            distanceMeters: pair.distanceMeters
+        ) {
+            duplicatePairVerdicts[key] = verdict
+        } else {
+            appState.showToast("On-device AI isn't ready on this device right now.")
+        }
+    }
+
+    private func deleteDuplicateMarker(_ marker: MarkerDto) async {
+        duplicatesError = ""
+        do {
+            try await appState.container.moderationApi.deleteMarker(markerId: marker.id)
+            appState.showToast("Deleted \"\(marker.name)\".")
+            await loadDuplicates()
+        } catch {
+            duplicatesError = error.localizedDescription.isEmpty
+                ? "Failed to delete marker."
+                : error.localizedDescription
         }
     }
 
@@ -1414,5 +1699,11 @@ struct ModerationDashboardView: View {
             return displayDateFormatter.string(from: date)
         }
         return raw
+    }
+}
+
+private extension DuplicatePair {
+    var pairKey: String {
+        "\(first.id)-\(second.id)"
     }
 }

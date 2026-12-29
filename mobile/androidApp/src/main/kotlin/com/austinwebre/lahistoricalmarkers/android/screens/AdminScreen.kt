@@ -3,20 +3,22 @@ package com.austinwebre.lahistoricalmarkers.android.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,16 +28,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.EditLocationAlt
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.ImageNotSupported
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SatelliteAlt
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Streetview
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -57,45 +67,61 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
 import com.austinwebre.lahistoricalmarkers.AppContainer
 import com.austinwebre.lahistoricalmarkers.android.components.CenteredTargetMapPin
 import com.austinwebre.lahistoricalmarkers.android.components.ConfirmDialog
 import com.austinwebre.lahistoricalmarkers.android.components.CoordinateInputFields
 import com.austinwebre.lahistoricalmarkers.android.components.EditorialKicker
-import com.austinwebre.lahistoricalmarkers.android.components.FloatingActionBar
 import com.austinwebre.lahistoricalmarkers.android.components.FormGroup
 import com.austinwebre.lahistoricalmarkers.android.components.FormLabel
 import com.austinwebre.lahistoricalmarkers.android.components.LahmAlert
 import com.austinwebre.lahistoricalmarkers.android.components.LahmButton
 import com.austinwebre.lahistoricalmarkers.android.components.LahmDivider
 import com.austinwebre.lahistoricalmarkers.android.components.LocationNavigationButton
+import com.austinwebre.lahistoricalmarkers.android.components.MapPin
 import com.austinwebre.lahistoricalmarkers.android.components.MapWithBorder
+import com.austinwebre.lahistoricalmarkers.android.components.MarkerIconPlaque
 import com.austinwebre.lahistoricalmarkers.android.components.MarkerTypeSelector
 import com.austinwebre.lahistoricalmarkers.android.components.PhotoCarousel
+import com.austinwebre.lahistoricalmarkers.android.components.ToastBanner
 import com.austinwebre.lahistoricalmarkers.android.components.hasGoogleMapsApiKey
 import com.austinwebre.lahistoricalmarkers.android.components.openGoogleStreetView
+import com.austinwebre.lahistoricalmarkers.android.ml.OnDeviceIntelligence
+import com.austinwebre.lahistoricalmarkers.android.ml.PlaqueOcrResult
+import com.austinwebre.lahistoricalmarkers.android.ml.SemanticDuplicateVerdict
+import com.austinwebre.lahistoricalmarkers.android.ml.SemanticVerdictKind
 import com.austinwebre.lahistoricalmarkers.android.theme.lahmPalette
+import com.austinwebre.lahistoricalmarkers.domain.DuplicateCandidate
+import com.austinwebre.lahistoricalmarkers.domain.DuplicateConfidence
+import com.austinwebre.lahistoricalmarkers.domain.DuplicateDetector
 import com.austinwebre.lahistoricalmarkers.domain.Locations
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
 import com.austinwebre.lahistoricalmarkers.model.EditMarkerOutcome
 import com.austinwebre.lahistoricalmarkers.model.EditMarkerRequestDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerDto
+import com.austinwebre.lahistoricalmarkers.model.MarkerType
 import com.austinwebre.lahistoricalmarkers.model.RegionDto
 import com.austinwebre.lahistoricalmarkers.model.UserLocationDto
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.abs
 
-private val AdminTopBarBronze = Color(0xFF432812)
+private val AdminTopBarLight = Color(0xFF432812)
+private val AdminTopBarDark = Color(0xFF17120D)
 private val AdminTopBarText = Color(0xFFFAF6F0)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -126,6 +152,30 @@ fun AdminScreen(
     var deleting by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var actionToast by remember { mutableStateOf<String?>(null) }
+
+    // Duplicate detection + on-device OCR / Gemini Nano state
+    var nearbyApprovedMarkers by remember { mutableStateOf<List<MarkerDto>>(emptyList()) }
+    var expandedDuplicateId by remember { mutableStateOf<Int?>(null) }
+    var duplicateVerdicts by remember { mutableStateOf<Map<Int, SemanticDuplicateVerdict>>(emptyMap()) }
+    var judgingDuplicateIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var isScanningOcr by remember { mutableStateOf(false) }
+    var ocrResult by remember { mutableStateOf<PlaqueOcrResult?>(null) }
+    var ocrError by remember { mutableStateOf("") }
+    var isCleaningOcrWithAi by remember { mutableStateOf(false) }
+    var ocrCleanedWithAi by remember { mutableStateOf(false) }
+    var llmAvailable by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        llmAvailable = OnDeviceIntelligence.isOnDeviceLlmAvailable()
+    }
+
+    LaunchedEffect(actionToast) {
+        if (actionToast != null) {
+            delay(2500)
+            actionToast = null
+        }
+    }
 
     fun focusMapOn(latitude: Double, longitude: Double, delta: Double) {
         mapRegion = RegionDto(
@@ -144,6 +194,12 @@ fun AdminScreen(
         isAdjustingPin = false
         isMapMoving = false
         coordinatesValid = true
+        nearbyApprovedMarkers = emptyList()
+        expandedDuplicateId = null
+        duplicateVerdicts = emptyMap()
+        ocrResult = null
+        ocrError = ""
+        ocrCleanedWithAi = false
         runCatching { container.api.getMarkerById(markerId) }
             .onSuccess { fetched ->
                 markerDto = fetched
@@ -156,6 +212,48 @@ fun AdminScreen(
                 error = "Failed to load marker details. Please try again."
                 isLoading = false
             }
+    }
+
+    val currentLatBucket = markerDto?.let { (it.latitude * 250.0).toInt() }
+    val currentLngBucket = markerDto?.let { (it.longitude * 250.0).toInt() }
+    val currentIdForNearby = markerDto?.id
+    LaunchedEffect(currentIdForNearby, currentLatBucket, currentLngBucket) {
+        val current = markerDto ?: return@LaunchedEffect
+        val region = RegionDto(
+            latitude = current.latitude,
+            longitude = current.longitude,
+            latitudeDelta = 0.15,
+            longitudeDelta = 0.15,
+        )
+        val userLoc = UserLocationDto(current.latitude, current.longitude)
+        val merged = linkedMapOf<Int, MarkerDto>()
+        try {
+            val nearby = container.api.getMarkersByRegion(
+                region = region,
+                userLocation = userLoc,
+                typeFilters = listOf(MarkerType.OFFICIAL, MarkerType.OTHER),
+            )
+            nearby.filter { it.id != current.id }.forEach { merged[it.id] = it }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Non-fatal: continue with name search / empty list
+        }
+        val trimmedName = current.name.trim()
+        if (trimmedName.length >= 4) {
+            try {
+                val byName = container.api.searchMarkers(
+                    search = trimmedName,
+                    userLocation = userLoc,
+                )
+                byName.filter { it.id != current.id }.forEach { merged[it.id] = it }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Non-fatal
+            }
+        }
+        nearbyApprovedMarkers = merged.values.toList()
     }
 
     fun submitEdit() {
@@ -255,6 +353,24 @@ fun AdminScreen(
                     }
                 },
                 actions = {
+                    val canSave = !submitting && !deleting && markerDto != null && coordinatesValid
+                    Surface(
+                        onClick = { submitEdit() },
+                        enabled = canSave,
+                        shape = CircleShape,
+                        color = if (canSave) palette.accent else AdminTopBarText.copy(alpha = 0.16f),
+                        modifier = Modifier
+                            .padding(end = if (isModeratorMode && markerDto != null) 2.dp else 10.dp)
+                            .testTag(TestIds.ADMIN_SUBMIT_BUTTON),
+                    ) {
+                        Text(
+                            text = if (submitting) "Saving..." else "Save",
+                            color = if (canSave) AdminTopBarDark else AdminTopBarText.copy(alpha = 0.45f),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
                     if (isModeratorMode && markerDto != null) {
                         IconButton(
                             onClick = { showDeleteConfirm = true },
@@ -269,7 +385,7 @@ fun AdminScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = AdminTopBarBronze,
+                    containerColor = if (palette.isDark) AdminTopBarDark else AdminTopBarLight,
                     titleContentColor = AdminTopBarText,
                     navigationIconContentColor = AdminTopBarText,
                 ),
@@ -277,11 +393,11 @@ fun AdminScreen(
         },
         containerColor = palette.background,
     ) { innerPadding ->
-        val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .background(palette.background),
         ) {
             Column(
@@ -289,6 +405,9 @@ fun AdminScreen(
                     .fillMaxSize()
                     .imePadding(),
             ) {
+                if (palette.isDark) {
+                    LahmDivider()
+                }
                 if (error.isNotEmpty()) {
                     Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
                         LahmAlert(
@@ -308,7 +427,7 @@ fun AdminScreen(
                             start = 16.dp,
                             end = 16.dp,
                             top = 16.dp,
-                            bottom = if (isImeVisible) 96.dp else 104.dp,
+                            bottom = 20.dp,
                         ),
                 ) {
                     if (isLoading && !hasLoadError) {
@@ -332,12 +451,44 @@ fun AdminScreen(
                             abs(current.latitude - orig.latitude) > 0.000001 ||
                                 abs(current.longitude - orig.longitude) > 0.000001
                             )
+                        val duplicateCandidates = remember(
+                            current.id,
+                            current.name,
+                            current.description,
+                            current.latitude,
+                            current.longitude,
+                            nearbyApprovedMarkers,
+                            ocrResult?.rawText,
+                        ) {
+                            DuplicateDetector.findCandidatesForMarker(
+                                targetId = current.id,
+                                targetName = current.name,
+                                targetDescription = current.description,
+                                targetLatitude = current.latitude,
+                                targetLongitude = current.longitude,
+                                approvedMarkers = nearbyApprovedMarkers,
+                                ocrText = ocrResult?.rawText,
+                            )
+                        }
+                        val nearbyPins = remember(nearbyApprovedMarkers) {
+                            nearbyApprovedMarkers.map { m ->
+                                MapPin(
+                                    id = m.id,
+                                    title = m.name,
+                                    snippet = "Existing approved marker",
+                                    latitude = m.latitude,
+                                    longitude = m.longitude,
+                                    type = m.type,
+                                )
+                            }
+                        }
 
-                        // Map preview with plaque pin, satellite toggle, centered-pin adjustment & navigation FAB
+                        // Map preview with plaque pin, nearby approved markers, satellite toggle, centered-pin adjustment & navigation FAB
                         Box(modifier = Modifier.fillMaxWidth()) {
                             MapWithBorder(
                                 region = mapRegion,
                                 regionVersion = regionVersion,
+                                pins = nearbyPins,
                                 singlePin = if (isAdjustingPin) {
                                     null
                                 } else {
@@ -407,7 +558,7 @@ fun AdminScreen(
                                 Surface(
                                     onClick = { isHybridMap = !isHybridMap },
                                     shape = CircleShape,
-                                    color = AdminTopBarBronze.copy(alpha = 0.88f),
+                                    color = (if (palette.isDark) AdminTopBarDark else AdminTopBarLight).copy(alpha = 0.88f),
                                     border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
                                     shadowElevation = 3.dp,
                                     modifier = Modifier
@@ -498,7 +649,7 @@ fun AdminScreen(
                                     }
                                     Spacer(modifier = Modifier.weight(1f))
                                     if (hasMovedPin) {
-                                        val resetTarget = orig!!
+                                        val resetTarget = orig
                                         Surface(
                                             onClick = {
                                                 markerDto = current.copy(
@@ -680,10 +831,207 @@ fun AdminScreen(
                             }
                         }
 
+                        if (duplicateCandidates.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            DuplicateWarningCard(
+                                candidates = duplicateCandidates,
+                                photosBaseUrl = container.config.photosUrl,
+                                expandedId = expandedDuplicateId,
+                                onToggleExpand = { id ->
+                                    expandedDuplicateId = if (expandedDuplicateId == id) null else id
+                                },
+                                verdicts = duplicateVerdicts,
+                                judgingIds = judgingDuplicateIds,
+                                llmAvailable = llmAvailable,
+                                onJudgeWithAi = { candidate ->
+                                    scope.launch {
+                                        judgingDuplicateIds = judgingDuplicateIds + candidate.marker.id
+                                        val verdict = OnDeviceIntelligence.judgeDuplicate(
+                                            nameA = current.name,
+                                            descriptionA = current.description,
+                                            ocrTextA = ocrResult?.rawText,
+                                            nameB = candidate.marker.name,
+                                            descriptionB = candidate.marker.description,
+                                            distanceMeters = candidate.distanceMeters,
+                                        )
+                                        if (verdict != null) {
+                                            duplicateVerdicts = duplicateVerdicts + (candidate.marker.id to verdict)
+                                        } else {
+                                            actionToast = "On-device AI isn't ready on this device right now."
+                                        }
+                                        judgingDuplicateIds = judgingDuplicateIds - candidate.marker.id
+                                    }
+                                },
+                            )
+                        }
+
                         val photoUrls = current.displayPhotoUrls(container.config.photosUrl)
-                        if (photoUrls.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
+                        if (photoUrls.isEmpty()) {
+                            NoPhotoSubmittedCallout()
+                        } else {
                             PhotoCarousel(photoUrls = photoUrls, height = 210.dp)
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (photoUrls.isNotEmpty()) {
+                                Surface(
+                                    onClick = {
+                                        scope.launch {
+                                            ocrError = ""
+                                            isScanningOcr = true
+                                            ocrCleanedWithAi = false
+                                            runCatching {
+                                                OnDeviceIntelligence.extractPlaqueText(context, photoUrls.first())
+                                            }.onSuccess { result ->
+                                                if (result.rawText.isBlank()) {
+                                                    ocrError = "No readable text found in this photo."
+                                                    ocrResult = null
+                                                } else {
+                                                    ocrResult = result
+                                                }
+                                            }.onFailure { t ->
+                                                ocrError = t.message?.takeIf { it.isNotBlank() }
+                                                    ?: "Could not scan text from this photo."
+                                            }
+                                            isScanningOcr = false
+                                        }
+                                    },
+                                    enabled = !isScanningOcr && !submitting && !deleting,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = palette.surfaceSecondary,
+                                    border = BorderStroke(1.dp, palette.borderSubtle),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag(TestIds.ADMIN_SCAN_TEXT_BUTTON),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (isScanningOcr) {
+                                            CircularProgressIndicator(
+                                                color = palette.primary,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Filled.DocumentScanner,
+                                                contentDescription = null,
+                                                tint = palette.primary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isScanningOcr) "Scanning..." else "Scan Text",
+                                            color = palette.primary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                onClick = {
+                                    val query = "\"${current.name.trim()}\" louisiana historical marker"
+                                    val encoded = runCatching { URLEncoder.encode(query, "UTF-8") }.getOrDefault(query)
+                                    val url = "https://www.google.com/search?q=$encoded"
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                },
+                                enabled = current.name.isNotBlank(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = palette.surfaceSecondary,
+                                border = BorderStroke(1.dp, palette.borderSubtle),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Search,
+                                        contentDescription = null,
+                                        tint = palette.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Web Search",
+                                        color = palette.primary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (ocrError.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LahmAlert(
+                                alertText = ocrError,
+                                onDismiss = { ocrError = "" },
+                            )
+                        }
+
+                        ocrResult?.let { scanned ->
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OcrResultCard(
+                                result = scanned,
+                                cleanedWithAi = ocrCleanedWithAi,
+                                llmAvailable = llmAvailable,
+                                isCleaningWithAi = isCleaningOcrWithAi,
+                                onUseDescription = {
+                                    val text = scanned.suggestedDescription.ifBlank { scanned.rawText }
+                                    markerDto = (markerDto ?: current).copy(description = text)
+                                    actionToast = "Applied scanned text to Description."
+                                },
+                                onUseTitle = {
+                                    if (scanned.suggestedTitle.isNotBlank()) {
+                                        markerDto = (markerDto ?: current).copy(name = scanned.suggestedTitle)
+                                        actionToast = "Applied scanned title to Name."
+                                    }
+                                },
+                                onCleanWithAi = {
+                                    scope.launch {
+                                        isCleaningOcrWithAi = true
+                                        val cleaned = OnDeviceIntelligence.cleanPlaqueOcrText(scanned.rawText)
+                                        if (cleaned != null) {
+                                            ocrResult = PlaqueOcrResult(
+                                                rawText = scanned.rawText,
+                                                suggestedTitle = cleaned.first.ifBlank { scanned.suggestedTitle },
+                                                suggestedDescription = cleaned.second,
+                                            )
+                                            ocrCleanedWithAi = true
+                                        } else {
+                                            actionToast = "On-device AI isn't ready on this device right now."
+                                        }
+                                        isCleaningOcrWithAi = false
+                                    }
+                                },
+                                onCopy = {
+                                    val text = scanned.suggestedDescription.ifBlank { scanned.rawText }
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("Scanned Plaque Text", text))
+                                    actionToast = "Scanned text copied."
+                                },
+                                onDismiss = {
+                                    ocrResult = null
+                                    ocrCleanedWithAi = false
+                                },
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(16.dp))
@@ -756,6 +1104,16 @@ fun AdminScreen(
                             }
                         }
 
+                        Spacer(modifier = Modifier.height(16.dp))
+                        LahmButton(
+                            text = if (submitting) "Submitting..." else "Submit",
+                            color = palette.primary,
+                            enabled = !submitting && !deleting && markerDto != null && coordinatesValid,
+                            elevated = true,
+                            onClick = { submitEdit() },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
                         if (isModeratorMode) {
                             Spacer(modifier = Modifier.height(16.dp))
                             Surface(
@@ -789,37 +1147,478 @@ fun AdminScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(24.dp))
                     }
                 }
             }
 
-            if (!isImeVisible) {
-                FloatingActionBar(
-                    scrimColor = palette.background,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding(),
+            ToastBanner(
+                message = actionToast,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 16.dp),
+            )
+
+            if (showDeleteConfirm && markerDto != null) {
+                ConfirmDialog(
+                    message = "Delete \"${markerDto?.name?.ifBlank { "this marker" }}\" (#${markerDto?.id})? This action cannot be undone.",
+                    onConfirm = { deleteMarker() },
+                    onDismiss = { showDeleteConfirm = false },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoPhotoSubmittedCallout() {
+    val palette = lahmPalette
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = palette.warning.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, palette.warning.copy(alpha = 0.42f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.ImageNotSupported,
+                contentDescription = null,
+                tint = palette.warning,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(18.dp),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "No Photo Submitted",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                )
+                Text(
+                    text = "Verify plaque location via Street View or Web Search before approving.",
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = palette.textSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OcrResultCard(
+    result: PlaqueOcrResult,
+    cleanedWithAi: Boolean,
+    llmAvailable: Boolean,
+    isCleaningWithAi: Boolean,
+    onUseDescription: () -> Unit,
+    onUseTitle: () -> Unit,
+    onCleanWithAi: () -> Unit,
+    onCopy: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = lahmPalette
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.35f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    LahmButton(
-                        text = if (submitting) "Submitting..." else "Submit",
-                        color = palette.primary,
-                        enabled = !submitting && !deleting && markerDto != null && coordinatesValid,
-                        elevated = true,
-                        onClick = { submitEdit() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(TestIds.ADMIN_SUBMIT_BUTTON),
+                    Icon(
+                        imageVector = if (cleanedWithAi) Icons.Filled.AutoAwesome else Icons.Filled.DocumentScanner,
+                        contentDescription = null,
+                        tint = palette.primary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = if (cleanedWithAi) "SCANNED PLAQUE TEXT (AI CLEANED)" else "SCANNED PLAQUE TEXT",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                        color = palette.textSecondary,
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Dismiss scanned text",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
 
-            if (showDeleteConfirm && markerDto != null) {
-                ConfirmDialog(
-                    message = "Delete \"${markerDto?.name?.ifBlank { "this marker" }}\"? This action cannot be undone.",
-                    onConfirm = { deleteMarker() },
-                    onDismiss = { showDeleteConfirm = false },
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = palette.surfaceSecondary,
+            ) {
+                Text(
+                    text = result.suggestedDescription.ifBlank { result.rawText },
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = palette.textPrimary,
+                    modifier = Modifier.padding(10.dp),
                 )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    onClick = onUseDescription,
+                    shape = CircleShape,
+                    color = palette.primary,
+                ) {
+                    Text(
+                        text = "Use Description",
+                        color = palette.onPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+
+                if (result.suggestedTitle.isNotBlank()) {
+                    Surface(
+                        onClick = onUseTitle,
+                        shape = CircleShape,
+                        color = palette.surfaceSecondary,
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                    ) {
+                        Text(
+                            text = "Use Title",
+                            color = palette.primary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+
+                if (llmAvailable && !cleanedWithAi) {
+                    Surface(
+                        onClick = onCleanWithAi,
+                        enabled = !isCleaningWithAi,
+                        shape = CircleShape,
+                        color = palette.accent.copy(alpha = 0.22f),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = palette.primary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = if (isCleaningWithAi) "Cleaning..." else "Clean with AI",
+                                color = palette.primary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    onClick = onCopy,
+                    shape = CircleShape,
+                    color = palette.surfaceSecondary,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ContentCopy,
+                            contentDescription = null,
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "Copy",
+                            color = palette.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DuplicateWarningCard(
+    candidates: List<DuplicateCandidate>,
+    photosBaseUrl: String,
+    expandedId: Int?,
+    onToggleExpand: (Int) -> Unit,
+    verdicts: Map<Int, SemanticDuplicateVerdict>,
+    judgingIds: Set<Int>,
+    llmAvailable: Boolean,
+    onJudgeWithAi: (DuplicateCandidate) -> Unit,
+) {
+    val palette = lahmPalette
+    val hasHigh = candidates.any { it.confidence == DuplicateConfidence.HIGH }
+    val accentColor = if (hasHigh) palette.alert else palette.warning
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(TestIds.ADMIN_DUPLICATE_CARD),
+        shape = RoundedCornerShape(14.dp),
+        color = accentColor.copy(alpha = 0.10f),
+        border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.45f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = if (hasHigh) "POSSIBLE DUPLICATE NEARBY" else "NEARBY APPROVED MARKERS",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                        color = accentColor,
+                    )
+                    Text(
+                        text = "${candidates.size} existing ${if (candidates.size == 1) "marker" else "markers"} found — tap to compare",
+                        fontSize = 12.5.sp,
+                        color = palette.textSecondary,
+                    )
+                }
+            }
+
+            candidates.forEach { candidate ->
+                val isExpanded = expandedId == candidate.marker.id
+                val verdict = verdicts[candidate.marker.id]
+                val isJudging = candidate.marker.id in judgingIds
+                val photoUrls = candidate.marker.displayPhotoUrls(photosBaseUrl)
+                val confColor = when (candidate.confidence) {
+                    DuplicateConfidence.HIGH -> palette.alert
+                    DuplicateConfidence.MEDIUM -> palette.warning
+                    DuplicateConfidence.LOW -> palette.textSecondary
+                }
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleExpand(candidate.marker.id) },
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.surfaceSecondary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (photoUrls.isNotEmpty()) {
+                                    AsyncImage(
+                                        model = photoUrls.first(),
+                                        contentDescription = candidate.marker.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    MarkerIconPlaque(type = candidate.marker.type, size = 22.dp)
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = candidate.marker.name,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = confColor.copy(alpha = 0.15f),
+                                    ) {
+                                        Text(
+                                            text = candidate.confidence.name,
+                                            color = confColor,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = candidate.reason,
+                                    fontSize = 12.sp,
+                                    color = palette.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+
+                                if (verdict != null) {
+                                    val vColor = when (verdict.kind) {
+                                        SemanticVerdictKind.LIKELY_DUPLICATE -> palette.alert
+                                        SemanticVerdictKind.SAME_SITE_DIFFERENT_PLAQUE -> palette.goGreen
+                                        SemanticVerdictKind.DISTINCT -> palette.textSecondary
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = vColor,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                        Text(
+                                            text = "${verdict.kind.label}: ${verdict.reason}",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = vColor,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                contentDescription = if (isExpanded) "Collapse" else "Expand",
+                                tint = palette.textSecondary,
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .size(18.dp),
+                            )
+                        }
+
+                        if (isExpanded) {
+                            if (photoUrls.isNotEmpty()) {
+                                PhotoCarousel(photoUrls = photoUrls, height = 150.dp)
+                            }
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.surfaceSecondary,
+                            ) {
+                                Text(
+                                    text = candidate.marker.description.ifBlank { "(No description)" },
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp,
+                                    color = palette.textPrimary,
+                                    modifier = Modifier.padding(9.dp),
+                                )
+                            }
+                            if (llmAvailable && verdict == null) {
+                                Surface(
+                                    onClick = { onJudgeWithAi(candidate) },
+                                    enabled = !isJudging,
+                                    shape = CircleShape,
+                                    color = palette.accent.copy(alpha = 0.22f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (isJudging) {
+                                            CircularProgressIndicator(
+                                                color = palette.primary,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Filled.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = palette.primary,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = if (isJudging) "Checking on-device..." else "Compare with On-Device AI",
+                                            color = palette.primary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

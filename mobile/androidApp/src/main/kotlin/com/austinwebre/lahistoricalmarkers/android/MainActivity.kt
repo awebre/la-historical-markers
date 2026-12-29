@@ -302,6 +302,7 @@ private fun LahmAppRoot(
                 container = container,
                 initialTab = moderationInitialTab,
                 externalRefreshKey = moderationRefreshKey,
+                onTabSelected = { moderationInitialTab = it },
                 onEditMarker = { markerId ->
                     activeAdminRoute = AdminRoute(markerId = markerId, otp = null)
                 },
@@ -320,6 +321,7 @@ private fun LahmAppRoot(
                         initialTab = moderationInitialTab,
                         externalRefreshKey = moderationRefreshKey,
                         embeddedInTab = true,
+                        onTabSelected = { moderationInitialTab = it },
                         onEditMarker = { markerId ->
                             activeAdminRoute = AdminRoute(markerId = markerId, otp = null)
                         },

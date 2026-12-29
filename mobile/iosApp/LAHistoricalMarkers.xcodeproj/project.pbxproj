@@ -15,6 +15,7 @@
 		3E1721F214662765483C2374 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B312989C7DE8782345BA5AE8 /* Assets.xcassets */; };
 		54118F6C2E1D9549AB392E55 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 7595D7C959956EDB5CFC4E4B /* AppIcon.icon */; };
 		5E4D09F6D27561E6E8194DE9 /* SafariView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 897CDB643EECD2A31D80B1CF /* SafariView.swift */; };
+		640D53DCE0160EAB9C50599E /* OnDeviceIntelligence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D6565BB6B649B3F68FADF49 /* OnDeviceIntelligence.swift */; };
 		7A11F8D4154BC1717D2B7A85 /* AdminScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C25DB0BA253AB886BEF7799 /* AdminScreen.swift */; };
 		7EC153D0FFA47FA39C8C779A /* ModerationDashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A06AA6107DB91C436F245C96 /* ModerationDashboardView.swift */; };
 		7F28BEAB77D7E3471F63C48F /* SubmitMarkerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF02BB018410B43DBB620A43 /* SubmitMarkerView.swift */; };
@@ -37,6 +38,7 @@
 		4FA03BC277256A241A780992 /* LocationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationManager.swift; sourceTree = "<group>"; };
 		53ADCF34033FA966539CB84D /* CommonComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommonComponents.swift; sourceTree = "<group>"; };
 		6020DE242B3646AED96D9891 /* LAHistoricalMarkers.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LAHistoricalMarkers.entitlements; sourceTree = "<group>"; };
+		6D6565BB6B649B3F68FADF49 /* OnDeviceIntelligence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceIntelligence.swift; sourceTree = "<group>"; };
 		7595D7C959956EDB5CFC4E4B /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		897CDB643EECD2A31D80B1CF /* SafariView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariView.swift; sourceTree = "<group>"; };
 		9BE97851E6584F3516A8E0D1 /* ExploreScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExploreScreen.swift; sourceTree = "<group>"; };
@@ -101,6 +103,7 @@
 			children = (
 				9FD8B94D3429DE5B62C15E48 /* IosPasskeyProvider.swift */,
 				D69ED47BC80779EC2DA39D46 /* KeychainTokenStorage.swift */,
+				6D6565BB6B649B3F68FADF49 /* OnDeviceIntelligence.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -245,6 +248,7 @@
 				B65D9D66A32D3F8A423EAD04 /* LocationManager.swift in Sources */,
 				7EC153D0FFA47FA39C8C779A /* ModerationDashboardView.swift in Sources */,
 				D3CB4CCEE69558106D24B85B /* MyMarkersScreen.swift in Sources */,
+				640D53DCE0160EAB9C50599E /* OnDeviceIntelligence.swift in Sources */,
 				5E4D09F6D27561E6E8194DE9 /* SafariView.swift in Sources */,
 				031605C432D51D09E6CD98B1 /* SavedMarkerModal.swift in Sources */,
 				1159697EFE34DAAD80AF3776 /* SettingScreen.swift in Sources */,
@@ -278,7 +282,7 @@
 					"-framework Shared",
 				);
 				PHOTOS_URL = "https://photos.lahistoricalmarkers.com/marker-photos";
-				PRIVACY_POLICY_URL = "https://www.termsfeed.com/live/306db7ec-6f34-4f1d-a1c8-c80b66986e01";
+				PRIVACY_POLICY_URL = "https://lahistoricalmarkers.com/privacy-policy/";
 				PRODUCT_BUNDLE_IDENTIFIER = com.austinwebre.lahistoricalmarkers;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = 1;
@@ -439,7 +443,7 @@
 					"-framework Shared",
 				);
 				PHOTOS_URL = "http://localhost:10000/devstoreaccount1/marker-photos";
-				PRIVACY_POLICY_URL = "https://www.termsfeed.com/live/306db7ec-6f34-4f1d-a1c8-c80b66986e01";
+				PRIVACY_POLICY_URL = "https://lahistoricalmarkers.com/privacy-policy/";
 				PRODUCT_BUNDLE_IDENTIFIER = com.austinwebre.lahistoricalmarkers;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = 1;

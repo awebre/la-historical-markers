@@ -11,7 +11,7 @@ val releaseApiUrl = providers.gradleProperty("API_URL").orElse("https://api.lahi
 val releasePhotosUrl = providers.gradleProperty("PHOTOS_URL").orElse("https://photos.lahistoricalmarkers.com/marker-photos").get()
 val appLinkHost = providers.gradleProperty("APP_LINK_HOST").orElse("api.lahistoricalmarkers.com").get()
 val websiteUrl = providers.gradleProperty("WEBSITE_URL").orElse("https://lahistoricalmarkers.com").get()
-val privacyPolicyUrl = providers.gradleProperty("PRIVACY_POLICY_URL").orElse("https://www.termsfeed.com/live/306db7ec-6f34-4f1d-a1c8-c80b66986e01").get()
+val privacyPolicyUrl = providers.gradleProperty("PRIVACY_POLICY_URL").orElse("https://lahistoricalmarkers.com/privacy-policy/").get()
 val githubUrl = providers.gradleProperty("GITHUB_URL").orElse("https://github.com/awebre/la-historical-markers").get()
 val googleMapsApiKey = providers.gradleProperty("GOOGLE_MAPS_API_KEY")
     .orElse(providers.environmentVariable("GOOGLE_MAPS_API_KEY"))
@@ -135,6 +135,8 @@ dependencies {
     implementation(libs.maplibre.android)
     implementation(libs.play.services.maps)
     implementation(libs.play.services.location)
+    implementation(libs.play.services.mlkit.text.recognition)
+    implementation(libs.mlkit.genai.prompt)
 
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)

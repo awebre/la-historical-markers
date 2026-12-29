@@ -13,6 +13,8 @@ maps-compose = "6.6.0"
 maplibre = "13.8.0"
 play-services-location = "21.3.0"
 play-services-maps = "19.2.0"
+play-services-mlkit-text-recognition = "19.0.2"
+mlkit-genai-prompt = "1.0.0"
 coil = "3.2.0"
 browser = "1.8.0"
 core-ktx = "1.16.0"
@@ -50,6 +52,8 @@ maps-compose = { module = "com.google.maps.android:maps-compose", version.ref = 
 maplibre-android = { module = "org.maplibre.gl:android-sdk", version.ref = "maplibre" }
 play-services-maps = { module = "com.google.android.gms:play-services-maps", version.ref = "play-services-maps" }
 play-services-location = { module = "com.google.android.gms:play-services-location", version.ref = "play-services-location" }
+play-services-mlkit-text-recognition = { module = "com.google.android.gms:play-services-mlkit-text-recognition", version.ref = "play-services-mlkit-text-recognition" }
+mlkit-genai-prompt = { module = "com.google.mlkit:genai-prompt", version.ref = "mlkit-genai-prompt" }
 
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
 coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coil" }

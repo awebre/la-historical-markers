@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -102,14 +103,23 @@ import com.austinwebre.lahistoricalmarkers.android.components.LahmCardBadge
 import com.austinwebre.lahistoricalmarkers.android.components.LahmDivider
 import com.austinwebre.lahistoricalmarkers.android.components.MarkerIconPlaque
 import com.austinwebre.lahistoricalmarkers.android.components.ToastBanner
+import com.austinwebre.lahistoricalmarkers.android.ml.OnDeviceIntelligence
+import com.austinwebre.lahistoricalmarkers.android.ml.SemanticDuplicateVerdict
+import com.austinwebre.lahistoricalmarkers.android.ml.SemanticVerdictKind
 import com.austinwebre.lahistoricalmarkers.android.theme.lahmPalette
+import com.austinwebre.lahistoricalmarkers.domain.DuplicateConfidence
+import com.austinwebre.lahistoricalmarkers.domain.DuplicateDetector
+import com.austinwebre.lahistoricalmarkers.domain.DuplicatePair
+import com.austinwebre.lahistoricalmarkers.domain.Locations
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
 import com.austinwebre.lahistoricalmarkers.model.DeviceLinkCodeResponse
 import com.austinwebre.lahistoricalmarkers.model.FeedbackItemDto
 import com.austinwebre.lahistoricalmarkers.model.InviteSummaryDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerReportDto
+import com.austinwebre.lahistoricalmarkers.model.MarkerType
 import com.austinwebre.lahistoricalmarkers.model.PasskeySummaryDto
+import com.austinwebre.lahistoricalmarkers.model.RegionDto
 import com.austinwebre.lahistoricalmarkers.network.ApiException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -120,7 +130,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val ModerationTopBarBronze = Color(0xFF432812)
+private val ModerationTopBarLight = Color(0xFF432812)
+private val ModerationTopBarDark = Color(0xFF17120D)
 private val ModerationTopBarText = Color(0xFFFAF6F0)
 
 enum class ModerationTab(
@@ -132,6 +143,7 @@ enum class ModerationTab(
     FEEDBACK("Feedback", TestIds.MODERATION_TAB_FEEDBACK),
     INVITES("Invites", TestIds.MODERATION_TAB_INVITES),
     PASSKEYS("Passkeys", TestIds.MODERATION_TAB_PASSKEYS),
+    DUPLICATES("Duplicates", TestIds.MODERATION_TAB_DUPLICATES),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -141,6 +153,7 @@ fun ModerationDashboardScreen(
     initialTab: ModerationTab = ModerationTab.PENDING,
     externalRefreshKey: Int = 0,
     embeddedInTab: Boolean = false,
+    onTabSelected: ((ModerationTab) -> Unit)? = null,
     onEditMarker: (Int) -> Unit,
     onNavigateBack: () -> Unit,
 ) {
@@ -159,6 +172,9 @@ fun ModerationDashboardScreen(
                 add(ModerationTab.INVITES)
             }
             add(ModerationTab.PASSKEYS)
+            if (user?.isModerator == true) {
+                add(ModerationTab.DUPLICATES)
+            }
         }
     }
 
@@ -227,7 +243,7 @@ fun ModerationDashboardScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = ModerationTopBarBronze,
+                    containerColor = if (palette.isDark) ModerationTopBarDark else ModerationTopBarLight,
                     titleContentColor = ModerationTopBarText,
                     navigationIconContentColor = ModerationTopBarText,
                 ),
@@ -243,11 +259,17 @@ fun ModerationDashboardScreen(
                 .imePadding(),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
+                if (palette.isDark) {
+                    LahmDivider()
+                }
                 if (visibleTabs.size > 1) {
                     ModerationPillTabBar(
                         tabs = visibleTabs,
                         selectedTab = selectedTab,
-                        onSelectTab = { selectedTab = it },
+                        onSelectTab = {
+                            selectedTab = it
+                            onTabSelected?.invoke(it)
+                        },
                     )
                 }
 
@@ -290,6 +312,14 @@ fun ModerationDashboardScreen(
                             refreshKey = combinedRefreshKey,
                             onToast = { toastMessage = it },
                         )
+
+                        ModerationTab.DUPLICATES -> DuplicatesTab(
+                            container = container,
+                            refreshKey = combinedRefreshKey,
+                            onEditMarker = onEditMarker,
+                            onRequestRefresh = { refreshTrigger++ },
+                            onToast = { toastMessage = it },
+                        )
                     }
                 }
             }
@@ -298,8 +328,7 @@ fun ModerationDashboardScreen(
                 message = toastMessage,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 16.dp),
+                    .padding(bottom = if (embeddedInTab) 96.dp else 16.dp),
             )
         }
     }
@@ -312,11 +341,20 @@ private fun ModerationPillTabBar(
     onSelectTab: (ModerationTab) -> Unit,
 ) {
     val palette = lahmPalette
+    val scrollState = rememberScrollState()
+    LaunchedEffect(selectedTab, tabs) {
+        val index = tabs.indexOf(selectedTab)
+        if (index >= 0 && tabs.size > 1) {
+            val fraction = index.toFloat() / (tabs.size - 1).toFloat()
+            val target = (scrollState.maxValue * fraction).toInt()
+            scrollState.animateScrollTo(target)
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(palette.background)
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1726,6 +1764,414 @@ private fun PasskeysTab(
             },
             onDismiss = { passkeyToRevoke = null },
         )
+    }
+}
+
+@Composable
+private fun DuplicatesTab(
+    container: AppContainer,
+    refreshKey: Int,
+    onEditMarker: (Int) -> Unit,
+    onRequestRefresh: () -> Unit,
+    onToast: (String) -> Unit,
+) {
+    val palette = lahmPalette
+    val scope = rememberCoroutineScope()
+    var isLoading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var pairs by remember { mutableStateOf<List<DuplicatePair>>(emptyList()) }
+    var scannedCount by remember { mutableIntStateOf(0) }
+    var llmAvailable by remember { mutableStateOf(false) }
+    var verdicts by remember { mutableStateOf<Map<String, SemanticDuplicateVerdict>>(emptyMap()) }
+    var judgingKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var markerToDelete by remember { mutableStateOf<MarkerDto?>(null) }
+    var localRefresh by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        llmAvailable = OnDeviceIntelligence.isOnDeviceLlmAvailable()
+    }
+
+    LaunchedEffect(refreshKey, localRefresh) {
+        isLoading = true
+        error = null
+        try {
+            val statewide = RegionDto(
+                latitude = Locations.center.latitude,
+                longitude = Locations.center.longitude,
+                latitudeDelta = 6.0,
+                longitudeDelta = 6.0,
+            )
+            val approved = container.api.getMarkersByRegion(
+                region = statewide,
+                userLocation = null,
+                typeFilters = listOf(MarkerType.OFFICIAL, MarkerType.OTHER),
+            )
+            scannedCount = approved.size
+            pairs = DuplicateDetector.findDuplicatePairs(
+                approvedMarkers = approved,
+                maxProximityMeters = 200.0,
+                maxResults = 50,
+            )
+            isLoading = false
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            error = t.message?.takeIf { it.isNotBlank() } ?: "Failed to scan markers for duplicates."
+            isLoading = false
+        }
+    }
+
+    when {
+        isLoading -> ModerationLoadingState()
+        error != null -> ModerationErrorState(
+            message = error.orEmpty(),
+            onRetry = { localRefresh++ },
+        )
+        pairs.isEmpty() -> ModerationEmptyState(
+            kicker = "DUPLICATE AUDIT",
+            title = "No Suspected Duplicates",
+            subtitle = "Scanned $scannedCount approved markers across Louisiana — no close or matching duplicates found.",
+            actionLabel = "Scan Again",
+            onAction = { localRefresh++ },
+        )
+        else -> LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "duplicates_summary") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        EditorialKicker(text = "${pairs.size} SUSPECTED ${if (pairs.size == 1) "PAIR" else "PAIRS"}")
+                        Text(
+                            text = "Scanned $scannedCount approved markers",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                        )
+                    }
+                    Surface(
+                        onClick = { localRefresh++ },
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.surface,
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Rescan",
+                                tint = palette.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "Rescan",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.primary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            items(pairs, key = { "${it.first.id}-${it.second.id}" }) { pair ->
+                val pairKey = "${pair.first.id}-${pair.second.id}"
+                val verdict = verdicts[pairKey]
+                val isJudging = pairKey in judgingKeys
+                val confColor = when (pair.confidence) {
+                    DuplicateConfidence.HIGH -> palette.alert
+                    DuplicateConfidence.MEDIUM -> palette.warning
+                    DuplicateConfidence.LOW -> palette.textSecondary
+                }
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, confColor.copy(alpha = 0.35f)),
+                    shadowElevation = 2.dp,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            StatusPill(text = pair.confidence.name, color = confColor)
+                            Text(
+                                text = pair.reason,
+                                fontSize = 12.sp,
+                                color = palette.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        if (verdict != null) {
+                            val vColor = when (verdict.kind) {
+                                SemanticVerdictKind.LIKELY_DUPLICATE -> palette.alert
+                                SemanticVerdictKind.SAME_SITE_DIFFERENT_PLAQUE -> palette.goGreen
+                                SemanticVerdictKind.DISTINCT -> palette.textSecondary
+                            }
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = vColor.copy(alpha = 0.12f),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = vColor,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "${verdict.kind.label}: ${verdict.reason}",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = vColor,
+                                    )
+                                }
+                            }
+                        } else if (llmAvailable) {
+                            Surface(
+                                onClick = {
+                                    scope.launch {
+                                        judgingKeys = judgingKeys + pairKey
+                                        val result = OnDeviceIntelligence.judgeDuplicate(
+                                            nameA = pair.first.name,
+                                            descriptionA = pair.first.description,
+                                            ocrTextA = null,
+                                            nameB = pair.second.name,
+                                            descriptionB = pair.second.description,
+                                            distanceMeters = pair.distanceMeters,
+                                        )
+                                        if (result != null) {
+                                            verdicts = verdicts + (pairKey to result)
+                                        } else {
+                                            onToast("On-device AI isn't ready on this device right now.")
+                                        }
+                                        judgingKeys = judgingKeys - pairKey
+                                    }
+                                },
+                                enabled = !isJudging,
+                                shape = RoundedCornerShape(999.dp),
+                                color = palette.accent.copy(alpha = 0.22f),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (isJudging) {
+                                        CircularProgressIndicator(
+                                            color = palette.primary,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = palette.primary,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isJudging) "Comparing on-device..." else "Compare with On-Device AI",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.primary,
+                                    )
+                                }
+                            }
+                        }
+
+                        DuplicateMarkerRow(
+                            marker = pair.first,
+                            photosBaseUrl = container.config.photosUrl,
+                            onReview = { onEditMarker(pair.first.id) },
+                            onDelete = { markerToDelete = pair.first },
+                        )
+
+                        LahmDivider()
+
+                        DuplicateMarkerRow(
+                            marker = pair.second,
+                            photosBaseUrl = container.config.photosUrl,
+                            onReview = { onEditMarker(pair.second.id) },
+                            onDelete = { markerToDelete = pair.second },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    markerToDelete?.let { target ->
+        ConfirmDialog(
+            message = "Delete \"${target.name.ifBlank { "Marker #${target.id}" }}\" (#${target.id})? This action cannot be undone.",
+            onConfirm = {
+                scope.launch {
+                    runCatching { container.moderationApi.deleteMarker(target.id) }
+                        .onSuccess {
+                            onToast("Deleted \"${target.name.ifBlank { "Marker #${target.id}" }}\".")
+                            onRequestRefresh()
+                            localRefresh++
+                        }
+                        .onFailure { t ->
+                            onToast(t.message ?: "Failed to delete marker.")
+                        }
+                }
+            },
+            onDismiss = { markerToDelete = null },
+        )
+    }
+}
+
+@Composable
+private fun DuplicateMarkerRow(
+    marker: MarkerDto,
+    photosBaseUrl: String,
+    onReview: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val palette = lahmPalette
+    val photoUrls = marker.displayPhotoUrls(photosBaseUrl)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surfaceSecondary)
+                    .border(1.dp, palette.borderSubtle, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (photoUrls.isNotEmpty()) {
+                    AsyncImage(
+                        model = photoUrls.first(),
+                        contentDescription = marker.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    MarkerIconPlaque(type = marker.type, size = 24.dp)
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = marker.name.ifBlank { "Marker #${marker.id}" },
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (marker.description.isNotBlank()) {
+                    Text(
+                        text = marker.description,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        color = palette.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = "#${marker.id} • ${String.format(Locale.US, "%.4f, %.4f", marker.latitude, marker.longitude)}",
+                    fontSize = 11.5.sp,
+                    color = palette.textSecondary,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                onClick = onReview,
+                shape = RoundedCornerShape(999.dp),
+                color = palette.tonalButtonBg,
+                modifier = Modifier.weight(1f),
+            ) {
+                Row(
+                    modifier = Modifier.padding(vertical = 7.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = null,
+                        tint = palette.tonalButtonText,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Review",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.tonalButtonText,
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onDelete,
+                shape = RoundedCornerShape(999.dp),
+                color = palette.alert.copy(alpha = 0.14f),
+                modifier = Modifier.weight(1f),
+            ) {
+                Row(
+                    modifier = Modifier.padding(vertical = 7.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = null,
+                        tint = palette.alert,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Delete",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.alert,
+                    )
+                }
+            }
+        }
     }
 }
 

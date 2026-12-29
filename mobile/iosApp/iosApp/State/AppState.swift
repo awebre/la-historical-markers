@@ -80,9 +80,9 @@ final class AppState: ObservableObject {
             apiUrl: (info["API_URL"] as? String) ?? "http://localhost:5295",
             photosUrl: (info["PHOTOS_URL"] as? String) ?? "http://localhost:10000/devstoreaccount1/marker-photos",
             websiteUrl: (info["WEBSITE_URL"] as? String) ?? "https://lahistoricalmarkers.com",
-            privacyPolicyUrl: (info["PRIVACY_POLICY_URL"] as? String) ?? "https://www.termsfeed.com/live/306db7ec-6f34-4f1d-a1c8-c80b66986e01",
+            privacyPolicyUrl: (info["PRIVACY_POLICY_URL"] as? String) ?? "https://lahistoricalmarkers.com/privacy-policy/",
             githubUrl: (info["GITHUB_URL"] as? String) ?? "https://github.com/awebre/la-historical-markers",
-            termsUrl: "https://www.termsfeed.com/live/306db7ec-6f34-4f1d-a1c8-c80b66986e01",
+            termsUrl: "https://lahistoricalmarkers.com/privacy-policy/",
             deepLinkBaseUrl: "lahm:///admin/marker/"
         )
         let store = UserDefaultsKeyValueStore(defaults: .standard)

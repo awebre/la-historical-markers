@@ -327,6 +327,8 @@ object TestIds {
     const val ADMIN_APPROVED_SWITCH = "admin_approved_switch"
     const val ADMIN_SUBMIT_BUTTON = "admin_submit_button"
     const val ADMIN_ERROR_ALERT = "admin_error_alert"
+    const val ADMIN_DUPLICATE_CARD = "admin_duplicate_card"
+    const val ADMIN_SCAN_TEXT_BUTTON = "admin_scan_text_button"
 
     // Auth & Account
     const val MORE_ACCOUNT_ROW = "more_account_row"
@@ -342,6 +344,7 @@ object TestIds {
     // Moderation
     const val MODERATION_DASHBOARD_BUTTON = "moderation_dashboard_button"
     const val MODERATION_TAB_PENDING = "moderation_tab_pending"
+    const val MODERATION_TAB_DUPLICATES = "moderation_tab_duplicates"
     const val MODERATION_TAB_REPORTS = "moderation_tab_reports"
     const val MODERATION_TAB_FEEDBACK = "moderation_tab_feedback"
     const val MODERATION_TAB_INVITES = "moderation_tab_invites"
