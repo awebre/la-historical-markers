@@ -6,10 +6,7 @@ struct SettingScreen: View {
     @ObservedObject private var pushManager = PushNotificationManager.shared
     @Environment(\.openURL) private var openURL
 
-    @StateObject private var keyboard = KeyboardObserver()
-    @State private var email = ""
-    @State private var feedback = ""
-    @State private var isSubmitting = false
+    @State private var showFeedbackSheet = false
     @State private var isSigningOut = false
     @State private var moderationInitialTab: ModerationTab? = nil
     @State private var showEditNameAlert = false
@@ -18,143 +15,60 @@ struct SettingScreen: View {
 
     private var config: AppConfig { appState.container.config }
 
+    private var appVersionText: String? {
+        let info = Bundle.main.infoDictionary
+        let shortVersion = info?["CFBundleShortVersionString"] as? String
+        let buildNumber = info?["CFBundleVersion"] as? String
+        switch (shortVersion, buildNumber) {
+        case let (v?, b?) where !v.isEmpty && !b.isEmpty:
+            return "Version \(v) (\(b))"
+        case let (v?, _) where !v.isEmpty:
+            return "Version \(v)"
+        default:
+            return nil
+        }
+    }
+
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            ScrollView {
+        ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                // Links Section
-                VStack(alignment: .leading, spacing: 12) {
-                    SectionHeading(kicker: "RESOURCES", text: "Links")
+                Text("Settings")
+                    .font(LahmTypography.serifTitle(28, weight: .bold))
+                    .foregroundColor(LahmColors.textPrimary)
+                    .padding(.horizontal, 2)
 
-                    VStack(spacing: 0) {
-                        LinkRow(
-                            text: "Our Website",
-                            systemImage: "safari",
-                            badgeColor: LahmColors.primary,
-                            textColor: LahmColors.textPrimary,
-                            testId: TestIds.shared.LINK_WEBSITE
-                        ) {
-                            if let url = URL(string: config.websiteUrl) {
-                                openURL(url)
-                            }
-                        }
-
-                        Rectangle()
-                            .fill(LahmColors.separator)
-                            .frame(height: 0.5)
-                            .padding(.leading, 56)
-
-                        LinkRow(
-                            text: "Source Code on GitHub",
-                            systemImage: "chevron.left.forwardslash.chevron.right",
-                            badgeColor: LahmColors.primary,
-                            textColor: LahmColors.textPrimary,
-                            testId: TestIds.shared.LINK_GITHUB
-                        ) {
-                            if let url = URL(string: config.githubUrl) {
-                                openURL(url)
-                            }
-                        }
-
-                        Rectangle()
-                            .fill(LahmColors.separator)
-                            .frame(height: 0.5)
-                            .padding(.leading, 56)
-
-                        LinkRow(
-                            text: "Privacy Policy",
-                            systemImage: "doc.text",
-                            badgeColor: LahmColors.red500,
-                            textColor: LahmColors.red500,
-                            testId: TestIds.shared.LINK_PRIVACY
-                        ) {
-                            if let url = URL(string: config.privacyPolicyUrl) {
-                                openURL(url)
-                            }
-                        }
-                    }
-                    .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(LahmColors.separator, lineWidth: 1)
-                    )
-                }
-
-                // Feedback Section
-                VStack(alignment: .leading, spacing: 12) {
-                    SectionHeading(kicker: "GET IN TOUCH", text: "Feedback")
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Have feedback about the app? We'd love to hear from you.")
-                            .font(.system(size: 15))
-                            .foregroundColor(LahmColors.textSecondary)
-                            .padding(.bottom, 4)
-
-                        FormGroup(
-                            label: "Email (Optional):",
-                            text: $email,
-                            placeholder: "dev@lahistoricalmarkers.com",
-                            disabled: isSubmitting,
-                            keyboardType: .emailAddress,
-                            testId: TestIds.shared.FEEDBACK_EMAIL_INPUT
-                        )
-
-                        FormGroup(
-                            label: "Feedback:",
-                            text: $feedback,
-                            placeholder: "I'd like to see...",
-                            multiline: true,
-                            disabled: isSubmitting,
-                            testId: TestIds.shared.FEEDBACK_TEXT_INPUT
-                        )
-
-                        LahmButton(
-                            title: isSubmitting ? "Submitting..." : "Submit Feedback",
-                            color: LahmColors.red500,
-                            style: .solid,
-                            foregroundColor: LahmColors.lightText,
-                            fullWidth: true,
-                            disabled: feedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting,
-                            testId: TestIds.shared.FEEDBACK_SUBMIT_BUTTON
-                        ) {
-                            Task { await submitFeedback() }
-                        }
-                        .padding(.top, 12)
-                    }
-                    .padding(16)
-                    .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(LahmColors.separator, lineWidth: 1)
-                    )
-                }
-
-                // Field Guide Account Section
                 accountSection
+
+                if appState.authSession.isSignedIn, let user = appState.authSession.user {
+                    notificationsSection(for: user)
+                }
+
+                supportAndAboutSection
+
+                if let versionText = appVersionText {
+                    Text(versionText)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(LahmColors.textSecondary.opacity(0.75))
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 2)
+                }
             }
             .padding(.horizontal, 18)
-            .padding(.top, 18)
-            .padding(.bottom, keyboard.isVisible ? max(108, keyboard.height + 72) : 108)
-            .background {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        dismissActiveKeyboard()
-                    }
-            }
-            }
-            .background(LahmColors.mediumBackground.ignoresSafeArea())
-            .scrollDismissesKeyboard(.interactively)
-
-            if keyboard.isVisible {
-                KeyboardDismissGlassButton()
-                    .padding(.trailing, 16)
-                    .padding(.bottom, keyboard.height + 12)
-                    .ignoresSafeArea(edges: .bottom)
-                    .transition(.scale(scale: 0.78).combined(with: .opacity))
-            }
+            .padding(.top, 14)
+            .padding(.bottom, 108)
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: keyboard.isVisible)
+        .background(LahmColors.mediumBackground.ignoresSafeArea())
+        .sheet(isPresented: $showFeedbackSheet) {
+            FeedbackSheetView(
+                onSubmitSuccess: {
+                    showFeedbackSheet = false
+                    appState.showToast("Thanks for your feedback!")
+                }
+            )
+            .environmentObject(appState)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .fullScreenCover(item: $moderationInitialTab) { tab in
             ModerationDashboardView(initialTab: tab) {
                 moderationInitialTab = nil
@@ -172,26 +86,30 @@ struct SettingScreen: View {
         }
     }
 
+    // MARK: - Account Section
+
     private var accountSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHeading(kicker: "ACCOUNT", text: "Field Guide Account")
+        VStack(alignment: .leading, spacing: 8) {
+            BrassKicker(text: "ACCOUNT")
+                .padding(.horizontal, 4)
 
             if appState.authSession.isSignedIn, let user = appState.authSession.user {
                 VStack(spacing: 0) {
-                    // Signed-in profile header
+                    // Profile summary row
                     HStack(spacing: 12) {
                         Image(systemName: user.isAdmin ? "shield.checkered" : "person.crop.circle.fill")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundColor(LahmColors.primary)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 38, height: 38)
                             .background(LahmColors.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 8) {
                                 let shownName = user.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
                                 Text(shownName.isEmpty ? "Anonymous Explorer" : shownName)
-                                    .font(LahmTypography.serifRowTitle(16.5, weight: .bold))
+                                    .font(LahmTypography.serifRowTitle(16, weight: .bold))
                                     .foregroundColor(LahmColors.textPrimary)
+                                    .lineLimit(1)
 
                                 let roleLabel: String = user.isAdmin ? "Admin" : (user.isModerator ? "Moderator" : "Explorer")
                                 let badgeTint: Color = user.isAdmin ? LahmColors.accent : (user.isModerator ? LahmColors.secondaryPin : LahmColors.primary)
@@ -199,13 +117,14 @@ struct SettingScreen: View {
                                     .font(.system(size: 11, weight: .bold))
                                     .foregroundColor(user.isAdmin ? LahmColors.primary : badgeTint)
                                     .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
+                                    .padding(.vertical, 2.5)
                                     .background(badgeTint.opacity(0.16), in: Capsule())
                             }
 
                             Text("@\(user.userName)")
-                                .font(.system(size: 13.5))
+                                .font(.system(size: 13))
                                 .foregroundColor(LahmColors.textSecondary)
+                                .lineLimit(1)
                         }
 
                         Spacer()
@@ -225,15 +144,18 @@ struct SettingScreen: View {
                         .disabled(isSavingDisplayName)
                         .accessibilityLabel("Edit display name")
                     }
-                    .padding(14)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
 
                     if user.isModerator {
-                        LahmButton(
-                            title: "Moderation Dashboard",
-                            color: LahmColors.primary,
-                            style: .solid,
+                        settingsDivider(leadingInset: 54)
+
+                        SettingsRow(
+                            text: "Moderation Dashboard",
                             systemImage: "checklist",
-                            fullWidth: true,
+                            badgeColor: LahmColors.primary,
+                            textColor: LahmColors.textPrimary,
+                            trailingIcon: "chevron.right",
                             testId: TestIds.shared.MODERATION_DASHBOARD_BUTTON
                         ) {
                             if appState.showModerationTab {
@@ -243,41 +165,135 @@ struct SettingScreen: View {
                                 moderationInitialTab = .pending
                             }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 12)
                     }
 
-                    Rectangle()
-                        .fill(LahmColors.separator)
-                        .frame(height: 0.5)
+                    settingsDivider(leadingInset: 54)
 
-                    AccountActionRow(
+                    SettingsRow(
                         text: "Manage Passkeys",
                         systemImage: "key.fill",
                         badgeColor: LahmColors.primary,
                         textColor: LahmColors.textPrimary,
-                        trailingChevron: true
+                        trailingIcon: "chevron.right"
                     ) {
                         moderationInitialTab = .passkeys
                     }
 
-                    Rectangle()
-                        .fill(LahmColors.separator)
-                        .frame(height: 0.5)
-                        .padding(.leading, 56)
+                    settingsDivider(leadingInset: 54)
 
+                    SettingsRow(
+                        text: isSigningOut ? "Signing Out..." : "Sign Out",
+                        systemImage: "rectangle.portrait.and.arrow.right",
+                        badgeColor: LahmColors.red500,
+                        textColor: LahmColors.red500,
+                        trailingIcon: nil,
+                        disabled: isSigningOut,
+                        testId: TestIds.shared.AUTH_SIGN_OUT_BUTTON
+                    ) {
+                        Task { await signOut() }
+                    }
+                }
+                .settingsCardStyle()
+            } else {
+                Button {
+                    appState.presentAuthSheet()
+                } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: "bell.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(LahmColors.secondaryPin)
-                            .frame(width: 32, height: 32)
-                            .background(LahmColors.secondaryPin.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        Image(systemName: "person.crop.circle.badge.plus")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(LahmColors.primary)
+                            .frame(width: 38, height: 38)
+                            .background(LahmColors.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Submission Updates")
-                                .font(.system(size: 16, weight: .medium))
+                            Text(appState.authSession.isRestoring ? "Restoring Session..." : "Sign In or Create Account")
+                                .font(.system(size: 16, weight: .semibold))
                                 .foregroundColor(LahmColors.textPrimary)
-                            Text("Approved, merged, or removed markers")
+                            Text("Track submissions & get status alerts")
+                                .font(.system(size: 13))
+                                .foregroundColor(LahmColors.textSecondary)
+                        }
+
+                        Spacer()
+
+                        if appState.authSession.isRestoring {
+                            ProgressView()
+                                .scaleEffect(0.85)
+                        } else {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(LahmColors.textSecondary)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 13)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(appState.authSession.isRestoring)
+                .accessibilityIdentifier(TestIds.shared.MORE_ACCOUNT_ROW)
+                .settingsCardStyle()
+            }
+        }
+    }
+
+    // MARK: - Notifications Section
+
+    private func notificationsSection(for user: AuthUserDto) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            BrassKicker(text: "NOTIFICATIONS")
+                .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Image(systemName: "bell.fill")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundColor(LahmColors.secondaryPin)
+                        .frame(width: 30, height: 30)
+                        .background(LahmColors.secondaryPin.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text("Submission Updates")
+                            .font(.system(size: 15.5, weight: .medium))
+                            .foregroundColor(LahmColors.textPrimary)
+                        Text("Approved, merged, or removed")
+                            .font(.system(size: 12.5))
+                            .foregroundColor(LahmColors.textSecondary)
+                    }
+
+                    Spacer()
+
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { pushManager.submissionUpdatesEnabled },
+                            set: { newValue in
+                                Task { await pushManager.setSubmissionUpdatesEnabled(newValue) }
+                            }
+                        )
+                    )
+                    .labelsHidden()
+                    .tint(LahmColors.primary)
+                    .disabled(pushManager.isUpdating)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                if user.isModerator || user.isAdmin {
+                    settingsDivider(leadingInset: 54)
+
+                    HStack(spacing: 12) {
+                        Image(systemName: "bell.badge.fill")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundColor(LahmColors.accent)
+                            .frame(width: 30, height: 30)
+                            .background(LahmColors.accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text("Moderation Alerts")
+                                .font(.system(size: 15.5, weight: .medium))
+                                .foregroundColor(LahmColors.textPrimary)
+                            Text("New submissions, reports & feedback")
                                 .font(.system(size: 12.5))
                                 .foregroundColor(LahmColors.textSecondary)
                         }
@@ -287,104 +303,98 @@ struct SettingScreen: View {
                         Toggle(
                             "",
                             isOn: Binding(
-                                get: { pushManager.submissionUpdatesEnabled },
+                                get: { pushManager.isEnabled },
                                 set: { newValue in
-                                    Task { await pushManager.setSubmissionUpdatesEnabled(newValue) }
+                                    Task { await pushManager.setModeratorAlertsEnabled(newValue) }
                                 }
                             )
                         )
                         .labelsHidden()
                         .tint(LahmColors.primary)
                         .disabled(pushManager.isUpdating)
+                        .accessibilityIdentifier(TestIds.shared.MODERATION_NOTIFICATIONS_SWITCH)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-
-                    if user.isModerator || user.isAdmin {
-                        Rectangle()
-                            .fill(LahmColors.separator)
-                            .frame(height: 0.5)
-                            .padding(.leading, 56)
-
-                        HStack(spacing: 12) {
-                            Image(systemName: "bell.badge.fill")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(LahmColors.accent)
-                                .frame(width: 32, height: 32)
-                                .background(LahmColors.accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Moderation Alerts")
-                                    .font(.system(size: 16, weight: .medium))
-                                    .foregroundColor(LahmColors.textPrimary)
-                                Text("New submissions, reports & feedback")
-                                    .font(.system(size: 12.5))
-                                    .foregroundColor(LahmColors.textSecondary)
-                            }
-
-                            Spacer()
-
-                            Toggle(
-                                "",
-                                isOn: Binding(
-                                    get: { pushManager.isEnabled },
-                                    set: { newValue in
-                                        Task { await pushManager.setModeratorAlertsEnabled(newValue) }
-                                    }
-                                )
-                            )
-                            .labelsHidden()
-                            .tint(LahmColors.primary)
-                            .disabled(pushManager.isUpdating)
-                            .accessibilityIdentifier(TestIds.shared.MODERATION_NOTIFICATIONS_SWITCH)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                    }
-
-                    Rectangle()
-                        .fill(LahmColors.separator)
-                        .frame(height: 0.5)
-                        .padding(.leading, 56)
-
-                    AccountActionRow(
-                        text: isSigningOut ? "Signing Out..." : "Sign Out",
-                        systemImage: "rectangle.portrait.and.arrow.right",
-                        badgeColor: LahmColors.red500,
-                        textColor: LahmColors.red500,
-                        trailingChevron: false,
-                        disabled: isSigningOut,
-                        testId: TestIds.shared.AUTH_SIGN_OUT_BUTTON
-                    ) {
-                        Task { await signOut() }
-                    }
                 }
-                .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(LahmColors.separator, lineWidth: 1)
-                )
-            } else {
-                VStack(spacing: 0) {
-                    AccountActionRow(
-                        text: appState.authSession.isRestoring ? "Restoring Session..." : "Account & Moderation",
-                        systemImage: "key.viewfinder",
-                        badgeColor: LahmColors.primary,
-                        textColor: LahmColors.textPrimary,
-                        trailingChevron: !appState.authSession.isRestoring,
-                        disabled: appState.authSession.isRestoring,
-                        testId: TestIds.shared.MORE_ACCOUNT_ROW
-                    ) {
-                        appState.presentAuthSheet()
-                    }
-                }
-                .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(LahmColors.separator, lineWidth: 1)
-                )
             }
+            .settingsCardStyle()
         }
+    }
+
+    // MARK: - Support & About Section
+
+    private var supportAndAboutSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            BrassKicker(text: "SUPPORT & ABOUT")
+                .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                SettingsRow(
+                    text: "Send Feedback",
+                    systemImage: "text.bubble",
+                    badgeColor: LahmColors.primary,
+                    textColor: LahmColors.textPrimary,
+                    trailingIcon: "chevron.right",
+                    testId: TestIds.shared.SETTINGS_FEEDBACK_ROW
+                ) {
+                    showFeedbackSheet = true
+                }
+
+                settingsDivider(leadingInset: 54)
+
+                SettingsRow(
+                    text: "Our Website",
+                    systemImage: "safari",
+                    badgeColor: LahmColors.primary,
+                    textColor: LahmColors.textPrimary,
+                    trailingIcon: "arrow.up.right",
+                    testId: TestIds.shared.LINK_WEBSITE
+                ) {
+                    if let url = URL(string: config.websiteUrl) {
+                        openURL(url)
+                    }
+                }
+
+                settingsDivider(leadingInset: 54)
+
+                SettingsRow(
+                    text: "Source Code on GitHub",
+                    systemImage: "chevron.left.forwardslash.chevron.right",
+                    badgeColor: LahmColors.primary,
+                    textColor: LahmColors.textPrimary,
+                    trailingIcon: "arrow.up.right",
+                    testId: TestIds.shared.LINK_GITHUB
+                ) {
+                    if let url = URL(string: config.githubUrl) {
+                        openURL(url)
+                    }
+                }
+
+                settingsDivider(leadingInset: 54)
+
+                SettingsRow(
+                    text: "Privacy Policy",
+                    systemImage: "doc.text",
+                    badgeColor: LahmColors.primary,
+                    textColor: LahmColors.textPrimary,
+                    trailingIcon: "arrow.up.right",
+                    testId: TestIds.shared.LINK_PRIVACY
+                ) {
+                    if let url = URL(string: config.privacyPolicyUrl) {
+                        openURL(url)
+                    }
+                }
+            }
+            .settingsCardStyle()
+        }
+    }
+
+    private func settingsDivider(leadingInset: CGFloat = 0) -> some View {
+        Rectangle()
+            .fill(LahmColors.separator)
+            .frame(height: 0.5)
+            .padding(.leading, leadingInset)
     }
 
     private func saveDisplayName() async {
@@ -408,9 +418,93 @@ struct SettingScreen: View {
         try? await appState.container.authSession.signOut()
         appState.showToast("Signed out.")
     }
+}
+
+// MARK: - Feedback Sheet
+
+private struct FeedbackSheetView: View {
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+
+    let onSubmitSuccess: () -> Void
+
+    @State private var email = ""
+    @State private var feedback = ""
+    @State private var isSubmitting = false
+    @State private var errorMessage = ""
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Have a suggestion or spotted a bug? We'd love to hear from you.")
+                        .font(.system(size: 14.5))
+                        .foregroundColor(LahmColors.textSecondary)
+
+                    if !errorMessage.isEmpty {
+                        LahmAlert(text: errorMessage) {
+                            errorMessage = ""
+                        }
+                    }
+
+                    FormGroup(
+                        label: "Email (Optional):",
+                        text: $email,
+                        placeholder: "dev@lahistoricalmarkers.com",
+                        disabled: isSubmitting,
+                        keyboardType: .emailAddress,
+                        testId: TestIds.shared.FEEDBACK_EMAIL_INPUT
+                    )
+
+                    FormGroup(
+                        label: "Feedback:",
+                        text: $feedback,
+                        placeholder: "I'd like to see...",
+                        multiline: true,
+                        disabled: isSubmitting,
+                        testId: TestIds.shared.FEEDBACK_TEXT_INPUT
+                    )
+
+                    LahmButton(
+                        title: isSubmitting ? "Submitting..." : "Submit Feedback",
+                        color: LahmColors.primary,
+                        style: .solid,
+                        foregroundColor: LahmColors.onPrimary,
+                        fullWidth: true,
+                        disabled: feedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting,
+                        testId: TestIds.shared.FEEDBACK_SUBMIT_BUTTON
+                    ) {
+                        Task { await submitFeedback() }
+                    }
+                    .padding(.top, 8)
+                }
+                .padding(18)
+                .background {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            dismissActiveKeyboard()
+                        }
+                }
+            }
+            .background(LahmColors.lightBackground.ignoresSafeArea())
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Send Feedback")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        dismiss()
+                    }
+                    .disabled(isSubmitting)
+                }
+            }
+        }
+    }
 
     private func submitFeedback() async {
         isSubmitting = true
+        errorMessage = ""
         defer { isSubmitting = false }
         let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
@@ -420,70 +514,32 @@ struct SettingScreen: View {
             )
             email = ""
             feedback = ""
-            appState.showToast("Thanks for your feedback!")
+            onSubmitSuccess()
         } catch {
-            appState.showToast("Failed to submit feedback. Please try again.")
+            errorMessage = "Failed to submit feedback. Please try again."
         }
     }
 }
 
-private struct SectionHeading: View {
-    let kicker: String
-    let text: String
+// MARK: - Helpers
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            BrassKicker(text: kicker)
-            Text(text)
-                .font(LahmTypography.serifTitle(26, weight: .bold))
-                .foregroundColor(LahmColors.textPrimary)
-        }
-        .padding(.horizontal, 2)
+private extension View {
+    func settingsCardStyle() -> some View {
+        self
+            .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(LahmColors.separator, lineWidth: 1)
+            )
     }
 }
 
-private struct LinkRow: View {
+private struct SettingsRow: View {
     let text: String
     let systemImage: String
     let badgeColor: Color
     let textColor: Color
-    let testId: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(badgeColor)
-                    .frame(width: 32, height: 32)
-                    .background(badgeColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                Text(text)
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundColor(textColor)
-
-                Spacer()
-
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(LahmColors.textSecondary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(testId)
-    }
-}
-
-private struct AccountActionRow: View {
-    let text: String
-    let systemImage: String
-    let badgeColor: Color
-    let textColor: Color
-    var trailingChevron: Bool = true
+    var trailingIcon: String? = "chevron.right"
     var disabled: Bool = false
     var testId: String? = nil
     let action: () -> Void
@@ -492,25 +548,25 @@ private struct AccountActionRow: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14.5, weight: .semibold))
                     .foregroundColor(badgeColor)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 30, height: 30)
                     .background(badgeColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 Text(text)
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 15.5, weight: .medium))
                     .foregroundColor(textColor)
 
                 Spacer()
 
-                if trailingChevron {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
+                if let trailingIcon {
+                    Image(systemName: trailingIcon)
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundColor(LahmColors.textSecondary)
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 13)
+            .padding(.vertical, 11.5)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

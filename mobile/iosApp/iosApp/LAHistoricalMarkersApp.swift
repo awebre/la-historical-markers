@@ -245,11 +245,11 @@ private struct FloatingLiquidDock: View {
                 }
 
                 TabBarButton(
-                    title: "More",
+                    title: "Settings",
                     isSelected: selectedTab == .more,
                     testId: TestIds.shared.TAB_MORE
                 ) {
-                    Image(systemName: selectedTab == .more ? "ellipsis.circle.fill" : "ellipsis.circle")
+                    Image(systemName: selectedTab == .more ? "gearshape.fill" : "gearshape")
                         .font(.system(size: 18, weight: selectedTab == .more ? .semibold : .medium))
                 } action: {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {

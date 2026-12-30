@@ -71,7 +71,8 @@ export const TestIds = {
   SAVED_DELETE_BUTTON: 'saved_delete_button',
   SAVED_DONE_BUTTON: 'saved_done_button',
 
-  // More / Settings
+  // Settings
+  SETTINGS_FEEDBACK_ROW: 'settings_feedback_row',
   LINK_WEBSITE: 'link_website',
   LINK_GITHUB: 'link_github',
   LINK_PRIVACY: 'link_privacy',

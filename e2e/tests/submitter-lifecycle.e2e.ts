@@ -75,11 +75,9 @@ describe('Submitter Lifecycle (Merged & Removed Outcomes, View Live Marker)', ()
       });
 
       await screen.getByTestId(TestIds.TAB_MORE).tap();
-      await screen.scrollTo('bottom');
       const signOutBtn = screen.getByTestId(TestIds.AUTH_SIGN_OUT_BUTTON);
       if (await signOutBtn.isVisible()) {
         await signOutBtn.tap();
-        await screen.scrollTo('bottom');
       }
 
       await screen.getByTestId(TestIds.MORE_ACCOUNT_ROW).tap();

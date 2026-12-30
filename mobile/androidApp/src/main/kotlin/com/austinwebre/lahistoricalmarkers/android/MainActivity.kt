@@ -37,10 +37,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Pending
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.Bookmarks
-import androidx.compose.material.icons.outlined.Pending
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -109,7 +109,7 @@ private enum class MainTab(
     EXPLORE("Explore", Icons.Filled.Explore, Icons.Filled.Explore, TestIds.TAB_EXPLORE),
     MY_MARKERS("My Markers", Icons.Filled.Bookmarks, Icons.Outlined.Bookmarks, TestIds.TAB_MY_MARKERS),
     MODERATE("Moderate", Icons.Filled.Shield, Icons.Outlined.Shield, TestIds.TAB_MODERATION),
-    MORE("More", Icons.Filled.Pending, Icons.Outlined.Pending, TestIds.TAB_MORE),
+    MORE("Settings", Icons.Filled.Settings, Icons.Outlined.Settings, TestIds.TAB_MORE),
 }
 
 private data class AdminRoute(

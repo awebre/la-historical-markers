@@ -50,11 +50,9 @@ describe('Duplicates Audit, Dismiss/Restore & Merge Markers', () => {
       });
 
       await screen.getByTestId(TestIds.TAB_MORE).tap();
-      await screen.scrollTo('bottom');
       const signOutBtn = screen.getByTestId(TestIds.AUTH_SIGN_OUT_BUTTON);
       if (await signOutBtn.isVisible()) {
         await signOutBtn.tap();
-        await screen.scrollTo('bottom');
       }
 
       await screen.getByTestId(TestIds.MORE_ACCOUNT_ROW).tap();
@@ -62,7 +60,6 @@ describe('Duplicates Audit, Dismiss/Restore & Merge Markers', () => {
       await expect(devLoginBtn).toBeVisible({ timeout: 10_000 });
       await devLoginBtn.tap();
       await expect(devLoginBtn).toBeHidden({ timeout: 15_000 });
-      await screen.scrollTo('bottom');
       const modDashboardBtn = screen.getByTestId(TestIds.MODERATION_DASHBOARD_BUTTON);
       await expect(modDashboardBtn).toBeVisible({ timeout: 15_000 });
       await modDashboardBtn.tap();

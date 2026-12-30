@@ -30,13 +30,11 @@ describe('Auth & Moderation Dashboard (Passkey + Policies)', () => {
       });
 
       await screen.getByTestId(TestIds.TAB_MORE).tap();
-      await screen.scrollTo('bottom');
 
       // iOS Keychain persists across app.clearState; if already signed in, sign out first so we exercise full sign-in.
       const signOutBtn = screen.getByTestId(TestIds.AUTH_SIGN_OUT_BUTTON);
       if (await signOutBtn.isVisible()) {
         await signOutBtn.tap();
-        await screen.scrollTo('bottom');
       }
 
       const accountRow = screen.getByTestId(TestIds.MORE_ACCOUNT_ROW);
@@ -54,7 +52,6 @@ describe('Auth & Moderation Dashboard (Passkey + Policies)', () => {
       await expect(devLoginBtn).toBeVisible({ timeout: 10_000 });
       await devLoginBtn.tap();
 
-      await screen.scrollTo('bottom');
       await expect(screen.getByTestId(TestIds.TAB_MODERATION)).toBeVisible({
         timeout: 15_000,
       });
@@ -124,9 +121,8 @@ describe('Auth & Moderation Dashboard (Passkey + Policies)', () => {
       }
     });
 
-    await test.step('Return to More tab and sign out cleanly', async () => {
+    await test.step('Return to Settings tab and sign out cleanly', async () => {
       await screen.getByTestId(TestIds.TAB_MORE).tap();
-      await screen.scrollTo('bottom');
       const signOutBtn = screen.getByTestId(TestIds.AUTH_SIGN_OUT_BUTTON);
       await expect(signOutBtn).toBeVisible({ timeout: 10_000 });
       await signOutBtn.tap();

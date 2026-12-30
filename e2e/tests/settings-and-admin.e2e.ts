@@ -9,7 +9,7 @@ import {
 } from '../src/fixtures';
 import { TestIds } from '../src/testIds';
 
-describe('More (Settings & Feedback) and Admin Deep Link', () => {
+describe('Settings, Feedback & Admin Deep Link', () => {
   beforeAll(async ({ device }) => {
     await ensureApiHealthy();
     await resetLocalDatabase();
@@ -26,17 +26,20 @@ describe('More (Settings & Feedback) and Admin Deep Link', () => {
     }
   });
 
-  test('More tab displays external links and submits feedback to Aspire API', async ({
+  test('Settings tab displays account, feedback, and links above the fold and submits feedback via modal sheet', async ({
     app,
     device,
     screen,
   }) => {
-    await test.step('Open app and switch to More tab', async () => {
+    await test.step('Open app and switch to Settings tab', async () => {
       await setupDeviceInBatonRouge({ device, app, screen, clearState: false });
       await screen.getByTestId(TestIds.TAB_MORE).tap();
     });
 
-    await test.step('Verify Our Website, Source Code on GitHub, and Privacy Policy links', async () => {
+    await test.step('Verify Account, Send Feedback, and external links are visible without scrolling', async () => {
+      await expect(screen.getByTestId(TestIds.SETTINGS_FEEDBACK_ROW)).toBeVisible({
+        timeout: 10_000,
+      });
       await expect(screen.getByTestId(TestIds.LINK_WEBSITE)).toBeVisible({
         timeout: 10_000,
       });
@@ -47,20 +50,22 @@ describe('More (Settings & Feedback) and Admin Deep Link', () => {
       await expect(screen.getByText('Privacy Policy').first()).toBeVisible();
     });
 
-    await test.step('Submit feedback form and verify toast notification', async () => {
-      await screen.scrollTo('bottom');
+    await test.step('Open Feedback sheet, submit feedback, and verify toast notification', async () => {
+      await screen.getByTestId(TestIds.SETTINGS_FEEDBACK_ROW).tap();
+
       const emailInput = screen.getByTestId(TestIds.FEEDBACK_EMAIL_INPUT);
       const feedbackInput = screen.getByTestId(TestIds.FEEDBACK_TEXT_INPUT);
+      await expect(emailInput).toBeVisible({ timeout: 10_000 });
       await emailInput.fill('e2e@lahistoricalmarkers.com');
       await dismissKeyboardIfVisible(device);
-      await screen.scrollTo('bottom');
+
       await feedbackInput.fill(
         'Cross-platform e2e parity test feedback submission.',
       );
       await dismissKeyboardIfVisible(device);
 
-      await screen.scrollTo('bottom');
       const submitButton = screen.getByTestId(TestIds.FEEDBACK_SUBMIT_BUTTON);
+      await expect(submitButton).toBeVisible({ timeout: 10_000 });
       await submitButton.tap();
 
       await expect(screen.getByText('Thanks for your feedback!').first()).toBeVisible({

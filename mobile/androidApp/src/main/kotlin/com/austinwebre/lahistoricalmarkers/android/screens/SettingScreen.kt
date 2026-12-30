@@ -32,17 +32,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Laptop
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -58,24 +62,34 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.austinwebre.lahistoricalmarkers.AppContainer
+import com.austinwebre.lahistoricalmarkers.BuildConfig
+import com.austinwebre.lahistoricalmarkers.android.components.EdgeToEdgeDialogWindowEffect
 import com.austinwebre.lahistoricalmarkers.android.components.EditorialKicker
-import com.austinwebre.lahistoricalmarkers.android.notifications.PushNotificationManager
 import com.austinwebre.lahistoricalmarkers.android.components.FormGroup
+import com.austinwebre.lahistoricalmarkers.android.components.LahmAlert
 import com.austinwebre.lahistoricalmarkers.android.components.LahmButton
 import com.austinwebre.lahistoricalmarkers.android.components.LahmCardBadge
 import com.austinwebre.lahistoricalmarkers.android.components.LahmDivider
 import com.austinwebre.lahistoricalmarkers.android.components.ToastBanner
+import com.austinwebre.lahistoricalmarkers.android.notifications.PushNotificationManager
 import com.austinwebre.lahistoricalmarkers.android.theme.lahmPalette
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
 import com.austinwebre.lahistoricalmarkers.model.AuthUserDto
@@ -93,9 +107,7 @@ fun SettingScreen(
     val scope = rememberCoroutineScope()
     val authState by container.authSession.state.collectAsState()
 
-    var email by remember { mutableStateOf("") }
-    var feedback by remember { mutableStateOf("") }
-    var isSubmitting by remember { mutableStateOf(false) }
+    var showFeedbackSheet by remember { mutableStateOf(false) }
     var isSigningOut by remember { mutableStateOf(false) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
 
@@ -112,11 +124,12 @@ fun SettingScreen(
         }
     }
 
+    val signedInUser = authState.user?.takeIf { authState.isSignedIn }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background)
-            .imePadding(),
+            .background(palette.background),
     ) {
         Column(
             modifier = Modifier
@@ -124,132 +137,26 @@ fun SettingScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(top = 20.dp, start = 18.dp, end = 18.dp, bottom = 114.dp),
+                .padding(top = 16.dp, start = 18.dp, end = 18.dp, bottom = 114.dp),
         ) {
-            EditorialKicker(text = "FIELD GUIDE RESOURCES")
-            Spacer(modifier = Modifier.height(4.dp))
-            SectionHeading(text = "Links")
+            Text(
+                text = "Settings",
+                fontFamily = FontFamily.Serif,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.textPrimary,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = palette.surface,
-                border = BorderStroke(1.dp, palette.borderSubtle),
-                shadowElevation = 2.dp,
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    LinkRow(
-                        text = "Our Website",
-                        icon = Icons.Filled.Laptop,
-                        tint = palette.textPrimary,
-                        iconTint = palette.primary,
-                        onClick = { openExternalUrl(container.config.websiteUrl) },
-                        modifier = Modifier.testTag(TestIds.LINK_WEBSITE),
-                    )
-                    LahmDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    LinkRow(
-                        text = "Source Code on GitHub",
-                        icon = Icons.Filled.Code,
-                        tint = palette.textPrimary,
-                        iconTint = palette.primary,
-                        onClick = { openExternalUrl(container.config.githubUrl) },
-                        modifier = Modifier.testTag(TestIds.LINK_GITHUB),
-                    )
-                    LahmDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    LinkRow(
-                        text = "Privacy Policy",
-                        icon = Icons.Filled.Gavel,
-                        tint = palette.alert,
-                        iconTint = palette.alert,
-                        onClick = { openExternalUrl(container.config.privacyPolicyUrl) },
-                        modifier = Modifier.testTag(TestIds.LINK_PRIVACY),
-                    )
-                }
-            }
+            Spacer(modifier = Modifier.height(18.dp))
 
-            Spacer(modifier = Modifier.height(26.dp))
-
-            EditorialKicker(text = "SHARE YOUR NOTES")
-            Spacer(modifier = Modifier.height(4.dp))
-            SectionHeading(text = "Feedback")
-
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = palette.surface,
-                border = BorderStroke(1.dp, palette.borderSubtle),
-                shadowElevation = 2.dp,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                ) {
-                    Text(
-                        text = "Have feedback about the app? We'd love to hear from you.",
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                        color = palette.textSecondary,
-                    )
-
-                    FormGroup(
-                        label = "Email (Optional):",
-                        value = email,
-                        onValueChange = { email = it },
-                        inputTestTag = TestIds.FEEDBACK_EMAIL_INPUT,
-                        placeholder = "dev@lahistoricalmarkers.com",
-                        enabled = !isSubmitting,
-                    )
-
-                    FormGroup(
-                        label = "Feedback:",
-                        value = feedback,
-                        onValueChange = { feedback = it },
-                        inputTestTag = TestIds.FEEDBACK_TEXT_INPUT,
-                        placeholder = "I'd like to see...",
-                        multiline = true,
-                        minHeight = 110.dp,
-                        enabled = !isSubmitting,
-                    )
-
-                    Spacer(modifier = Modifier.height(18.dp))
-
-                    LahmButton(
-                        text = if (isSubmitting) "Submitting..." else "Submit Feedback",
-                        color = palette.alert,
-                        enabled = feedback.isNotBlank() && !isSubmitting,
-                        onClick = {
-                            isSubmitting = true
-                            scope.launch {
-                                val result = runCatching {
-                                    container.api.submitFeedback(
-                                        email = email.ifBlank { null },
-                                        feedback = feedback,
-                                    )
-                                }
-                                isSubmitting = false
-                                if (result.isSuccess) {
-                                    email = ""
-                                    feedback = ""
-                                    toastMessage = "Thanks for your feedback!"
-                                } else {
-                                    toastMessage = "Failed to submit feedback. Please try again."
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(TestIds.FEEDBACK_SUBMIT_BUTTON),
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(22.dp))
-
-            EditorialKicker(text = "FIELD GUIDE ACCOUNT")
+            // MARK: Account Section
+            EditorialKicker(
+                text = "ACCOUNT",
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
             Spacer(modifier = Modifier.height(8.dp))
 
-            val signedInUser = authState.user?.takeIf { authState.isSignedIn }
             if (signedInUser != null) {
                 val pushEnabled by container.pushPreferencesRepository.isEnabled.collectAsState()
                 val submissionPushEnabled by container.pushPreferencesRepository.submissionUpdatesEnabled.collectAsState()
@@ -295,16 +202,41 @@ fun SettingScreen(
                 SignedInAccountCard(
                     user = signedInUser,
                     isSigningOut = isSigningOut,
-                    pushEnabled = pushEnabled,
-                    submissionPushEnabled = submissionPushEnabled,
-                    isUpdatingPush = isUpdatingPush,
                     isSavingDisplayName = isSavingDisplayName,
                     onEditDisplayName = {
                         editedDisplayName = signedInUser.displayName
                         showEditNameDialog = true
                     },
+                    onOpenDashboard = { onOpenModerationDashboard(ModerationTab.PENDING) },
+                    onManagePasskeys = { onOpenModerationDashboard(ModerationTab.PASSKEYS) },
+                    onSignOut = {
+                        isSigningOut = true
+                        scope.launch {
+                            PushNotificationManager.unregisterOnSignOut(container, context)
+                            container.savedMarkersRepository.clearAuthoredApprovalStatus()
+                            container.authSession.signOut()
+                            isSigningOut = false
+                            toastMessage = "Signed out."
+                        }
+                    },
+                )
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                // MARK: Notifications Section
+                EditorialKicker(
+                    text = "NOTIFICATIONS",
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                NotificationsCard(
+                    user = signedInUser,
+                    submissionPushEnabled = submissionPushEnabled,
+                    pushEnabled = pushEnabled,
+                    isUpdatingPush = isUpdatingPush,
                     onToggleSubmissionPush = { enable ->
-                        if (isUpdatingPush) return@SignedInAccountCard
+                        if (isUpdatingPush) return@NotificationsCard
                         if (enable &&
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             !PushNotificationManager.hasNotificationPermission(context)
@@ -324,7 +256,7 @@ fun SettingScreen(
                         }
                     },
                     onTogglePush = { enable ->
-                        if (isUpdatingPush) return@SignedInAccountCard
+                        if (isUpdatingPush) return@NotificationsCard
                         if (enable &&
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             !PushNotificationManager.hasNotificationPermission(context)
@@ -341,18 +273,6 @@ fun SettingScreen(
                                 )
                                 isUpdatingPush = false
                             }
-                        }
-                    },
-                    onOpenDashboard = { onOpenModerationDashboard(ModerationTab.PENDING) },
-                    onManagePasskeys = { onOpenModerationDashboard(ModerationTab.PASSKEYS) },
-                    onSignOut = {
-                        isSigningOut = true
-                        scope.launch {
-                            PushNotificationManager.unregisterOnSignOut(container, context)
-                            container.savedMarkersRepository.clearAuthoredApprovalStatus()
-                            container.authSession.signOut()
-                            isSigningOut = false
-                            toastMessage = "Signed out."
                         }
                     },
                 )
@@ -417,16 +337,16 @@ fun SettingScreen(
             } else {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = palette.surface,
                     border = BorderStroke(1.dp, palette.borderSubtle),
-                    shadowElevation = 2.dp,
+                    shadowElevation = 1.dp,
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(onClick = onOpenAuthModal)
-                            .padding(horizontal = 16.dp, vertical = 15.dp)
+                            .clickable(enabled = !authState.isRestoring, onClick = onOpenAuthModal)
+                            .padding(horizontal = 14.dp, vertical = 13.dp)
                             .testTag(TestIds.MORE_ACCOUNT_ROW),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -435,27 +355,33 @@ fun SettingScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Shield,
-                                contentDescription = "Account & Moderation",
-                                tint = palette.primary,
-                                modifier = Modifier.size(21.dp),
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.primary.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AccountCircle,
+                                    contentDescription = "Sign In or Create Account",
+                                    tint = palette.primary,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    text = "Account & Moderation",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    text = if (authState.isRestoring) "Restoring Session..." else "Sign In or Create Account",
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = palette.textPrimary,
                                 )
-                                if (authState.isRestoring) {
-                                    Text(
-                                        text = "Restoring session...",
-                                        fontSize = 12.sp,
-                                        color = palette.textSecondary,
-                                    )
-                                }
+                                Text(
+                                    text = "Track submissions & get status alerts",
+                                    fontSize = 12.5.sp,
+                                    color = palette.textSecondary,
+                                )
                             }
                         }
                         if (authState.isRestoring) {
@@ -475,6 +401,75 @@ fun SettingScreen(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // MARK: Support & About Section
+            EditorialKicker(
+                text = "SUPPORT & ABOUT",
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = palette.surface,
+                border = BorderStroke(1.dp, palette.borderSubtle),
+                shadowElevation = 1.dp,
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SettingsRow(
+                        text = "Send Feedback",
+                        icon = Icons.Filled.Feedback,
+                        badgeColor = palette.primary,
+                        textColor = palette.textPrimary,
+                        trailingIcon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        onClick = { showFeedbackSheet = true },
+                        modifier = Modifier.testTag(TestIds.SETTINGS_FEEDBACK_ROW),
+                    )
+                    LahmDivider(modifier = Modifier.padding(start = 56.dp))
+                    SettingsRow(
+                        text = "Our Website",
+                        icon = Icons.Filled.Language,
+                        badgeColor = palette.primary,
+                        textColor = palette.textPrimary,
+                        trailingIcon = Icons.AutoMirrored.Filled.OpenInNew,
+                        onClick = { openExternalUrl(container.config.websiteUrl) },
+                        modifier = Modifier.testTag(TestIds.LINK_WEBSITE),
+                    )
+                    LahmDivider(modifier = Modifier.padding(start = 56.dp))
+                    SettingsRow(
+                        text = "Source Code on GitHub",
+                        icon = Icons.Filled.Code,
+                        badgeColor = palette.primary,
+                        textColor = palette.textPrimary,
+                        trailingIcon = Icons.AutoMirrored.Filled.OpenInNew,
+                        onClick = { openExternalUrl(container.config.githubUrl) },
+                        modifier = Modifier.testTag(TestIds.LINK_GITHUB),
+                    )
+                    LahmDivider(modifier = Modifier.padding(start = 56.dp))
+                    SettingsRow(
+                        text = "Privacy Policy",
+                        icon = Icons.Filled.Description,
+                        badgeColor = palette.primary,
+                        textColor = palette.textPrimary,
+                        trailingIcon = Icons.AutoMirrored.Filled.OpenInNew,
+                        onClick = { openExternalUrl(container.config.privacyPolicyUrl) },
+                        modifier = Modifier.testTag(TestIds.LINK_PRIVACY),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Text(
+                text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                fontSize = 12.sp,
+                color = palette.textSecondary.copy(alpha = 0.75f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
 
         ToastBanner(
@@ -485,59 +480,15 @@ fun SettingScreen(
                 .padding(bottom = 86.dp),
         )
     }
-}
 
-@Composable
-private fun SectionHeading(text: String) {
-    val palette = lahmPalette
-    Text(
-        text = text,
-        fontFamily = FontFamily.Serif,
-        fontSize = 26.sp,
-        fontWeight = FontWeight.Bold,
-        color = palette.textPrimary,
-        modifier = Modifier.padding(bottom = 12.dp),
-    )
-}
-
-@Composable
-private fun LinkRow(
-    text: String,
-    icon: ImageVector,
-    tint: Color,
-    iconTint: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = lahmPalette
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 15.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = icon,
-                contentDescription = text,
-                tint = iconTint,
-                modifier = Modifier.size(21.dp),
-            )
-            Spacer(modifier = Modifier.width(14.dp))
-            Text(
-                text = text,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
-                color = tint,
-            )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-            contentDescription = "Open link",
-            tint = palette.textSecondary,
-            modifier = Modifier.size(18.dp),
+    if (showFeedbackSheet) {
+        FeedbackDialog(
+            container = container,
+            onDismiss = { showFeedbackSheet = false },
+            onSubmitSuccess = {
+                showFeedbackSheet = false
+                toastMessage = "Thanks for your feedback!"
+            },
         )
     }
 }
@@ -546,13 +497,8 @@ private fun LinkRow(
 private fun SignedInAccountCard(
     user: AuthUserDto,
     isSigningOut: Boolean,
-    pushEnabled: Boolean,
-    submissionPushEnabled: Boolean,
-    isUpdatingPush: Boolean,
     isSavingDisplayName: Boolean,
     onEditDisplayName: () -> Unit,
-    onToggleSubmissionPush: (Boolean) -> Unit,
-    onTogglePush: (Boolean) -> Unit,
     onOpenDashboard: () -> Unit,
     onManagePasskeys: () -> Unit,
     onSignOut: () -> Unit,
@@ -573,21 +519,21 @@ private fun SignedInAccountCard(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         color = palette.surface,
         border = BorderStroke(1.dp, palette.borderSubtle),
-        shadowElevation = 2.dp,
+        shadowElevation = 1.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(palette.badgeBg)
                         .border(1.dp, palette.accent.copy(alpha = 0.45f), CircleShape),
@@ -597,7 +543,7 @@ private fun SignedInAccountCard(
                         text = initials,
                         fontFamily = FontFamily.Serif,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         color = palette.primary,
                     )
                 }
@@ -606,14 +552,18 @@ private fun SignedInAccountCard(
                     Text(
                         text = user.displayName.ifBlank { "Anonymous Explorer" },
                         fontFamily = FontFamily.Serif,
-                        fontSize = 17.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "@${user.userName}",
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
                         color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 LahmCardBadge(text = roleLabel)
@@ -637,62 +587,68 @@ private fun SignedInAccountCard(
             }
 
             if (user.isModerator) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
-                ) {
-                    LahmButton(
-                        text = "Moderation Dashboard",
-                        color = palette.primary,
-                        elevated = true,
-                        onClick = onOpenDashboard,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(TestIds.MODERATION_DASHBOARD_BUTTON),
-                    )
-                }
-            }
-
-            LahmDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onManagePasskeys)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Filled.Key,
-                        contentDescription = "Manage Passkeys",
-                        tint = palette.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Text(
-                        text = "Manage Passkeys",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.textPrimary,
-                    )
-                }
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = "Manage Passkeys",
-                    tint = palette.textSecondary,
-                    modifier = Modifier.size(18.dp),
+                LahmDivider(modifier = Modifier.padding(start = 56.dp))
+                SettingsRow(
+                    text = "Moderation Dashboard",
+                    icon = Icons.Filled.Checklist,
+                    badgeColor = palette.primary,
+                    textColor = palette.textPrimary,
+                    trailingIcon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    onClick = onOpenDashboard,
+                    modifier = Modifier.testTag(TestIds.MODERATION_DASHBOARD_BUTTON),
                 )
             }
 
-            LahmDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            LahmDivider(modifier = Modifier.padding(start = 56.dp))
 
+            SettingsRow(
+                text = "Manage Passkeys",
+                icon = Icons.Filled.Key,
+                badgeColor = palette.primary,
+                textColor = palette.textPrimary,
+                trailingIcon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                onClick = onManagePasskeys,
+            )
+
+            LahmDivider(modifier = Modifier.padding(start = 56.dp))
+
+            SettingsRow(
+                text = if (isSigningOut) "Signing Out..." else "Sign Out",
+                icon = Icons.AutoMirrored.Filled.Logout,
+                badgeColor = palette.alert,
+                textColor = palette.alert,
+                trailingIcon = null,
+                enabled = !isSigningOut,
+                onClick = onSignOut,
+                modifier = Modifier.testTag(TestIds.AUTH_SIGN_OUT_BUTTON),
+            )
+        }
+    }
+}
+
+@Composable
+private fun NotificationsCard(
+    user: AuthUserDto,
+    submissionPushEnabled: Boolean,
+    pushEnabled: Boolean,
+    isUpdatingPush: Boolean,
+    onToggleSubmissionPush: (Boolean) -> Unit,
+    onTogglePush: (Boolean) -> Unit,
+) {
+    val palette = lahmPalette
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.borderSubtle),
+        shadowElevation = 1.dp,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -700,13 +656,21 @@ private fun SignedInAccountCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Notifications,
-                        contentDescription = "Submission Updates",
-                        tint = palette.goGreen,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.width(14.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.goGreen.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Notifications,
+                            contentDescription = "Submission Updates",
+                            tint = palette.goGreen,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
                             text = "Submission Updates",
@@ -715,7 +679,7 @@ private fun SignedInAccountCard(
                             color = palette.textPrimary,
                         )
                         Text(
-                            text = "Approved, merged, or removed markers",
+                            text = "Approved, merged, or removed",
                             fontSize = 12.sp,
                             color = palette.textSecondary,
                         )
@@ -733,12 +697,12 @@ private fun SignedInAccountCard(
             }
 
             if (user.isModerator || user.isAdmin) {
-                LahmDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                LahmDivider(modifier = Modifier.padding(start = 56.dp))
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -746,13 +710,21 @@ private fun SignedInAccountCard(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.NotificationsActive,
-                            contentDescription = "Moderation Alerts",
-                            tint = palette.accent,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.accent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.NotificationsActive,
+                                contentDescription = "Moderation Alerts",
+                                tint = palette.accent,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
                                 text = "Moderation Alerts",
@@ -779,31 +751,201 @@ private fun SignedInAccountCard(
                     )
                 }
             }
+        }
+    }
+}
 
-            LahmDivider(modifier = Modifier.padding(horizontal = 16.dp))
+@Composable
+private fun SettingsRow(
+    text: String,
+    icon: ImageVector,
+    badgeColor: Color,
+    textColor: Color,
+    trailingIcon: ImageVector?,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = lahmPalette
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.5.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(badgeColor.copy(alpha = 0.13f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = text,
+                    tint = badgeColor,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = text,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = textColor,
+            )
+        }
+        if (trailingIcon != null) {
+            Icon(
+                imageVector = trailingIcon,
+                contentDescription = null,
+                tint = palette.textSecondary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
 
-            Row(
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun FeedbackDialog(
+    container: AppContainer,
+    onDismiss: () -> Unit,
+    onSubmitSuccess: () -> Unit,
+) {
+    val palette = lahmPalette
+    val scope = rememberCoroutineScope()
+
+    var email by remember { mutableStateOf("") }
+    var feedback by remember { mutableStateOf("") }
+    var isSubmitting by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    Dialog(
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        EdgeToEdgeDialogWindowEffect()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .semantics { testTagsAsResourceId = true }
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(enabled = !isSubmitting, onClick = onDismiss),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = !isSigningOut, onClick = onSignOut)
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                    .testTag(TestIds.AUTH_SIGN_OUT_BUTTON),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .imePadding()
+                    .clickable(enabled = false, onClick = {}),
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                color = palette.surface,
+                border = BorderStroke(1.dp, palette.borderSubtle),
+                shadowElevation = 8.dp,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                        contentDescription = "Sign Out",
-                        tint = palette.alert,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.width(14.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Send Feedback",
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary,
+                        )
+                        IconButton(
+                            onClick = onDismiss,
+                            enabled = !isSubmitting,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Cancel",
+                                tint = palette.textSecondary,
+                            )
+                        }
+                    }
+
                     Text(
-                        text = if (isSigningOut) "Signing Out..." else "Sign Out",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.alert,
+                        text = "Have a suggestion or spotted a bug? We'd love to hear from you.",
+                        fontSize = 14.5.sp,
+                        lineHeight = 20.sp,
+                        color = palette.textSecondary,
+                    )
+
+                    if (!errorMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LahmAlert(
+                            alertText = errorMessage.orEmpty(),
+                            onDismiss = { errorMessage = null },
+                        )
+                    }
+
+                    FormGroup(
+                        label = "Email (Optional):",
+                        value = email,
+                        onValueChange = { email = it },
+                        inputTestTag = TestIds.FEEDBACK_EMAIL_INPUT,
+                        placeholder = "dev@lahistoricalmarkers.com",
+                        enabled = !isSubmitting,
+                    )
+
+                    FormGroup(
+                        label = "Feedback:",
+                        value = feedback,
+                        onValueChange = { feedback = it },
+                        inputTestTag = TestIds.FEEDBACK_TEXT_INPUT,
+                        placeholder = "I'd like to see...",
+                        multiline = true,
+                        minHeight = 110.dp,
+                        enabled = !isSubmitting,
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    LahmButton(
+                        text = if (isSubmitting) "Submitting..." else "Submit Feedback",
+                        color = palette.primary,
+                        enabled = feedback.isNotBlank() && !isSubmitting,
+                        onClick = {
+                            isSubmitting = true
+                            errorMessage = null
+                            scope.launch {
+                                val result = runCatching {
+                                    container.api.submitFeedback(
+                                        email = email.trim().ifBlank { null },
+                                        feedback = feedback,
+                                    )
+                                }
+                                isSubmitting = false
+                                if (result.isSuccess) {
+                                    onSubmitSuccess()
+                                } else {
+                                    errorMessage = "Failed to submit feedback. Please try again."
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(TestIds.FEEDBACK_SUBMIT_BUTTON),
                     )
                 }
             }

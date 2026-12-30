@@ -320,7 +320,8 @@ object TestIds {
     const val SAVED_DELETE_BUTTON = "saved_delete_button"
     const val SAVED_DONE_BUTTON = "saved_done_button"
 
-    // More / Settings
+    // Settings
+    const val SETTINGS_FEEDBACK_ROW = "settings_feedback_row"
     const val LINK_WEBSITE = "link_website"
     const val LINK_GITHUB = "link_github"
     const val LINK_PRIVACY = "link_privacy"
