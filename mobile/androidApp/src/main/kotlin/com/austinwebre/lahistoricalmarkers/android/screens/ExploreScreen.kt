@@ -326,9 +326,9 @@ fun ExploreScreen(
         }
     }
 
-    fun selectMarkerAndNavigate(marker: MarkerDto) {
+    fun selectMarkerAndNavigate(marker: MarkerDto, saveLastRegion: Boolean = true) {
         focusManager.clearFocus()
-        if (selectedMarker == null) {
+        if (saveLastRegion && selectedMarker == null) {
             lastRegion = cameraRegion
         }
         selectedMarker = marker
@@ -465,13 +465,14 @@ fun ExploreScreen(
         onOpenMarkerConsumed()
         exploreScope.launch {
             val fetched = runCatching { container.api.getMarkerById(markerId) }.getOrNull() ?: return@launch
+            val wasAdding = isAdding
             isAdding = false
             activeDraft = null
             newMarkerLocation = null
             submitSheetCompact = true
             isManualLocationStep = false
             showNewMarkerPin = false
-            selectMarkerAndNavigate(fetched)
+            selectMarkerAndNavigate(fetched, saveLastRegion = !wasAdding)
         }
     }
 

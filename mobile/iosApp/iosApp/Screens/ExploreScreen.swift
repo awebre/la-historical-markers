@@ -29,6 +29,7 @@ struct ExploreScreen: View {
     @State private var searchFailed = false
     @State private var searchSheetHeight: CGFloat = 0
 
+    @State private var nearbyListRevision = 0
     @State private var cachedMarkers: [MarkerDto]? = nil
     @State private var isLoading = false
     @State private var hasError = false
@@ -360,6 +361,7 @@ struct ExploreScreen: View {
                             selectMarkerAndNavigate(marker)
                         }
                     )
+                    .id(nearbyListRevision)
                 }
             }
 
@@ -797,6 +799,13 @@ struct ExploreScreen: View {
                     typeFilters: filterTypes
                 )
                 guard !Task.isCancelled else { return }
+                // Rebuild the scroll view if new rows precede the lone cached row.
+                // LazyVStack can otherwise leave those rows blank after dismissal.
+                if let cachedMarkers, cachedMarkers.count == 1,
+                   results.count > 1, results.first?.id != cachedMarkers[0].id,
+                   results.contains(where: { $0.id == cachedMarkers[0].id }) {
+                    nearbyListRevision += 1
+                }
                 cachedMarkers = results
                 isLoading = false
             } catch {
@@ -1389,7 +1398,7 @@ struct MarkersListView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 if isLoading && (markers == nil || markers?.isEmpty == true) {
                     HStack(spacing: 10) {
                         ProgressView()
@@ -1415,7 +1424,7 @@ struct MarkersListView: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, 16)
                 } else if let markers, !markers.isEmpty, !hasError {
-                    ForEach(Array(markers.enumerated()), id: \.element.id) { index, marker in
+                    ForEach(markers, id: \.id) { marker in
                         Button {
                             onSelectMarker(marker)
                         } label: {
@@ -1449,13 +1458,14 @@ struct MarkersListView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier(TestIds.shared.markerListItem(id: marker.id))
-
-                        if index < markers.count - 1 {
-                            Rectangle()
-                                .fill(LahmColors.separator)
-                                .frame(height: 0.5)
-                                .padding(.leading, 54)
-                                .padding(.trailing, 18)
+                        .overlay(alignment: .bottom) {
+                            if marker.id != markers.last?.id {
+                                Rectangle()
+                                    .fill(LahmColors.separator)
+                                    .frame(height: 0.5)
+                                    .padding(.leading, 54)
+                                    .padding(.trailing, 18)
+                            }
                         }
                     }
                 } else if !isLoading {
