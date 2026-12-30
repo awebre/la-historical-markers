@@ -199,4 +199,111 @@ public sealed class OutcomesMergeAndPushTests(AspireTestFixture fixture)
         Assert.Equal("authored", delivered!.Data["tab"]);
         Assert.Contains("Duplicate of an existing marker", delivered.Body);
     }
+
+    [Fact]
+    public async Task Merge_RevokesTargetOtp_AndTransfersPendingCommunityPhotosToSurvivor()
+    {
+        var (_, explorerToken) = await fixture.CreateTestUserAsync(
+            $"merge-exp-{Guid.NewGuid():N}"[..20],
+            "Merge Explorer");
+        var (_, modToken) = await fixture.CreateTestUserAsync(
+            $"merge-mod-{Guid.NewGuid():N}"[..20],
+            "Merge Mod",
+            "Moderator");
+
+        // Seeded marker #5 has OTP "local-test-otp" in init.sql; create a second marker and merge it INTO #5
+        // Actually use two fresh markers so we never disturb seeded marker #5 for other tests:
+        // Wait: create target (approved) + source (approved) with a pending community photo on source
+        var targetId = await SubmitMarkerAsync(modToken, "Merge Survivor Target", 30.5400, -91.2400);
+        var sourceId = await SubmitMarkerAsync(modToken, "Merge Source With Pending Photo", 30.5401, -91.2401);
+
+        // Approve source so explorer can submit a pending community photo to it
+        using (var appSrc = fixture.AuthedRequest(HttpMethod.Get, $"/api/markers/{sourceId}/approval/true", modToken))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await fixture.ApiClient.SendAsync(appSrc)).StatusCode);
+        }
+
+        // Upload a tiny PNG and attach as pending community photo on source
+        var pngBytes = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+        string pendingGuid;
+        using (var form = new MultipartFormDataContent())
+        {
+            var content = new ByteArrayContent(pngBytes);
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png");
+            form.Add(content, "file", "pending.png");
+            using var upResp = await fixture.ApiClient.PostAsync("/api/marker-photos", form);
+            Assert.Equal(HttpStatusCode.OK, upResp.StatusCode);
+            using var upDoc = JsonDocument.Parse(await upResp.Content.ReadAsStringAsync());
+            pendingGuid = upDoc.RootElement.GetProperty("photoGuid").GetString()!;
+        }
+
+        using (var addPend = fixture.AuthedRequest(HttpMethod.Post, $"/api/markers/{sourceId}/photos", explorerToken, new
+        {
+            photoGuids = new[] { pendingGuid },
+        }))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await fixture.ApiClient.SendAsync(addPend)).StatusCode);
+        }
+
+        // Merge source -> target (must NOT fail on FK and must transfer pending photo to target)
+        using (var mergeReq = fixture.AuthedRequest(HttpMethod.Post, $"/api/moderation/markers/{targetId}/merge", modToken, new
+        {
+            sourceMarkerId = sourceId,
+            name = "Merge Survivor Target",
+            description = "Merged cleanly",
+            latitude = 30.5400,
+            longitude = -91.2400,
+            type = 0,
+            isApproved = true,
+            keepPhotoGuids = Array.Empty<string>(),
+        }))
+        {
+            using var mergeResp = await fixture.ApiClient.SendAsync(mergeReq);
+            Assert.Equal(HttpStatusCode.OK, mergeResp.StatusCode);
+        }
+
+        // Verify pending community photo now belongs to targetId!
+        using (var pendReq = fixture.AuthedRequest(HttpMethod.Get, $"/api/moderation/photos/pending?markerId={targetId}", modToken))
+        {
+            using var pendResp = await fixture.ApiClient.SendAsync(pendReq);
+            Assert.Equal(HttpStatusCode.OK, pendResp.StatusCode);
+            using var pendDoc = JsonDocument.Parse(await pendResp.Content.ReadAsStringAsync());
+            Assert.Equal(1, pendDoc.RootElement.GetArrayLength());
+            Assert.Equal(pendingGuid, pendDoc.RootElement[0].GetProperty("fileGuid").GetString(), ignoreCase: true);
+        }
+
+        // Also verify target OTP revocation using seeded marker #5's known OTP ("local-test-otp")
+        var donorId = await SubmitMarkerAsync(modToken, "Donor Into Seeded 5", 30.4516, -91.1872);
+        using (var merge5 = fixture.AuthedRequest(HttpMethod.Post, "/api/moderation/markers/5/merge", modToken, new
+        {
+            sourceMarkerId = donorId,
+            name = "Pending Test Marker",
+            description = "Merged into 5",
+            latitude = 30.4515,
+            longitude = -91.1871,
+            type = 0,
+            isApproved = true,
+            keepPhotoGuids = Array.Empty<string>(),
+        }))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await fixture.ApiClient.SendAsync(merge5)).StatusCode);
+        }
+
+        // Old target OTP "local-test-otp" MUST now be revoked (401)
+        using var staleOtpEdit = new HttpRequestMessage(HttpMethod.Put, "/api/markers/5?otp=local-test-otp")
+        {
+            Content = System.Net.Http.Json.JsonContent.Create(new
+            {
+                name = "Hijacked By Old OTP",
+                description = "Should fail",
+                latitude = 30.4515,
+                longitude = -91.1871,
+                isApproved = false,
+                type = 0,
+            }),
+        };
+        using var staleResp = await fixture.ApiClient.SendAsync(staleOtpEdit);
+        Assert.Equal(HttpStatusCode.Unauthorized, staleResp.StatusCode);
+    }
 }

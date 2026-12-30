@@ -16,7 +16,8 @@ import {
 import { TestIds } from '../src/testIds';
 
 describe('Marker Photo Contributions, Unified Pending Queue & Consolidated Admin Warnings', () => {
-  let uploadedPhotoGuid = '';
+  let approvePhotoGuid = '';
+  let rejectPhotoGuid = '';
   const noPhotoDupName = 'Old State Capitol';
 
   beforeAll(async ({ device }) => {
@@ -24,12 +25,18 @@ describe('Marker Photo Contributions, Unified Pending Queue & Consolidated Admin
     await resetLocalDatabase();
     await ensureAppInstalled(device);
 
-    // 1. Seed a pending community photo on seeded marker #1 (Old State Capitol)
-    uploadedPhotoGuid = await uploadTinyPhotoViaApi();
-    const res = await addPhotosToMarkerViaApi(SEEDED_MARKERS.oldStateCapitol.id, [
-      uploadedPhotoGuid,
+    // 1. Seed two pending community photos: one on marker #1 (to approve) and one on marker #2 (to reject)
+    approvePhotoGuid = await uploadTinyPhotoViaApi();
+    const res1 = await addPhotosToMarkerViaApi(SEEDED_MARKERS.oldStateCapitol.id, [
+      approvePhotoGuid,
     ]);
-    expect(res.approvedImmediately).toBe(false);
+    expect(res1.approvedImmediately).toBe(false);
+
+    rejectPhotoGuid = await uploadTinyPhotoViaApi();
+    const res2 = await addPhotosToMarkerViaApi(SEEDED_MARKERS.ussKidd.id, [
+      rejectPhotoGuid,
+    ]);
+    expect(res2.approvedImmediately).toBe(false);
 
     // 2. Seed a pending marker with NO photo right next to Old State Capitol to trigger both warnings
     await submitMarkerViaApi({
@@ -93,19 +100,33 @@ describe('Marker Photo Contributions, Unified Pending Queue & Consolidated Admin
       await expect(screen.getByTestId(TestIds.PENDING_FILTER_PHOTOS)).toBeVisible();
     });
 
-    await test.step('Filter to Photos, approve pending community photo, and verify it is live', async () => {
+    await test.step('Filter to Photos, reject anonymous photo & approve community photo, and verify backend state', async () => {
       await screen.getByTestId(TestIds.PENDING_FILTER_PHOTOS).tap();
+
+      // Reject the newest pending photo (USS Kidd, anonymous -> confirm alert, no reason input)
+      const rejectBtn = screen.getByTestId(TestIds.PENDING_PHOTO_REJECT_BUTTON).first();
+      await expect(rejectBtn).toBeVisible({ timeout: 10_000 });
+      await rejectBtn.tap();
+
+      const confirmReject =
+        device.unstable_raw.platform === 'ios'
+          ? screen.getByText('Reject').last()
+          : screen.getByText('Yes').first();
+      await expect(confirmReject).toBeVisible({ timeout: 8_000 });
+      await confirmReject.tap();
+
+      // Approve the remaining pending photo (Old State Capitol)
       const approveBtn = screen.getByTestId(TestIds.PENDING_PHOTO_APPROVE_BUTTON).first();
       await expect(approveBtn).toBeVisible({ timeout: 10_000 });
       await approveBtn.tap();
 
-      // Wait for photo approval to persist on backend
+      // Wait for photo approval to persist on marker #1 and confirm rejected photo is NOT on marker #2
       let foundLive = false;
       for (let i = 0; i < 20; i++) {
         const updated = await getMarkerById(SEEDED_MARKERS.oldStateCapitol.id);
         if (
           updated.photos.some(
-            (p) => p.fileGuid.toLowerCase() === uploadedPhotoGuid.toLowerCase(),
+            (p) => p.fileGuid.toLowerCase() === approvePhotoGuid.toLowerCase(),
           )
         ) {
           foundLive = true;
@@ -114,6 +135,13 @@ describe('Marker Photo Contributions, Unified Pending Queue & Consolidated Admin
         await new Promise((r) => setTimeout(r, 300));
       }
       expect(foundLive).toBe(true);
+
+      const ussKidd = await getMarkerById(SEEDED_MARKERS.ussKidd.id);
+      expect(
+        ussKidd.photos.some(
+          (p) => p.fileGuid.toLowerCase() === rejectPhotoGuid.toLowerCase(),
+        ),
+      ).toBe(false);
     });
 
     await test.step('Filter to Markers, open pending marker, and verify consolidated Warnings card & Add Photo', async () => {

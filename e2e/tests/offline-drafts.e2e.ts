@@ -83,6 +83,20 @@ describe('Offline Marker Drafts (Save, Resume, Keep Editing, Submit)', () => {
         timeout: 10_000,
       });
 
+      // Verify cancelling location edit from Review restores the draft cleanly
+      const changeLocationBtn = screen.getByText('Change Marker Location', { exact: false }).first();
+      if (await changeLocationBtn.isVisible()) {
+        await changeLocationBtn.tap();
+        const closeLocBtn =
+          device.unstable_raw.platform === 'ios'
+            ? screen.getByRole('button', { name: 'Close' }).first()
+            : screen.getByRole('button', { name: 'Cancel' }).first();
+        await closeLocBtn.tap();
+        await expect(screen.getByTestId(TestIds.SUBMIT_MARKER_BUTTON)).toBeVisible({
+          timeout: 8_000,
+        });
+      }
+
       // Verify X prompt shows Save Draft, Discard, and Keep Editing (regression for iOS 26.4 dialog bug)
       await screen.getByTestId(TestIds.SUBMIT_CANCEL_BUTTON).tap();
       const keepEditing = screen.getByText('Keep Editing').first();

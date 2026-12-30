@@ -322,4 +322,152 @@ public sealed class PhotoSubmissionsAndModerationTests(AspireTestFixture fixture
             Assert.Contains(photo2, doc.RootElement.GetProperty("imageFileName").GetString(), StringComparison.OrdinalIgnoreCase);
         }
     }
+
+    [Fact]
+    public async Task PhotoModerationAuth_TenPhotoCap_AndEditPreservesPendingPhotos()
+    {
+        var (_, explorerToken) = await fixture.CreateTestUserAsync(
+            $"photo-exp-{Guid.NewGuid():N}"[..20],
+            "Explorer User");
+        var (_, modToken) = await fixture.CreateTestUserAsync(
+            $"photo-capm-{Guid.NewGuid():N}"[..20],
+            "Cap Mod",
+            "Moderator");
+
+        // 1. Auth enforcement on moderation photo endpoints (401 anonymous, 403 Explorer)
+        using (var anonGet = await fixture.ApiClient.GetAsync("/api/moderation/photos/pending"))
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, anonGet.StatusCode);
+        }
+        using (var expGet = fixture.AuthedRequest(HttpMethod.Get, "/api/moderation/photos/pending", explorerToken))
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await fixture.ApiClient.SendAsync(expGet)).StatusCode);
+        }
+        using (var expApprove = fixture.AuthedRequest(HttpMethod.Post, "/api/moderation/photos/999999/approve", explorerToken))
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await fixture.ApiClient.SendAsync(expApprove)).StatusCode);
+        }
+        using (var expReject = fixture.AuthedRequest(HttpMethod.Delete, "/api/moderation/photos/999999", explorerToken))
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await fixture.ApiClient.SendAsync(expReject)).StatusCode);
+        }
+
+        // 2. Non-moderator cannot attach community photo to an unapproved marker (404)
+        int unapprovedMarkerId;
+        using (var createReq = fixture.AuthedRequest(HttpMethod.Post, "/api/markers", explorerToken, new
+        {
+            name = "Unapproved Marker Photo Guard",
+            description = "Pending marker",
+            latitude = 30.6400,
+            longitude = -91.3400,
+            type = 0,
+            imageGuids = Array.Empty<string>(),
+            deepLinkBaseUrl = "lahm:///admin/marker/",
+        }))
+        {
+            using var resp = await fixture.ApiClient.SendAsync(createReq);
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            unapprovedMarkerId = doc.RootElement.GetProperty("id").GetInt32();
+        }
+        var orphanGuid = await UploadTinyPhotoAsync();
+        using (var unapprovedAdd = fixture.AuthedRequest(HttpMethod.Post, $"/api/markers/{unapprovedMarkerId}/photos", explorerToken, new
+        {
+            photoGuids = new[] { orphanGuid },
+        }))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, (await fixture.ApiClient.SendAsync(unapprovedAdd)).StatusCode);
+        }
+
+        // 3. 10-photo cap enforcement
+        var markerId = await CreateApprovedMarkerAsync(modToken, "Ten Photo Cap Marker", 30.6410, -91.3410);
+        var tenGuids = new List<string>();
+        for (var i = 0; i < 10; i++)
+        {
+            tenGuids.Add(await UploadTinyPhotoAsync());
+        }
+        using (var add10 = fixture.AuthedRequest(HttpMethod.Post, $"/api/markers/{markerId}/photos", modToken, new
+        {
+            photoGuids = tenGuids,
+        }))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await fixture.ApiClient.SendAsync(add10)).StatusCode);
+        }
+        var eleventhGuid = await UploadTinyPhotoAsync();
+        using (var add11 = fixture.AuthedRequest(HttpMethod.Post, $"/api/markers/{markerId}/photos", explorerToken, new
+        {
+            photoGuids = new[] { eleventhGuid },
+        }))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, (await fixture.ApiClient.SendAsync(add11)).StatusCode);
+        }
+
+        // 4. Moderator edit with photoGuids preserves pending community photos & clears cover when empty
+        var editMarkerId = await CreateApprovedMarkerAsync(modToken, "Preserve Pending Photo Marker", 30.6420, -91.3420);
+        var approvedGuid = await UploadTinyPhotoAsync();
+        var pendingGuid = await UploadTinyPhotoAsync();
+
+        using (var addApp = fixture.AuthedRequest(HttpMethod.Post, $"/api/markers/{editMarkerId}/photos", modToken, new
+        {
+            photoGuids = new[] { approvedGuid },
+        }))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await fixture.ApiClient.SendAsync(addApp)).StatusCode);
+        }
+        using (var addPend = fixture.AuthedRequest(HttpMethod.Post, $"/api/markers/{editMarkerId}/photos", explorerToken, new
+        {
+            photoGuids = new[] { pendingGuid },
+        }))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await fixture.ApiClient.SendAsync(addPend)).StatusCode);
+        }
+
+        // Legacy edit (photoGuids omitted/null) leaves approved photos untouched
+        using (var legacyEdit = fixture.AuthedRequest(HttpMethod.Put, $"/api/markers/{editMarkerId}", modToken, new
+        {
+            name = "Preserve Pending Photo Marker",
+            description = "Legacy edit",
+            latitude = 30.6420,
+            longitude = -91.3420,
+            isApproved = true,
+            type = 0,
+        }))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await fixture.ApiClient.SendAsync(legacyEdit)).StatusCode);
+        }
+        using (var checkLegacy = await fixture.ApiClient.GetAsync($"/api/markers/{editMarkerId}"))
+        {
+            using var doc = JsonDocument.Parse(await checkLegacy.Content.ReadAsStringAsync());
+            Assert.Equal(1, doc.RootElement.GetProperty("photos").GetArrayLength());
+        }
+
+        // Moderator removes all approved photos (photoGuids = []) -> cover becomes null, pending community photo STILL exists
+        using (var clearPhotos = fixture.AuthedRequest(HttpMethod.Put, $"/api/markers/{editMarkerId}", modToken, new
+        {
+            name = "Preserve Pending Photo Marker",
+            description = "Cleared photos",
+            latitude = 30.6420,
+            longitude = -91.3420,
+            isApproved = true,
+            type = 0,
+            photoGuids = Array.Empty<string>(),
+        }))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await fixture.ApiClient.SendAsync(clearPhotos)).StatusCode);
+        }
+        using (var checkCleared = await fixture.ApiClient.GetAsync($"/api/markers/{editMarkerId}"))
+        {
+            using var doc = JsonDocument.Parse(await checkCleared.Content.ReadAsStringAsync());
+            Assert.Equal(0, doc.RootElement.GetProperty("photos").GetArrayLength());
+            Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("imageFileName").ValueKind);
+        }
+        using (var checkPending = fixture.AuthedRequest(HttpMethod.Get, $"/api/moderation/photos/pending?markerId={editMarkerId}", modToken))
+        {
+            using var resp = await fixture.ApiClient.SendAsync(checkPending);
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            Assert.Equal(1, doc.RootElement.GetArrayLength());
+            Assert.Equal(pendingGuid, doc.RootElement[0].GetProperty("fileGuid").GetString(), ignoreCase: true);
+        }
+    }
 }
