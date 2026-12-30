@@ -20,13 +20,21 @@ struct ExploreScreen: View {
 
     @State private var filters: [MarkerFilterOption] = MarkerTypeHelpers.shared.defaultFilters()
     @State private var showFilterPopover = false
-    @State private var showSearchModal = false
+    @State private var isSearching = false
+    @State private var preSearchRegion: RegionDto?
+    @State private var searchQuery = ""
+    @State private var searchResults: [MarkerDto] = []
+    @State private var searchTask: Task<Void, Never>?
+    @State private var searchLoading = false
+    @State private var searchFailed = false
+    @State private var searchSheetHeight: CGFloat = 0
 
     @State private var cachedMarkers: [MarkerDto]? = nil
     @State private var isLoading = false
     @State private var hasError = false
 
     @State private var selectedMarker: MarkerDto? = nil
+    @State private var lastPinTap: ContinuousClock.Instant?
     @State private var isAdding = false
     @State private var activeDraft: DraftMarker? = nil
     @State private var submitSessionId = UUID()
@@ -52,6 +60,16 @@ struct ExploreScreen: View {
 
     private var selectedFilterTypes: [MarkerType] {
         filters.filter { $0.isSelected }.map { $0.type }
+    }
+
+    private var filteredSearchResults: [MarkerDto] {
+        let types = selectedFilterTypes
+        return searchResults.filter { types.contains($0.type) }
+    }
+
+    private var displayedMarkers: [MarkerDto]? {
+        if isSearching, let selectedMarker { return [selectedMarker] }
+        return isSearching ? filteredSearchResults : cachedMarkers
     }
 
     private var isDetailOrSubmit: Bool {
@@ -85,7 +103,7 @@ struct ExploreScreen: View {
                     Map(position: $cameraPosition) {
                         UserAnnotation()
 
-                        if !isAdding, let markers = cachedMarkers {
+                        if !isAdding, let markers = displayedMarkers {
                             ForEach(markers, id: \.id) { marker in
                                 Annotation(marker.name, coordinate: marker.coordinate, anchor: .bottom) {
                                     PlaqueMapPin(
@@ -93,6 +111,7 @@ struct ExploreScreen: View {
                                         isSelected: selectedMarker?.id == marker.id
                                     )
                                     .onTapGesture {
+                                        lastPinTap = .now
                                         selectMarkerAndNavigate(marker)
                                     }
                                     .accessibilityLabel(marker.name)
@@ -110,6 +129,19 @@ struct ExploreScreen: View {
                         }
                     }
                     .mapStyle(.standard(elevation: .realistic))
+                    .simultaneousGesture(
+                        // Let MapKit handle double-tap zoom without closing the card.
+                        SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture())
+                            .onEnded { tap in
+                                guard case .second = tap, !isAdding, let id = selectedMarker?.id else { return }
+                                // Annotation and map callbacks can arrive in either order.
+                                DispatchQueue.main.async {
+                                    guard selectedMarker?.id == id, !isAdding else { return }
+                                    if let lastPinTap, lastPinTap.duration(to: .now) < .milliseconds(500) { return }
+                                    dismissMarker()
+                                }
+                            }
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityIdentifier(TestIds.shared.EXPLORE_MAP)
                     .onMapCameraChange(frequency: .continuous) { _ in
@@ -128,7 +160,7 @@ struct ExploreScreen: View {
                     .onMapCameraChange(frequency: .onEnd) { context in
                         let newRegion = RegionDto.from(context.region)
                         currentRegion = newRegion
-                        scheduleRegionDebounce(newRegion)
+                        if !isSearching { scheduleRegionDebounce(newRegion) }
 
                         if isAdding && isManualLocationStep && !suppressManualPinUpdates {
                             if isManualPinMoving {
@@ -162,11 +194,14 @@ struct ExploreScreen: View {
                 isAdding: isAdding,
                 submitSheetCompact: isAdding && submitSheetCompact,
                 hasActiveCustomFilter: hasActiveCustomFilter,
-                onOpenSearch: {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        showFilterPopover = false
-                    }
-                    showSearchModal = true
+                isSearching: isSearching,
+                searchQuery: $searchQuery,
+                onDismissMarker: dismissMarker,
+                onOpenSearch: beginSearch,
+                onCancelSearch: endSearch,
+                onSearchHeightChange: { height in
+                    searchSheetHeight = height
+                    fitSearchResults()
                 }
             ) { dockClearance, dragGesture, keyboardHeight in
                 if isAdding {
@@ -296,22 +331,27 @@ struct ExploreScreen: View {
                                 photos: updated.photos
                             )
                             selectedMarker = merged
+                            if let index = searchResults.firstIndex(where: { $0.id == updated.id }) {
+                                searchResults[index] = merged
+                            }
                             if let idx = cachedMarkers?.firstIndex(where: { $0.id == updated.id }) {
                                 cachedMarkers?[idx] = merged
                             }
-                        }
-                    ) {
-                        selectMarkerAndNavigate(nil)
-                    }
+                        },
+                        onClose: dismissMarker
+                    )
                     .id(marker.id)
                 } else {
                     MarkersCard(
-                        markers: cachedMarkers,
-                        isLoading: isLoading,
-                        hasError: hasError,
+                        markers: displayedMarkers,
+                        isLoading: isSearching ? searchLoading : isLoading,
+                        hasError: isSearching ? searchFailed : hasError,
+                        isSearching: isSearching,
+                        isBlankSearch: isSearching && searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                        showDistance: !isSearching || locationManager.currentLocation != nil,
                         bottomClearance: dockClearance,
                         headerDragGesture: dragGesture,
-                        onRetry: { fetchMarkers() },
+                        onRetry: { isSearching ? performSearch() : fetchMarkers() },
                         onSelectMarker: { marker in
                             selectMarkerAndNavigate(marker)
                         }
@@ -365,6 +405,7 @@ struct ExploreScreen: View {
             if !didInitializeLocation {
                 didInitializeLocation = true
                 locationManager.requestOneShotLocation { loc in
+                    guard !isSearching else { return }
                     let target = RegionDto(
                         latitude: loc.latitude,
                         longitude: loc.longitude,
@@ -435,7 +476,17 @@ struct ExploreScreen: View {
             scheduleLocationDebounce(newLoc)
         }
         .onChange(of: filters) { _, _ in
-            fetchMarkers()
+            if isSearching {
+                fitSearchResults()
+            } else {
+                fetchMarkers()
+            }
+        }
+        .onChange(of: searchQuery) { _, _ in
+            if isSearching { performSearch() }
+        }
+        .onChange(of: isSearching) { _, _ in
+            syncContextualOrb()
         }
         .onChange(of: isAdding) { _, _ in
             syncContextualOrb()
@@ -461,22 +512,110 @@ struct ExploreScreen: View {
                 )
             }
         }
-        .fullScreenCover(isPresented: $showSearchModal) {
-            MarkerSearchModal(
-                mapCenterFallback: UserLocationDto(
-                    latitude: currentRegion.latitude,
-                    longitude: currentRegion.longitude
-                ),
-                onSelectMarker: { marker in
-                    showSearchModal = false
-                    selectMarkerAndNavigate(marker)
-                },
-                onClose: {
-                    showSearchModal = false
-                }
-            )
-            .environmentObject(appState)
-            .environmentObject(locationManager)
+    }
+
+    private func beginSearch() {
+        preSearchRegion = currentRegion
+        regionDebounceTask?.cancel()
+        fetchTask?.cancel()
+        withAnimation(.easeOut(duration: 0.25)) {
+            showFilterPopover = false
+            sheetDetent = .medium
+            isSearching = true
+        }
+    }
+
+    private func endSearch() {
+        dismissActiveKeyboard()
+        searchTask?.cancel()
+        let restored = preSearchRegion ?? currentRegion
+        preSearchRegion = nil
+        withAnimation(.easeOut(duration: 0.25)) {
+            isSearching = false
+            showFilterPopover = false
+            sheetDetent = .medium
+            searchQuery = ""
+            searchResults = []
+            searchLoading = false
+            searchFailed = false
+        }
+        currentRegion = restored
+        debouncedRegion = restored
+        applyCameraRegion(restored.mkRegion)
+        fetchMarkers()
+    }
+
+    private func performSearch() {
+        searchTask?.cancel()
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchResults = []
+        searchFailed = false
+        searchLoading = !query.isEmpty
+        fitSearchResults()
+        guard !query.isEmpty else { return }
+
+        let origin = preSearchRegion ?? currentRegion
+        searchTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+                let results = try await appState.container.api.searchMarkers(
+                    search: query,
+                    userLocation: locationManager.currentLocation ?? UserLocationDto(
+                        latitude: origin.latitude, longitude: origin.longitude
+                    )
+                )
+                try Task.checkCancellation()
+                searchResults = results
+                fitSearchResults()
+            } catch {
+                guard !Task.isCancelled else { return }
+                searchFailed = true
+            }
+            searchLoading = false
+        }
+    }
+
+    private func fitSearchResults() {
+        guard isSearching, !isDetailOrSubmit, searchSheetHeight > 0 else { return }
+        let markers = filteredSearchResults
+        var center = Locations.shared.center.coordinate
+        var latitudeSpan = 4.2
+        var longitudeSpan = 4.8
+        if let first = markers.first {
+            var south = first.latitude, north = south
+            var west = first.longitude, east = west
+            for marker in markers.dropFirst() {
+                south = min(south, marker.latitude)
+                north = max(north, marker.latitude)
+                west = min(west, marker.longitude)
+                east = max(east, marker.longitude)
+            }
+            center = CLLocationCoordinate2D(latitude: (north + south) / 2, longitude: (east + west) / 2)
+            let single = Locations.shared.USER_ZOOM_DELTA
+            latitudeSpan = markers.count == 1 ? single : min(5.5, max(0.02, (north - south) * 1.4))
+            longitudeSpan = markers.count == 1 ? single : min(5.5, max(0.02, (east - west) * 1.4))
+        }
+
+        // Fit the padded bounds in the exposed band, then extend that rect to the full map.
+        // Map points keep the vertical offset accurate even at statewide zoom.
+        let top = mapSafeTop + 48
+        let bottom = mapScreenSize.height - searchSheetHeight - 64
+        let width = max(1, mapScreenSize.width)
+        let height = max(1, mapScreenSize.height)
+        let point = MKMapPoint(center)
+        let pointsPerDegree = MKMapRect.world.width / 360
+        let scale = max(
+            longitudeSpan * pointsPerDegree / max(1, width - 44),
+            latitudeSpan * pointsPerDegree / cos(center.latitude * .pi / 180) / max(60, bottom - top)
+        )
+        let rect = MKMapRect(
+            x: point.x - width * scale / 2,
+            y: point.y - (top + bottom) * scale / 2,
+            width: width * scale,
+            height: height * scale
+        )
+        withAnimation(.easeInOut(duration: 0.35)) {
+            cameraPosition = .rect(rect)
         }
     }
 
@@ -486,7 +625,7 @@ struct ExploreScreen: View {
         } else if let marker = selectedMarker {
             appState.contextualOrb = .navigate(latitude: marker.latitude, longitude: marker.longitude)
         } else {
-            appState.contextualOrb = .addMarker
+            appState.contextualOrb = isSearching ? .none : .addMarker
         }
     }
 
@@ -534,6 +673,7 @@ struct ExploreScreen: View {
     }
 
     private func resumeDraftSubmission(_ draft: DraftMarker) {
+        if isSearching { endSearch() }
         let draftLoc: UserLocationDto? = {
             if let lat = draft.latitude?.doubleValue, let lng = draft.longitude?.doubleValue {
                 return UserLocationDto(latitude: lat, longitude: lng)
@@ -637,6 +777,7 @@ struct ExploreScreen: View {
     }
 
     private func fetchMarkers() {
+        guard !isSearching else { return }
         fetchTask?.cancel()
         let regionSnapshot = debouncedRegion
         let userLocSnapshot = debouncedUserLocation
@@ -662,7 +803,12 @@ struct ExploreScreen: View {
         }
     }
 
+    private func dismissMarker() {
+        selectMarkerAndNavigate(nil)
+    }
+
     private func selectMarkerAndNavigate(_ marker: MarkerDto?) {
+        if isSearching { dismissActiveKeyboard() }
         let wasBrowsing = selectedMarker == nil && !isAdding
         withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
             showFilterPopover = false
@@ -683,7 +829,7 @@ struct ExploreScreen: View {
                 lastRegion = currentRegion
             }
             navigateToLocation(UserLocationDto(latitude: marker.latitude, longitude: marker.longitude), saveLastRegion: false)
-        } else {
+        } else if !isSearching {
             navigateToLocation(nil, saveLastRegion: false)
         }
     }
@@ -781,7 +927,13 @@ private struct ExploreBottomOverlay<Content: View>: View {
     let isAdding: Bool
     let submitSheetCompact: Bool
     let hasActiveCustomFilter: Bool
+    let isSearching: Bool
+    @Binding var searchQuery: String
+    let onDismissMarker: () -> Void
     let onOpenSearch: () -> Void
+    let onCancelSearch: () -> Void
+    let onSearchHeightChange: (CGFloat) -> Void
+    @FocusState private var searchFocused: Bool
     @ViewBuilder let content: (_ dockClearance: CGFloat, _ dragGesture: AnyGesture<DragGesture.Value>, _ keyboardHeight: CGFloat) -> Content
 
     @StateObject private var keyboard = KeyboardObserver()
@@ -805,7 +957,7 @@ private struct ExploreBottomOverlay<Content: View>: View {
         peekHeight: CGFloat,
         mediumHeight: CGFloat,
         expandedHeight: CGFloat
-    ) -> SheetDetent {
+    ) -> SheetDetent? {
         // Quick tap on grabber/header cycles detents cleanly without gesture disambiguation lag
         if abs(translationY) < 6 && abs(velocityY) < 60 {
             switch sheetDetent {
@@ -816,6 +968,15 @@ private struct ExploreBottomOverlay<Content: View>: View {
         }
 
         let currentHeight = baseHeight - translationY
+
+        // Only a downward gesture starting at medium dismisses marker detail.
+        if isDetailOrSubmit && !isAdding {
+            if translationY > 72 || velocityY > 420 {
+                return sheetDetent == .medium ? nil : .medium
+            }
+            if velocityY < -420 { return .expanded }
+            return currentHeight > (mediumHeight + expandedHeight) / 2 ? .expanded : .medium
+        }
 
         // Crisp velocity-driven flicks (Apple Maps-style step-by-detent unless very fast fling)
         if velocityY < -420 {
@@ -854,7 +1015,9 @@ private struct ExploreBottomOverlay<Content: View>: View {
             let dockClearance: CGFloat = 78 + safeBottom
 
             let keyboardHeight = keyboard.height
-            let peekHeight = max(dockClearance + 78, fullHeight * 0.22)
+            let searching = isSearching && !isDetailOrSubmit
+            let keyboardFloor = searching && keyboardHeight > 0 ? min(fullHeight - 162, keyboardHeight + 166) : 0
+            let peekHeight = max(dockClearance + 78, fullHeight * 0.22, keyboardFloor)
             let mediumHeight: CGFloat = {
                 if isAdding {
                     if submitSheetCompact {
@@ -865,13 +1028,13 @@ private struct ExploreBottomOverlay<Content: View>: View {
                     }
                     return min(screenHeight * 0.80, screenHeight - safeTop - 92)
                 }
-                return fullHeight * (isDetailOrSubmit ? 0.64 : 0.46)
+                return max(keyboardFloor, fullHeight * (isDetailOrSubmit ? 0.64 : 0.46))
             }()
             let expandedHeight: CGFloat = {
                 if isAdding || isDetailOrSubmit {
                     return max(mediumHeight, min(screenHeight * 0.85, screenHeight - safeTop - 78))
                 }
-                return screenHeight * 0.80
+                return searching ? max(mediumHeight, min(screenHeight * 0.8, fullHeight - 172)) : screenHeight * 0.80
             }()
 
             let baseHeight: CGFloat = {
@@ -912,7 +1075,11 @@ private struct ExploreBottomOverlay<Content: View>: View {
                         }
                         // Atomic reset of dragOffset + detent change in one spring transaction: zero snap-back glitch
                         withAnimation(.interactiveSpring(response: 0.36, dampingFraction: 0.86, blendDuration: 0.15)) {
-                            sheetDetent = nextDetent
+                            if let nextDetent {
+                                sheetDetent = nextDetent
+                            } else {
+                                onDismissMarker()
+                            }
                             dragOffset = 0
                         }
                     }
@@ -929,17 +1096,21 @@ private struct ExploreBottomOverlay<Content: View>: View {
                                     .transition(.move(edge: .bottom).combined(with: .opacity))
                             }
 
-                            HStack(spacing: 10) {
+                            HStack(spacing: searching ? 6 : 10) {
                                 Button {
+                                    searchFocused = false
                                     withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                        if sheetDetent == .expanded { sheetDetent = .medium }
                                         showFilterPopover.toggle()
                                     }
                                 } label: {
                                     HStack(spacing: 6) {
                                         Image(systemName: "line.3.horizontal.decrease")
                                             .font(.system(size: 14, weight: .bold))
-                                        Text("Filter")
-                                            .font(.system(size: 14, weight: .semibold))
+                                        if !searching {
+                                            Text("Filter")
+                                                .font(.system(size: 14, weight: .semibold))
+                                        }
                                         if hasActiveCustomFilter {
                                             Circle()
                                                 .fill(LahmColors.accent)
@@ -947,18 +1118,24 @@ private struct ExploreBottomOverlay<Content: View>: View {
                                         }
                                     }
                                     .foregroundColor(showFilterPopover ? LahmColors.onPrimary : LahmColors.primary)
-                                    .padding(.horizontal, 14)
-                                    .frame(height: 44)
+                                    .padding(.horizontal, searching ? 10 : 14)
+                                    .frame(minWidth: 44, minHeight: 44)
                                     .lahmGlassCapsule(
                                         tint: showFilterPopover ? LahmColors.primary : nil,
                                         interactive: true
                                     )
+                                    .contentShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Filter")
                                 .accessibilityIdentifier(TestIds.shared.EXPLORE_FILTER_BUTTON)
 
-                                FloatingSearchBar(onTap: onOpenSearch)
-                                    .accessibilityIdentifier(TestIds.shared.EXPLORE_SEARCH_BAR)
+                                if searching {
+                                    inlineSearchBar
+                                } else {
+                                    FloatingSearchBar(onTap: onOpenSearch)
+                                        .accessibilityIdentifier(TestIds.shared.EXPLORE_SEARCH_BAR)
+                                }
                             }
                         }
                         .padding(.horizontal, 14)
@@ -969,14 +1146,71 @@ private struct ExploreBottomOverlay<Content: View>: View {
                         sheetHeight: currentSheetHeight,
                         dragGesture: sheetDrag
                     ) {
-                        content(dockClearance, sheetDrag, keyboardHeight)
+                        let keyboardInset = searching && keyboardHeight > dockClearance ? keyboardHeight : 0
+                        content(keyboardInset > 0 ? 8 : dockClearance, sheetDrag, keyboardHeight)
+                            .padding(.bottom, keyboardInset)
                     }
                     .animation(.spring(response: 0.34, dampingFraction: 0.86), value: submitSheetCompact)
                 }
             }
             .frame(width: geo.size.width, height: fullHeight, alignment: .bottom)
             .ignoresSafeArea(edges: .bottom)
+            .onChange(of: searching ? baseHeight : nil) { _, height in
+                if let height { onSearchHeightChange(height) }
+            }
+            .onChange(of: isSearching) { _, active in
+                searchFocused = active
+            }
+            .onChange(of: searchFocused) { _, focused in
+                if focused {
+                    showFilterPopover = false
+                    sheetDetent = .medium
+                }
+            }
         }
+    }
+
+    @ViewBuilder private var inlineSearchBar: some View {
+        HStack(spacing: 4) {
+            TextField("Search", text: $searchQuery)
+                .focused($searchFocused)
+                .font(.system(size: 16))
+                .foregroundColor(LahmColors.textPrimary)
+                .submitLabel(.search)
+                .onSubmit { searchFocused = false }
+                .accessibilityIdentifier(TestIds.shared.EXPLORE_SEARCH_INPUT)
+
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                    searchFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(LahmColors.textSecondary)
+                        .frame(width: 32, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .frame(maxWidth: .infinity)
+        .frame(height: 44)
+        .lahmGlassCapsule()
+
+        Button(action: onCancelSearch) {
+            Text("Cancel")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(LahmColors.primary)
+                .padding(.horizontal, 12)
+                .frame(height: 44)
+                .lahmGlassCapsule(interactive: true)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityIdentifier(TestIds.shared.EXPLORE_SEARCH_DONE)
     }
 }
 
@@ -1103,7 +1337,7 @@ private struct MarkerFilterPopover: View {
     }
 }
 
-// MARK: - Search Bar & Search Modal
+// MARK: - Search Bar
 
 private struct FloatingSearchBar: View {
     let onTap: () -> Void
@@ -1125,146 +1359,9 @@ private struct FloatingSearchBar: View {
             .frame(maxWidth: .infinity)
             .frame(height: 44)
             .lahmGlassCapsule(interactive: true)
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-    }
-}
-
-private struct MarkerSearchModal: View {
-    @EnvironmentObject private var appState: AppState
-    @EnvironmentObject private var locationManager: LocationManager
-
-    let mapCenterFallback: UserLocationDto
-    let onSelectMarker: (MarkerDto) -> Void
-    let onClose: () -> Void
-
-    @State private var query = ""
-    @State private var hasSearched = false
-    @State private var results: [MarkerDto]? = nil
-    @State private var isLoading = false
-    @State private var hasError = false
-    @State private var searchTask: Task<Void, Never>? = nil
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(LahmColors.accent)
-
-                    TextField("Search markers...", text: $query)
-                        .focused($isFocused)
-                        .font(.system(size: 16))
-                        .foregroundColor(LahmColors.textPrimary)
-                        .submitLabel(.search)
-                        .accessibilityIdentifier(TestIds.shared.EXPLORE_SEARCH_INPUT)
-
-                    if !query.isEmpty {
-                        Button {
-                            query = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 16))
-                                .foregroundColor(LahmColors.textSecondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 46)
-                .background(LahmColors.surfaceSecondary, in: Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(LahmColors.primary.opacity(0.28), lineWidth: 1.5)
-                )
-
-                LahmButton(
-                    title: "Done",
-                    color: LahmColors.primary,
-                    style: .tonal,
-                    testId: TestIds.shared.EXPLORE_SEARCH_DONE
-                ) {
-                    onClose()
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
-
-            Rectangle()
-                .fill(LahmColors.separator)
-                .frame(height: 0.5)
-
-            if hasSearched {
-                MarkersListView(
-                    markers: results,
-                    isLoading: isLoading,
-                    hasError: hasError,
-                    showDistance: locationManager.currentLocation != nil,
-                    bottomClearance: 24,
-                    onRetry: { performSearch(query) },
-                    onSelectMarker: onSelectMarker
-                )
-            } else {
-                VStack(spacing: 10) {
-                    Spacer()
-                    MarkerIconPlaque(type: .official, size: 40)
-                        .opacity(0.65)
-                    BrassKicker(text: "FIELD GUIDE INDEX")
-                    Text("Search Louisiana Markers")
-                        .font(LahmTypography.serifHeading(20, weight: .bold))
-                        .foregroundColor(LahmColors.textPrimary)
-                    Text("Type a parish, historic battle, landmark, or person to search.")
-                        .font(.system(size: 14))
-                        .foregroundColor(LahmColors.textSecondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 36)
-                    Spacer()
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(LahmColors.lightBackground.ignoresSafeArea())
-        .onAppear {
-            isFocused = true
-            locationManager.requestOneShotLocation()
-        }
-        .onChange(of: query) { _, newValue in
-            performSearch(newValue)
-        }
-    }
-
-    private func performSearch(_ text: String) {
-        searchTask?.cancel()
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            hasSearched = false
-            results = nil
-            isLoading = false
-            hasError = false
-            return
-        }
-        hasSearched = true
-        searchTask = Task {
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard !Task.isCancelled else { return }
-            isLoading = true
-            hasError = false
-            do {
-                let found = try await appState.container.api.searchMarkers(
-                    search: trimmed,
-                    userLocation: locationManager.currentLocation ?? mapCenterFallback
-                )
-                guard !Task.isCancelled else { return }
-                results = found
-                isLoading = false
-            } catch {
-                guard !Task.isCancelled else { return }
-                hasError = true
-                isLoading = false
-            }
-        }
     }
 }
 
@@ -1274,6 +1371,8 @@ struct MarkersListView: View {
     let markers: [MarkerDto]?
     let isLoading: Bool
     let hasError: Bool
+    var isSearching = false
+    var isBlankSearch = false
     var showDistance: Bool = true
     var bottomClearance: CGFloat = 84
     var onRetry: (() -> Void)? = nil
@@ -1286,7 +1385,7 @@ struct MarkersListView: View {
                     HStack(spacing: 10) {
                         ProgressView()
                             .tint(LahmColors.primary)
-                        Text("Looking for nearby markers...")
+                        Text(isSearching ? "Searching markers..." : "Looking for nearby markers...")
                             .font(.system(size: 14, weight: .medium))
                             .foregroundColor(LahmColors.textSecondary)
                     }
@@ -1352,10 +1451,10 @@ struct MarkersListView: View {
                     }
                 } else if !isLoading {
                     VStack(spacing: 6) {
-                        Text("No Markers Found")
+                        Text(isBlankSearch ? "Search Louisiana Markers" : "No Markers Found")
                             .font(LahmTypography.serifRowTitle(16, weight: .semibold))
                             .foregroundColor(LahmColors.textPrimary)
-                        Text("Try panning the map or adjusting your filters.")
+                        Text(isSearching ? "Search by name, place, or keyword." : "Try panning the map or adjusting your filters.")
                             .font(.system(size: 13))
                             .foregroundColor(LahmColors.textSecondary)
                     }
@@ -1365,6 +1464,7 @@ struct MarkersListView: View {
             }
             .padding(.bottom, bottomClearance)
         }
+        .scrollDismissesKeyboard(.immediately)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -1373,6 +1473,9 @@ private struct MarkersCard: View {
     let markers: [MarkerDto]?
     let isLoading: Bool
     let hasError: Bool
+    let isSearching: Bool
+    let isBlankSearch: Bool
+    let showDistance: Bool
     let bottomClearance: CGFloat
     let headerDragGesture: AnyGesture<DragGesture.Value>
     let onRetry: () -> Void
@@ -1383,7 +1486,7 @@ private struct MarkersCard: View {
             HStack(alignment: .bottom, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     BrassKicker(text: "EXPLORE LOUISIANA")
-                    Text("Nearby Historical Markers")
+                    Text(isSearching ? "Search Results" : "Nearby Historical Markers")
                         .font(LahmTypography.serifHeading(20, weight: .bold))
                         .foregroundColor(LahmColors.textPrimary)
                         .lineLimit(1)
@@ -1410,6 +1513,9 @@ private struct MarkersCard: View {
                 markers: markers,
                 isLoading: isLoading,
                 hasError: hasError,
+                isSearching: isSearching,
+                isBlankSearch: isBlankSearch,
+                showDistance: showDistance,
                 bottomClearance: bottomClearance,
                 onRetry: onRetry,
                 onSelectMarker: onSelectMarker
@@ -1434,7 +1540,7 @@ private struct ViewMarkerCard: View {
     let bottomClearance: CGFloat
     let headerDragGesture: AnyGesture<DragGesture.Value>
     let onMarkerUpdated: (MarkerDto) -> Void
-    let onDone: () -> Void
+    let onClose: () -> Void
 
     @State private var activeModal: ViewMarkerActiveModal? = nil
     @State private var showAddPhotosSheet = false
@@ -1466,6 +1572,8 @@ private struct ViewMarkerCard: View {
                     HStack(spacing: 6) {
                         MarkerIconPlaque(type: marker.type, size: 15)
                         BrassKicker(text: kickerText)
+                        LahmCardBadge(text: DistanceFormatter.shared.humanizedDistance(meters: marker.distance))
+                            .fixedSize()
                     }
 
                     Text(marker.name)
@@ -1474,13 +1582,25 @@ private struct ViewMarkerCard: View {
                         .multilineTextAlignment(.leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .highPriorityGesture(headerDragGesture)
 
-                LahmCardBadge(text: DistanceFormatter.shared.humanizedDistance(meters: marker.distance))
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(LahmColors.textPrimary)
+                        .frame(width: 32, height: 32)
+                        .background(LahmColors.surfaceSecondary, in: Circle())
+                        .overlay(Circle().strokeBorder(LahmColors.separator, lineWidth: 1))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier(TestIds.shared.VIEW_MARKER_DONE_BUTTON)
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 12)
-            .contentShape(Rectangle())
-            .highPriorityGesture(headerDragGesture)
 
             Rectangle()
                 .fill(LahmColors.separator)
@@ -1540,7 +1660,7 @@ private struct ViewMarkerCard: View {
                 .fill(LahmColors.separator)
                 .frame(height: 0.5)
 
-            // 3-Button Action Bar seated cleanly above the floating Liquid Glass dock
+            // Actions above the floating dock
             HStack(spacing: 10) {
                 LahmButton(
                     title: "Report",
@@ -1562,14 +1682,6 @@ private struct ViewMarkerCard: View {
                 ) {
                     activeModal = .save
                 }
-
-                LahmButton(
-                    title: "Done",
-                    color: LahmColors.primary,
-                    style: .solid,
-                    testId: TestIds.shared.VIEW_MARKER_DONE_BUTTON,
-                    action: onDone
-                )
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)

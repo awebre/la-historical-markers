@@ -1,5 +1,6 @@
 package com.austinwebre.lahistoricalmarkers.android.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -68,6 +69,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -81,8 +83,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.TextStyle
@@ -132,9 +136,41 @@ import com.austinwebre.lahistoricalmarkers.model.SavedMarker
 import com.austinwebre.lahistoricalmarkers.model.UserLocationDto
 import com.austinwebre.lahistoricalmarkers.photos.PhotoUploadStatus
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 enum class SheetDetent { PEEK, MEDIUM, EXPANDED }
+
+private fun searchRegion(markers: List<MarkerDto>, width: Dp, height: Dp, statusBar: Dp): RegionDto {
+    val south = markers.minOfOrNull { it.latitude } ?: Locations.center.latitude
+    val north = markers.maxOfOrNull { it.latitude } ?: Locations.center.latitude
+    val west = markers.minOfOrNull { it.longitude } ?: Locations.center.longitude
+    val east = markers.maxOfOrNull { it.longitude } ?: Locations.center.longitude
+    val latitude = (south + north) / 2
+    val cosLat = kotlin.math.cos(Math.toRadians(latitude))
+
+    // Both providers use degrees per 256dp for zoom. Reserve the bottom half,
+    // floating controls and pin height before fitting the visible map.
+    val top = statusBar.value + 44.0
+    val bottom = height.value / 2.0 - 68.0
+    val available = (bottom - top).coerceAtLeast(56.0)
+    val delta = when (markers.size) {
+        0 -> 4.8
+        1 -> Locations.USER_ZOOM_DELTA
+        else -> {
+            val vertical = (north - south) / (available * cosLat)
+            val horizontal = (east - west) / width.value.coerceAtLeast(1f)
+            (maxOf(vertical, horizontal) * 256 * 1.4).coerceIn(0.02, 5.5)
+        }
+    }
+    val shift = (height.value - top - bottom) / 2 * delta / 256 * cosLat
+    return RegionDto(
+        latitude = latitude - shift,
+        longitude = (west + east) / 2,
+        latitudeDelta = delta,
+        longitudeDelta = delta,
+    )
+}
 
 @Composable
 fun ExploreScreen(
@@ -181,7 +217,15 @@ fun ExploreScreen(
 
     var sheetDetent by remember { mutableStateOf(SheetDetent.MEDIUM) }
     var viewportHeightDp by remember { mutableStateOf(860f) }
-    var searchModalVisible by remember { mutableStateOf(false) }
+    var isSearching by remember { mutableStateOf(false) }
+    var preSearchRegion by remember { mutableStateOf(Locations.defaultRegion) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf(emptyList<MarkerDto>()) }
+    var searchLoading by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf(false) }
+    var searchRetry by remember { mutableIntStateOf(0) }
+    val searchFocus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     var toastMessage by remember { mutableStateOf<String?>(null) }
 
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -192,6 +236,20 @@ fun ExploreScreen(
         targetRegion = newRegion
         region = newRegion
         mapRegionVersion++
+    }
+
+    fun exitSearch() {
+        focusManager.clearFocus()
+        isSearching = false
+        searchQuery = ""
+        searchResults = emptyList()
+        sheetDetent = SheetDetent.MEDIUM
+        animateMapTo(preSearchRegion)
+    }
+
+    BackHandler(enabled = isTabVisible && isSearching && selectedMarker == null) { exitSearch() }
+    LaunchedEffect(isSearching) {
+        if (isSearching) searchFocus.requestFocus()
     }
 
     fun estimatedSheetHeightDp(
@@ -267,24 +325,25 @@ fun ExploreScreen(
         }
     }
 
-    fun selectMarkerAndNavigate(marker: MarkerDto?) {
-        if (marker != null) {
-            if (selectedMarker == null) {
-                lastRegion = region
-            }
-            selectedMarker = marker
-            sheetDetent = SheetDetent.MEDIUM
-            navigateToLocation(
-                loc = UserLocationDto(marker.latitude, marker.longitude),
-                zoomDelta = Locations.MARKER_ZOOM_DELTA,
-                detentOverride = SheetDetent.MEDIUM,
-                saveLastRegion = false,
-            )
-        } else {
-            selectedMarker = null
-            sheetDetent = SheetDetent.MEDIUM
-            animateMapTo(lastRegion)
+    fun selectMarkerAndNavigate(marker: MarkerDto) {
+        focusManager.clearFocus()
+        if (selectedMarker == null) {
+            lastRegion = region
         }
+        selectedMarker = marker
+        sheetDetent = SheetDetent.MEDIUM
+        navigateToLocation(
+            loc = UserLocationDto(marker.latitude, marker.longitude),
+            zoomDelta = Locations.MARKER_ZOOM_DELTA,
+            detentOverride = SheetDetent.MEDIUM,
+            saveLastRegion = false,
+        )
+    }
+
+    fun dismissSelectedMarker() {
+        selectedMarker = null
+        sheetDetent = SheetDetent.MEDIUM
+        if (!isSearching) animateMapTo(lastRegion)
     }
 
     LaunchedEffect(sheetDetent) {
@@ -308,7 +367,7 @@ fun ExploreScreen(
     }
 
     // Sync contextual FAB state with MainActivity's floating expressive dock
-    LaunchedEffect(isTabVisible, isAdding, selectedMarker) {
+    LaunchedEffect(isTabVisible, isAdding, selectedMarker, isSearching) {
         if (!isTabVisible) return@LaunchedEffect
         val action = when {
             isAdding -> ExploreContextualAction.None
@@ -316,6 +375,7 @@ fun ExploreScreen(
                 val m = selectedMarker!!
                 ExploreContextualAction.NavigateToMarker(m.latitude, m.longitude)
             }
+            isSearching -> ExploreContextualAction.None
             else -> ExploreContextualAction.AddMarker(
                 onClick = {
                     lastRegion = region
@@ -341,6 +401,7 @@ fun ExploreScreen(
     }
 
     fun startResumeDraft(draft: DraftMarker) {
+        if (isSearching) exitSearch()
         val draftLoc = if (draft.latitude != null && draft.longitude != null) {
             UserLocationDto(draft.latitude!!, draft.longitude!!)
         } else {
@@ -447,6 +508,7 @@ fun ExploreScreen(
         if (granted) {
             fetchCurrentLocation(context) { loc ->
                 userLocation = loc
+                if (isSearching) return@fetchCurrentLocation
                 navigateToLocation(
                     loc = loc,
                     zoomDelta = Locations.USER_ZOOM_DELTA,
@@ -485,6 +547,7 @@ fun ExploreScreen(
             locationPermissionGranted = true
             fetchCurrentLocation(context) { loc ->
                 userLocation = loc
+                if (isSearching) return@fetchCurrentLocation
                 navigateToLocation(
                     loc = loc,
                     zoomDelta = Locations.USER_ZOOM_DELTA,
@@ -502,7 +565,8 @@ fun ExploreScreen(
     )
 
     // 500ms region debounce
-    LaunchedEffect(region) {
+    LaunchedEffect(region, isSearching) {
+        if (isSearching) return@LaunchedEffect
         delay(500)
         debouncedRegion = region
     }
@@ -521,11 +585,36 @@ fun ExploreScreen(
         }
     }
 
-    // Fetch markers when debounced region, userLocation, filters, or manual retry change
     val activeTypeFilters = remember(filters) {
         filters.filter { it.isSelected }.map { it.type }
     }
-    LaunchedEffect(debouncedRegion, debouncedUserLocation, activeTypeFilters, fetchAttempt) {
+    LaunchedEffect(isSearching, searchQuery, searchRetry) {
+        val query = searchQuery.trim()
+        searchResults = emptyList()
+        searchError = false
+        searchLoading = isSearching && query.isNotEmpty()
+        if (!searchLoading) return@LaunchedEffect
+        delay(250)
+        try {
+            val matches = container.api.searchMarkers(
+                search = query,
+                userLocation = userLocation ?: UserLocationDto(preSearchRegion.latitude, preSearchRegion.longitude),
+            )
+            coroutineContext.ensureActive()
+            searchResults = matches
+        } catch (error: Exception) {
+            coroutineContext.ensureActive()
+            searchError = true
+        }
+        searchLoading = false
+    }
+
+    val filteredSearchResults = remember(searchResults, activeTypeFilters) {
+        searchResults.filter { it.type in activeTypeFilters }
+    }
+
+    LaunchedEffect(debouncedRegion, debouncedUserLocation, activeTypeFilters, fetchAttempt, isSearching) {
+        if (isSearching) return@LaunchedEffect
         isLoading = true
         hasError = false
         runCatching {
@@ -543,11 +632,15 @@ fun ExploreScreen(
         }
     }
 
-    val mapPins = remember(cachedMarkers, isAdding) {
+    val visibleMarkers = if (isSearching) filteredSearchResults else cachedMarkers.orEmpty()
+    val selectPin: (MapPin) -> Unit = { pin ->
+        visibleMarkers.firstOrNull { it.id == pin.id }?.let { selectMarkerAndNavigate(it) }
+    }
+    val mapPins = remember(visibleMarkers, isAdding) {
         if (isAdding) {
             emptyList()
         } else {
-            cachedMarkers.orEmpty().map { m ->
+            visibleMarkers.map { m ->
                 MapPin(
                     id = m.id,
                     title = m.name,
@@ -576,6 +669,14 @@ fun ExploreScreen(
             }
         }
 
+        val screenWidth = maxWidth
+        val searchingMap = isSearching && selectedMarker == null
+        val blankQuery = searchQuery.isBlank()
+        LaunchedEffect(searchingMap, blankQuery, filteredSearchResults, screenHeight, screenWidth, statusBarTop) {
+            if (!searchingMap || (!blankQuery && filteredSearchResults.isEmpty())) return@LaunchedEffect
+            animateMapTo(searchRegion(filteredSearchResults, screenWidth, screenHeight, statusBarTop))
+        }
+
         // 1. Full-bleed edge-to-edge Map (unmounted while hidden to avoid SurfaceView punch-through)
         if (isTabVisible) {
             LahmMapView(
@@ -596,14 +697,13 @@ fun ExploreScreen(
                     }
                 },
                 onRegionChangeComplete = { updatedRegion ->
-                    region = updatedRegion
+                    if (!isSearching) region = updatedRegion
                 },
-                onPinCalloutClick = { pin ->
-                    val found = cachedMarkers?.firstOrNull { it.id == pin.id }
-                    if (found != null) {
-                        selectMarkerAndNavigate(found)
-                    }
+                onMapTap = {
+                    if (selectedMarker != null && !isAdding) dismissSelectedMarker()
                 },
+                onPinClick = if (isSearching || selectedMarker != null) selectPin else null,
+                onPinCalloutClick = selectPin,
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag(TestIds.EXPLORE_MAP),
@@ -649,6 +749,7 @@ fun ExploreScreen(
         // 3 & 4. Isolated Draggable Bottom Overlay (Floating Search/Filter + Field Guide Sheet)
         ExploreBottomOverlay(
             screenHeight = screenHeight,
+            isSearching = isSearching,
             statusBarTop = statusBarTop,
             dockClearance = dockClearance,
             isDetailOrSubmit = isDetailOrSubmit,
@@ -656,11 +757,27 @@ fun ExploreScreen(
             submitSheetCompact = isAdding && submitSheetCompact,
             sheetDetent = sheetDetent,
             onSheetDetentChange = { sheetDetent = it },
-            filters = filters,
-            onToggleFilter = { type ->
-                filters = MarkerTypeHelpers.toggleFilter(filters, type)
+            onDismissMarker = if (selectedMarker != null && !isAdding) ::dismissSelectedMarker else null,
+            controls = { modifier ->
+                FloatingExploreControls(
+                    filters = filters,
+                    onToggleFilter = { filters = MarkerTypeHelpers.toggleFilter(filters, it) },
+                    onSearchClick = {
+                        // Idle callbacks report full viewport bounds. Camera zoom uses a 256dp span.
+                        val delta = region.longitudeDelta * 256.0 / screenWidth.value
+                        preSearchRegion = if (region == targetRegion) region else {
+                            region.copy(latitudeDelta = delta, longitudeDelta = delta)
+                        }
+                        sheetDetent = SheetDetent.MEDIUM
+                        isSearching = true
+                    },
+                    query = if (isSearching) searchQuery else null,
+                    onQueryChange = { searchQuery = it },
+                    focusRequester = searchFocus,
+                    onCancel = ::exitSearch,
+                    modifier = modifier,
+                )
             },
-            onSearchClick = { searchModalVisible = true },
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(10f),
@@ -772,39 +889,28 @@ fun ExploreScreen(
                     marker = selectedMarker!!,
                     onMarkerUpdated = { updated ->
                         selectedMarker = updated
+                        searchResults = searchResults.map { if (it.id == updated.id) updated else it }
                         cachedMarkers = cachedMarkers?.map { if (it.id == updated.id) updated else it }
                     },
                     onToast = { toastMessage = it },
-                    onDone = { selectMarkerAndNavigate(null) },
+                    onClose = ::dismissSelectedMarker,
                     headerDragModifier = sheetDragModifier,
                     dockClearanceBottom = dockClearance,
                     modifier = Modifier.weight(1f),
                 )
 
                 else -> MarkersCard(
-                    markers = cachedMarkers,
-                    isLoading = isLoading,
-                    hasError = hasError,
-                    onRetry = { fetchAttempt++ },
+                    isSearching = isSearching,
+                    markers = if (isSearching) filteredSearchResults else cachedMarkers,
+                    isLoading = if (isSearching) searchLoading else isLoading,
+                    hasError = if (isSearching) searchError else hasError,
+                    onRetry = { if (isSearching) searchRetry++ else fetchAttempt++ },
                     onSelectMarker = { selectMarkerAndNavigate(it) },
                     headerDragModifier = sheetDragModifier,
                     dockClearanceBottom = dockClearance,
                     modifier = Modifier.weight(1f),
                 )
             }
-        }
-
-        if (searchModalVisible) {
-            MarkerSearchModal(
-                container = container,
-                userLocation = userLocation,
-                mapCenterFallback = UserLocationDto(region.latitude, region.longitude),
-                onSelectMarker = { marker ->
-                    searchModalVisible = false
-                    selectMarkerAndNavigate(marker)
-                },
-                onDismiss = { searchModalVisible = false },
-            )
         }
 
         ToastBanner(
@@ -856,6 +962,7 @@ fun ExploreScreen(
 
 @Composable
 private fun ExploreBottomOverlay(
+    isSearching: Boolean,
     screenHeight: Dp,
     statusBarTop: Dp,
     dockClearance: Dp,
@@ -864,9 +971,8 @@ private fun ExploreBottomOverlay(
     submitSheetCompact: Boolean,
     sheetDetent: SheetDetent,
     onSheetDetentChange: (SheetDetent) -> Unit,
-    filters: List<MarkerFilterOption>,
-    onToggleFilter: (MarkerType) -> Unit,
-    onSearchClick: () -> Unit,
+    onDismissMarker: (() -> Unit)?,
+    controls: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
     sheetContent: @Composable androidx.compose.foundation.layout.ColumnScope.(sheetDragModifier: Modifier) -> Unit,
 ) {
@@ -895,6 +1001,7 @@ private fun ExploreBottomOverlay(
         isDetailOrSubmit -> {
             (screenHeight * 0.67f).coerceIn(minOf(450.dp, mediumMax).coerceAtLeast(peekHeight), mediumMax)
         }
+        isSearching -> (screenHeight * 0.5f).coerceIn(peekHeight, mediumMax)
         else -> {
             val maxBrowse = (screenHeight * 0.50f).coerceAtLeast(peekHeight)
             (screenHeight * 0.45f).coerceIn(minOf(330.dp, maxBrowse).coerceAtLeast(peekHeight), maxBrowse)
@@ -928,15 +1035,22 @@ private fun ExploreBottomOverlay(
 
     val currentSheetHeight: Dp = sheetHeightAnim.value.dp
 
-    val sheetDragModifier = Modifier.pointerInput(peekHeight, mediumHeight, expandedHeight, sheetDetent) {
+    val showingMarker = onDismissMarker != null
+    val dismissMarker by rememberUpdatedState(onDismissMarker)
+    val sheetDragModifier = Modifier.pointerInput(peekHeight, mediumHeight, expandedHeight, sheetDetent, showingMarker) {
+        var dragY = 0f
         val velocityTracker = VelocityTracker()
         detectVerticalDragGestures(
             onDragStart = {
                 isDragging = true
+                dragY = 0f
                 velocityTracker.resetTracking()
             },
             onVerticalDrag = { change, dragAmount ->
-                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                // The header moves with the finger, so local positions understate fling speed.
+                dragY += dragAmount
+                val position = if (showingMarker) change.position.copy(y = dragY) else change.position
+                velocityTracker.addPosition(change.uptimeMillis, position)
                 val deltaDp = with(density) { dragAmount.toDp().value }
                 val raw = sheetHeightAnim.value - deltaDp
                 val minH = peekHeight.value
@@ -968,6 +1082,23 @@ private fun ExploreBottomOverlay(
                 val settled = sheetHeightAnim.value.coerceIn(peekHeight.value, expandedHeight.value)
 
                 val nextDetent = when {
+                    showingMarker -> {
+                        val flingDown = velocityDpPerSec > 420f
+                        val flingUp = velocityDpPerSec < -420f
+                        if (sheetDetent == SheetDetent.MEDIUM && !flingUp &&
+                            (flingDown || dragY > 72.dp.toPx())
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            isDragging = false
+                            dismissMarker?.invoke()
+                            return@detectVerticalDragGestures
+                        }
+                        if (flingUp || (!flingDown && settled > (mediumHeight.value + expandedHeight.value) / 2f)) {
+                            SheetDetent.EXPANDED
+                        } else {
+                            SheetDetent.MEDIUM
+                        }
+                    }
                     velocityDpPerSec < -420f -> {
                         if (velocityDpPerSec < -1500f) {
                             SheetDetent.EXPANDED
@@ -1033,11 +1164,8 @@ private fun ExploreBottomOverlay(
 
     Box(modifier = modifier) {
         if (!isDetailOrSubmit) {
-            FloatingExploreControls(
-                filters = filters,
-                onToggleFilter = onToggleFilter,
-                onSearchClick = onSearchClick,
-                modifier = Modifier
+            controls(
+                Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = currentSheetHeight + 10.dp, start = 14.dp, end = 14.dp)
                     .zIndex(20f),
@@ -1092,10 +1220,16 @@ private fun FloatingExploreControls(
     filters: List<MarkerFilterOption>,
     onToggleFilter: (MarkerType) -> Unit,
     onSearchClick: () -> Unit,
+    query: String?,
+    onQueryChange: (String) -> Unit,
+    focusRequester: FocusRequester,
+    onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = lahmPalette
-    var showFilters by remember { mutableStateOf(false) }
+    val isSearching = query != null
+    val focusManager = LocalFocusManager.current
+    var showFilters by remember(isSearching) { mutableStateOf(false) }
     val hasFilteredSubset = filters.any { !it.isSelected }
 
     Column(
@@ -1105,6 +1239,7 @@ private fun FloatingExploreControls(
         // Filter popover pops cleanly ABOVE the Filter pill
         AnimatedVisibility(
             visible = showFilters,
+            modifier = Modifier.weight(1f, fill = false),
             enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
             exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
         ) {
@@ -1118,7 +1253,7 @@ private fun FloatingExploreControls(
                 border = BorderStroke(1.dp, palette.borderSubtle),
                 shadowElevation = 10.dp,
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
                     EditorialKicker(text = "FIELD GUIDE FILTER")
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
@@ -1186,9 +1321,12 @@ private fun FloatingExploreControls(
         ) {
             // Left: Elevated warm pill Filter button
             Surface(
-                onClick = { showFilters = !showFilters },
+                onClick = {
+                    if (!showFilters) focusManager.clearFocus()
+                    showFilters = !showFilters
+                },
                 modifier = Modifier
-                    .height(46.dp)
+                    .height(48.dp)
                     .testTag(TestIds.EXPLORE_FILTER_BUTTON),
                 shape = RoundedCornerShape(999.dp),
                 color = if (showFilters) palette.primary else palette.surface.copy(alpha = 0.96f),
@@ -1199,7 +1337,7 @@ private fun FloatingExploreControls(
                 shadowElevation = 6.dp,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
+                    modifier = Modifier.padding(horizontal = if (isSearching) 9.dp else 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -1226,38 +1364,91 @@ private fun FloatingExploreControls(
                 }
             }
 
-            // Right: Elevated warm pill Search markers... button
-            Surface(
-                onClick = onSearchClick,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp)
-                    .testTag(TestIds.EXPLORE_SEARCH_BAR),
-                shape = RoundedCornerShape(999.dp),
-                color = palette.surface.copy(alpha = 0.96f),
-                border = BorderStroke(1.dp, palette.borderSubtle),
-                shadowElevation = 6.dp,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+            if (query != null) {
+                Surface(
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = CircleShape,
+                    shadowElevation = 6.dp,
+                    color = palette.surface,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = "Search markers",
-                        tint = palette.accent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = "Search markers...",
-                        color = palette.textSecondary,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        BasicTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            singleLine = true,
+                            textStyle = TextStyle(color = palette.textPrimary, fontSize = 16.sp),
+                            cursorBrush = SolidColor(palette.primary),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(focusRequester)
+                                .testTag(TestIds.EXPLORE_SEARCH_INPUT),
+                            decorationBox = { input ->
+                                Box(
+                                    Modifier.height(48.dp).padding(start = 14.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (query.isEmpty()) Text("Search…", color = palette.textSecondary, maxLines = 1)
+                                    input()
+                                }
+                            },
+                        )
+                        if (query.isNotEmpty()) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Clear search",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(48.dp).clickable {
+                                    onQueryChange("")
+                                    focusRequester.requestFocus()
+                                }.padding(13.dp),
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    onClick = onCancel,
+                    modifier = Modifier.height(48.dp).testTag(TestIds.EXPLORE_SEARCH_DONE),
+                    shape = CircleShape,
+                    color = palette.surface,
+                    shadowElevation = 6.dp,
+                ) {
+                    Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                        Text("Cancel", color = palette.primary, fontSize = 14.sp)
+                    }
+                }
+            } else {
+                Surface(
+                    onClick = onSearchClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag(TestIds.EXPLORE_SEARCH_BAR),
+                    shape = RoundedCornerShape(999.dp),
+                    color = palette.surface.copy(alpha = 0.96f),
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                    shadowElevation = 6.dp,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = "Search markers",
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "Search markers...",
+                            color = palette.textSecondary,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -1266,6 +1457,7 @@ private fun FloatingExploreControls(
 
 @Composable
 private fun MarkersCard(
+    isSearching: Boolean,
     markers: List<MarkerDto>?,
     isLoading: Boolean,
     hasError: Boolean,
@@ -1291,7 +1483,7 @@ private fun MarkersCard(
                 EditorialKicker(text = "EXPLORE LOUISIANA")
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Nearby Historical Markers",
+                    text = if (isSearching) "Search Results" else "Nearby Historical Markers",
                     fontFamily = FontFamily.Serif,
                     color = palette.textPrimary,
                     fontWeight = FontWeight.Bold,
@@ -1341,7 +1533,7 @@ fun MarkersList(
     Column(modifier = modifier) {
         if (isLoading) {
             Text(
-                text = "Looking for nearby markers...",
+                text = "Looking for markers...",
                 fontSize = 14.sp,
                 color = palette.textSecondary,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
@@ -1439,7 +1631,7 @@ private fun ViewMarkerCard(
     marker: MarkerDto,
     onMarkerUpdated: (MarkerDto) -> Unit,
     onToast: (String) -> Unit,
-    onDone: () -> Unit,
+    onClose: () -> Unit,
     headerDragModifier: Modifier,
     dockClearanceBottom: Dp,
     modifier: Modifier = Modifier,
@@ -1499,8 +1691,31 @@ private fun ViewMarkerCard(
             Spacer(modifier = Modifier.width(10.dp))
             LahmCardBadge(
                 text = DistanceFormatter.humanizedDistance(marker.distance),
-                modifier = Modifier.padding(top = 2.dp),
+                modifier = Modifier.padding(top = 10.dp),
             )
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onClose)
+                    .testTag(TestIds.VIEW_MARKER_DONE_BUTTON),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    modifier = Modifier.size(36.dp),
+                    shape = CircleShape,
+                    color = palette.tonalButtonBg,
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.padding(8.dp),
+                    )
+                }
+            }
         }
 
         LahmDivider()
@@ -1623,7 +1838,6 @@ private fun ViewMarkerCard(
 
         LahmDivider()
 
-        // Clean 3-button action bar sitting directly above the floating dock clearance
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1645,52 +1859,39 @@ private fun ViewMarkerCard(
                 )
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            // Save / View Saved — warm tonal pill button
+            Surface(
+                onClick = { saveVisible = true },
+                shape = RoundedCornerShape(999.dp),
+                color = palette.tonalButtonBg,
+                border = BorderStroke(
+                    1.dp,
+                    if (savedMarker != null) palette.accent else palette.borderSubtle,
+                ),
+                modifier = Modifier.testTag(TestIds.VIEW_MARKER_SAVE_BUTTON),
             ) {
-                // Save / View Saved — warm tonal pill button
-                Surface(
-                    onClick = { saveVisible = true },
-                    shape = RoundedCornerShape(999.dp),
-                    color = palette.tonalButtonBg,
-                    border = BorderStroke(
-                        1.dp,
-                        if (savedMarker != null) palette.accent else palette.borderSubtle,
-                    ),
-                    modifier = Modifier.testTag(TestIds.VIEW_MARKER_SAVE_BUTTON),
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (savedMarker != null) {
-                                Icons.Filled.Bookmark
-                            } else {
-                                Icons.Filled.BookmarkBorder
-                            },
-                            contentDescription = null,
-                            tint = if (savedMarker != null) palette.accent else palette.tonalButtonText,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = if (savedMarker != null) "View Saved" else "Save",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.tonalButtonText,
-                        )
-                    }
+                    Icon(
+                        imageVector = if (savedMarker != null) {
+                            Icons.Filled.Bookmark
+                        } else {
+                            Icons.Filled.BookmarkBorder
+                        },
+                        contentDescription = null,
+                        tint = if (savedMarker != null) palette.accent else palette.tonalButtonText,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (savedMarker != null) "View Saved" else "Save",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.tonalButtonText,
+                    )
                 }
-
-                // Done — cast-bronze solid pill button
-                LahmButton(
-                    text = "Done",
-                    color = palette.primary,
-                    onClick = onDone,
-                    modifier = Modifier.testTag(TestIds.VIEW_MARKER_DONE_BUTTON),
-                )
             }
         }
     }
@@ -1935,164 +2136,6 @@ private fun AddMarkerPhotosDialog(
                         }
                     },
                 )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalComposeUiApi::class)
-@Composable
-private fun MarkerSearchModal(
-    container: AppContainer,
-    userLocation: UserLocationDto?,
-    mapCenterFallback: UserLocationDto,
-    onSelectMarker: (MarkerDto) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val palette = lahmPalette
-    var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<MarkerDto>?>(null) }
-    var isLoading by remember { mutableStateOf(false) }
-    var hasError by remember { mutableStateOf(false) }
-    var retryAttempt by remember { mutableIntStateOf(0) }
-    val focusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
-    }
-
-    LaunchedEffect(query, userLocation, mapCenterFallback, retryAttempt) {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) {
-            results = null
-            isLoading = false
-            hasError = false
-            return@LaunchedEffect
-        }
-        isLoading = true
-        hasError = false
-        delay(250)
-        runCatching {
-            container.api.searchMarkers(
-                search = trimmed,
-                userLocation = userLocation ?: mapCenterFallback,
-            )
-        }.onSuccess { fetched ->
-            results = fetched
-            isLoading = false
-        }.onFailure {
-            hasError = true
-            isLoading = false
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .semantics { testTagsAsResourceId = true }
-                .background(palette.background)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(top = 16.dp, start = 18.dp, end = 18.dp, bottom = 16.dp),
-        ) {
-            EditorialKicker(text = "SEARCH ARCHIVE")
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Find a Historical Marker",
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp,
-                    color = palette.textPrimary,
-                )
-                LahmButton(
-                    text = "Done",
-                    color = palette.primary,
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag(TestIds.EXPLORE_SEARCH_DONE),
-                )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(palette.surface)
-                    .border(BorderStroke(1.5.dp, palette.borderSubtle), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Search,
-                    contentDescription = "Search",
-                    tint = palette.accent,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = "Search by name or inscription...",
-                            color = palette.textSecondary.copy(alpha = 0.75f),
-                            fontSize = 15.sp,
-                        )
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        cursorBrush = SolidColor(palette.primary),
-                        textStyle = TextStyle(color = palette.textPrimary, fontSize = 16.sp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                            .testTag(TestIds.EXPLORE_SEARCH_INPUT),
-                    )
-                }
-                if (query.isNotEmpty()) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Clear search",
-                        tint = palette.textSecondary,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clickable { query = "" },
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            if (query.isNotBlank()) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    shape = RoundedCornerShape(20.dp),
-                    color = palette.surface,
-                    border = BorderStroke(1.dp, palette.borderSubtle),
-                ) {
-                    MarkersList(
-                        markers = results,
-                        isLoading = isLoading,
-                        hasError = hasError,
-                        showDistance = userLocation != null,
-                        onRetry = { retryAttempt++ },
-                        onSelectMarker = onSelectMarker,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
             }
         }
     }

@@ -266,6 +266,8 @@ fun LahmMapView(
     showsUserLocation: Boolean = false,
     userLocation: UserLocationDto? = null,
     isHybrid: Boolean = false,
+    onPinClick: ((MapPin) -> Unit)? = null,
+    onMapTap: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val useGoogleMaps = remember(context) { hasGoogleMapsApiKey(context) }
@@ -279,6 +281,8 @@ fun LahmMapView(
             singlePinDraggable = singlePinDraggable,
             onSinglePinDragEnd = onSinglePinDragEnd,
             onMapClick = onMapClick,
+            onPinClick = onPinClick,
+            onMapTap = onMapTap,
             onPinCalloutClick = onPinCalloutClick,
             onCameraMove = onCameraMove,
             onCameraMovingChange = onCameraMovingChange,
@@ -296,6 +300,8 @@ fun LahmMapView(
             singlePinDraggable = singlePinDraggable,
             onSinglePinDragEnd = onSinglePinDragEnd,
             onMapClick = onMapClick,
+            onPinClick = onPinClick,
+            onMapTap = onMapTap,
             onPinCalloutClick = onPinCalloutClick,
             onCameraMove = onCameraMove,
             onCameraMovingChange = onCameraMovingChange,
@@ -360,6 +366,8 @@ private fun GoogleMapsImpl(
     singlePinDraggable: Boolean,
     onSinglePinDragEnd: ((UserLocationDto) -> Unit)?,
     onMapClick: ((UserLocationDto) -> Unit)?,
+    onPinClick: ((MapPin) -> Unit)?,
+    onMapTap: (() -> Unit)?,
     onPinCalloutClick: ((MapPin) -> Unit)?,
     onCameraMove: ((RegionDto) -> Unit)?,
     onCameraMovingChange: ((Boolean) -> Unit)?,
@@ -450,6 +458,7 @@ private fun GoogleMapsImpl(
 
     val locationEnabled = showsUserLocation && hasLocationPermission(context)
     val latestOnMapClick by rememberUpdatedState(onMapClick)
+    val latestOnMapTap by rememberUpdatedState(onMapTap)
 
     GoogleMap(
         modifier = modifier,
@@ -464,6 +473,7 @@ private fun GoogleMapsImpl(
             compassEnabled = false,
         ),
         onMapClick = { latLng ->
+            latestOnMapTap?.invoke()
             latestOnMapClick?.invoke(UserLocationDto(latLng.latitude, latLng.longitude))
         },
     ) {
@@ -484,6 +494,10 @@ private fun GoogleMapsImpl(
                     else -> otherIcon
                 },
                 anchor = Offset(0.5f, 1.0f),
+                onClick = {
+                    onPinClick?.invoke(pin)
+                    onPinClick != null
+                },
                 onInfoWindowClick = { onPinCalloutClick?.invoke(pin) },
             )
         }
@@ -522,6 +536,8 @@ private fun MapLibreMapImpl(
     singlePinDraggable: Boolean,
     onSinglePinDragEnd: ((UserLocationDto) -> Unit)?,
     onMapClick: ((UserLocationDto) -> Unit)?,
+    onPinClick: ((MapPin) -> Unit)?,
+    onMapTap: (() -> Unit)?,
     onPinCalloutClick: ((MapPin) -> Unit)?,
     onCameraMove: ((RegionDto) -> Unit)?,
     onCameraMovingChange: ((Boolean) -> Unit)?,
@@ -544,10 +560,15 @@ private fun MapLibreMapImpl(
     var styleReady by remember { mutableStateOf(false) }
     var openCalloutPin by remember { mutableStateOf<MapPin?>(null) }
 
+    val latestPinClick by rememberUpdatedState(onPinClick)
+    LaunchedEffect(pins) {
+        if (openCalloutPin !in pins) openCalloutPin = null
+    }
     val latestPins by rememberUpdatedState(pins)
     val latestSingleDraggable by rememberUpdatedState(singlePinDraggable)
     val latestOnSinglePinDragEnd by rememberUpdatedState(onSinglePinDragEnd)
     val latestOnMapClick by rememberUpdatedState(onMapClick)
+    val latestOnMapTap by rememberUpdatedState(onMapTap)
     val latestOnCameraMove by rememberUpdatedState(onCameraMove)
     val latestOnCameraMovingChange by rememberUpdatedState(onCameraMovingChange)
     val latestOnRegionChange by rememberUpdatedState(onRegionChangeComplete)
@@ -682,12 +703,13 @@ private fun MapLibreMapImpl(
                 val screenPoint = map.projection.toScreenLocation(latLng)
                 val hit = map.queryRenderedFeatures(screenPoint, ML_PINS_LAYER)
                 val tappedId = hit.firstOrNull()?.getNumberProperty("id")?.toInt()
-                openCalloutPin = if (tappedId != null) {
-                    latestPins.firstOrNull { it.id == tappedId }
-                } else {
-                    null
-                }
-                tappedId != null
+                val pin = latestPins.firstOrNull { it.id == tappedId }
+                val handler = latestPinClick
+                openCalloutPin = if (handler == null) pin else null
+                if (pin != null) handler?.invoke(pin)
+                if (tappedId != null) return@addOnMapClickListener true
+                latestOnMapTap?.invoke()
+                latestOnMapTap != null
             }
         }
     }

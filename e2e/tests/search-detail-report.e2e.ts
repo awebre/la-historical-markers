@@ -32,7 +32,7 @@ describe('Search, Marker Detail & Report Flow', () => {
       ).toBe(true);
     });
 
-    await test.step('Launch Explore in Baton Rouge and open text search modal', async () => {
+    await test.step('Launch Explore in Baton Rouge and open marker search', async () => {
       await setupDeviceInBatonRouge({ device, app, screen, clearState: false });
       await expect(screen.getByTestId(TestIds.EXPLORE_SEARCH_BAR)).toBeVisible({
         timeout: 15_000,
@@ -93,11 +93,16 @@ describe('Search, Marker Detail & Report Flow', () => {
       await new Promise((r) => setTimeout(r, 600));
     });
 
-    await test.step('Dismiss marker detail card with Done', async () => {
+    await test.step('Return to Boutte results with Done, then cancel search', async () => {
       await screen.getByTestId(TestIds.VIEW_MARKER_DONE_BUTTON).tap();
       await expect(screen.getByTestId(TestIds.VIEW_MARKER_CARD)).toBeHidden({
         timeout: 10_000,
       });
+      await expect(screen.getByTestId(TestIds.EXPLORE_SEARCH_INPUT)).toBeVisible();
+      await expect(
+        screen.getByTestId(TestIds.markerListItem(SEEDED_MARKERS.boutteStation.id)),
+      ).toBeVisible();
+      await screen.getByTestId(TestIds.EXPLORE_SEARCH_DONE).tap();
       await expect(screen.getByText('Nearby Historical Markers')).toBeVisible({
         timeout: 10_000,
       });
