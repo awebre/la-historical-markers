@@ -282,7 +282,7 @@ final class PushNotificationManager: ObservableObject {
         let type = (payload["type"] ?? "").lowercased()
         let tab = (payload["tab"] ?? "").lowercased()
 
-        if type == "submission_approved" || type == "submission_merged" {
+        if type == "submission_approved" || type == "submission_merged" || type == "photo_approved" {
             Task { await appState.syncAuthoredMarkers() }
             if let rawId = payload["markerId"], let markerId = Int32(rawId) {
                 appState.openMarkerInExplore(markerId: markerId)
@@ -292,9 +292,15 @@ final class PushNotificationManager: ObservableObject {
             return
         }
 
-        if type == "submission_removed" || tab == "authored" {
+        if type == "submission_removed" || type == "photo_rejected" || tab == "authored" {
             Task { await appState.syncAuthoredMarkers() }
             appState.openAuthoredInMyMarkers()
+            return
+        }
+
+        if type == "pending_photo", appState.showModerationTab {
+            appState.adminDestination = nil
+            appState.openModerationTab("pending")
             return
         }
 

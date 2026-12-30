@@ -114,3 +114,49 @@ internal sealed class MarkerTransitionRow
     public string? Name { get; set; }
     public string? ImageFileName { get; set; }
 }
+
+public sealed class PendingPhotoDto
+{
+    public int Id { get; set; }
+    public string FileGuid { get; set; } = string.Empty;
+    public int MarkerId { get; set; }
+    public string MarkerName { get; set; } = string.Empty;
+    public string? MarkerCoverFileName { get; set; }
+    public bool HasSubmitter { get; set; }
+    public string? SubmittedByDisplayName { get; set; }
+    public DateTimeOffset CreatedAtUtc { get; set; }
+}
+
+public enum AddMarkerPhotosStatus
+{
+    Success,
+    NotFound,
+    InvalidRequest,
+}
+
+public sealed class AddMarkerPhotosResult
+{
+    public AddMarkerPhotosStatus Status { get; set; }
+    public string? ErrorMessage { get; set; }
+    public bool ApprovedImmediately { get; set; }
+    public int AddedCount { get; set; }
+    public List<LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage> Notifications { get; set; } = new();
+}
+
+public sealed class PhotoModerationActionResult
+{
+    public bool Found { get; set; }
+    public int MarkerId { get; set; }
+    public LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? Notification { get; set; }
+}
+
+internal sealed class PendingPhotoRow
+{
+    public int Id { get; set; }
+    public string FileGuid { get; set; } = string.Empty;
+    public int MarkerId { get; set; }
+    public bool IsApproved { get; set; }
+    public Guid? SubmittedByUserId { get; set; }
+    public string MarkerName { get; set; } = string.Empty;
+    public string? MarkerImageFileName { get; set; }
+}

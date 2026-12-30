@@ -217,7 +217,9 @@ private fun LahmAppRoot(
         if (authState.isRestoring) return@LaunchedEffect
 
         when {
-            route.type == "submission_approved" || route.type == "submission_merged" -> {
+            route.type == "submission_approved" ||
+                route.type == "submission_merged" ||
+                route.type == "photo_approved" -> {
                 activeAdminRoute = null
                 showModerationDashboard = false
                 if (route.markerId != null) {
@@ -228,14 +230,22 @@ private fun LahmAppRoot(
                     selectedTab = MainTab.MY_MARKERS
                 }
             }
-            route.type == "submission_removed" || route.tab == "authored" -> {
+            route.type == "submission_removed" ||
+                route.type == "photo_rejected" ||
+                route.tab == "authored" -> {
                 activeAdminRoute = null
                 showModerationDashboard = false
                 openAuthoredInMyMarkersTrigger++
                 selectedTab = MainTab.MY_MARKERS
             }
             showModerationTab -> {
-                if (route.type == "pending_marker" && route.markerId != null) {
+                if (route.type == "pending_photo") {
+                    activeAdminRoute = null
+                    showModerationDashboard = false
+                    moderationInitialTab = ModerationTab.PENDING
+                    selectedTab = MainTab.MODERATE
+                    moderationRefreshKey++
+                } else if (route.type == "pending_marker" && route.markerId != null) {
                     showModerationDashboard = false
                     selectedTab = MainTab.MODERATE
                     activeAdminRoute = AdminRoute(markerId = route.markerId, otp = null)

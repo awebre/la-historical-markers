@@ -29,6 +29,8 @@ public class GetMarkerPhotosByMarkerIdsQueryHandler
         return (await connection.QueryAsync<MarkerPhotoDto>(@"
 SELECT [FileGuid], [MarkerId] FROM [MarkerPhotos]
 WHERE [MarkerId] IN @markerIds
+  AND [IsApproved] = 1
+ORDER BY [Id]
 ", new { markerIds = request.MarkerIds })).ToList();
     }
 }

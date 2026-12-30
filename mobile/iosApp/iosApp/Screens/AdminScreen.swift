@@ -1,7 +1,19 @@
 import MapKit
+import PhotosUI
 import SwiftUI
 import UIKit
 import Shared
+
+private struct AdminEditablePhoto: Identifiable, Equatable {
+    let guid: String
+    let url: String
+    var id: String { guid }
+}
+
+private struct AdminZoomedPhoto: Identifiable {
+    let id = UUID()
+    let urlString: String
+}
 
 struct AdminScreen: View {
     @EnvironmentObject private var appState: AppState
@@ -56,6 +68,32 @@ struct AdminScreen: View {
     @FocusState private var isDescriptionFocused: Bool
     @State private var descriptionScrollTask: Task<Void, Never>?
 
+    // Inline photo manager & pending community photos
+    @State private var editablePhotos: [AdminEditablePhoto] = []
+    @State private var primaryPhotoGuid: String? = nil
+    @State private var newlyUploadedGuids: Set<String> = []
+    @State private var localUploadedThumbnails: [String: UIImage] = [:]
+    @State private var didSave = false
+    @State private var isUploadingAdminPhotos = false
+    @State private var showPhotoSourceDialog = false
+    @State private var showPhotoLibraryPicker = false
+    @State private var showPhotoCameraPicker = false
+    @State private var showCameraUnavailableAlert = false
+    @State private var adminPickerItems: [PhotosPickerItem] = []
+
+    @State private var pendingPhotos: [PendingPhotoDto] = []
+    @State private var busyPendingPhotoIds: Set<Int32> = []
+    @State private var pendingPhotoToReject: PendingPhotoDto? = nil
+    @State private var zoomedPhoto: AdminZoomedPhoto? = nil
+
+    private var canManagePhotos: Bool {
+        destination.isModeratorSession && appState.authSession.user?.isModerator == true
+    }
+
+    private var currentPhotoUrls: [String] {
+        editablePhotos.map(\.url)
+    }
+
     private var currentCoordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
@@ -91,7 +129,10 @@ struct AdminScreen: View {
             // Deep cast-bronze header bar with always-visible Save action
             ZStack {
                 HStack {
-                    Button(action: onDismiss) {
+                    Button {
+                        cleanupUnsavedUploads()
+                        onDismiss()
+                    } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 16, weight: .semibold))
@@ -104,7 +145,7 @@ struct AdminScreen: View {
 
                     Spacer()
 
-                    let canSave = !isSubmitting && !isDeleting && !isLoading && marker != nil && coordinatesValid
+                    let canSave = !isSubmitting && !isDeleting && !isLoading && !isUploadingAdminPhotos && marker != nil && coordinatesValid
                     Button {
                         dismissActiveKeyboard()
                         Task { await submit() }
@@ -471,17 +512,24 @@ struct AdminScreen: View {
                             }
 
                             let candidates = duplicateCandidates
-                            if !candidates.isEmpty {
-                                duplicateWarningCard(candidates: candidates)
+                            if editablePhotos.isEmpty || !candidates.isEmpty {
+                                consolidatedWarningsCard(
+                                    missingPhoto: editablePhotos.isEmpty,
+                                    candidates: candidates
+                                )
                             }
 
-                            let photoUrls = marker.displayPhotoUrls(
-                                photosBaseUrl: appState.container.config.photosUrl
-                            )
-                            if photoUrls.isEmpty {
-                                noPhotoCallout
-                            } else {
+                            let photoUrls = currentPhotoUrls
+                            if !photoUrls.isEmpty {
                                 PhotoCarousel(photoUrls: photoUrls, height: 240)
+                            }
+
+                            if canManagePhotos {
+                                inlinePhotoManagerCard
+
+                                if !pendingPhotos.isEmpty {
+                                    inlinePendingPhotosCard
+                                }
                             }
 
                             verificationToolsRow(photoUrls: photoUrls)
@@ -543,7 +591,7 @@ struct AdminScreen: View {
                                     color: LahmColors.primary,
                                     style: .solid,
                                     fullWidth: true,
-                                    disabled: isSubmitting || isDeleting || isLoading || !coordinatesValid
+                                    disabled: isSubmitting || isDeleting || isLoading || isUploadingAdminPhotos || !coordinatesValid
                                 ) {
                                     dismissActiveKeyboard()
                                     Task { await submit() }
@@ -655,6 +703,94 @@ struct AdminScreen: View {
             )
             .presentationDetents([.medium])
         }
+        .confirmationDialog(
+            "Add Marker Photo",
+            isPresented: $showPhotoSourceDialog,
+            titleVisibility: .visible
+        ) {
+            Button("Camera Roll") {
+                showPhotoLibraryPicker = true
+            }
+            Button("Take Photo") {
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    showPhotoCameraPicker = true
+                } else {
+                    showCameraUnavailableAlert = true
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .photosPicker(
+            isPresented: $showPhotoLibraryPicker,
+            selection: $adminPickerItems,
+            maxSelectionCount: max(1, PhotoUploadStore.maxPhotos - editablePhotos.count),
+            matching: .images
+        )
+        .onChange(of: adminPickerItems) { _, newItems in
+            guard !newItems.isEmpty else { return }
+            let itemsToUpload = newItems
+            adminPickerItems = []
+            Task { await uploadPickedAdminPhotos(items: itemsToUpload) }
+        }
+        .fullScreenCover(isPresented: $showPhotoCameraPicker) {
+            CameraPickerView { image in
+                Task { await uploadCameraAdminPhoto(image) }
+            }
+            .ignoresSafeArea()
+        }
+        .alert("Camera Unavailable", isPresented: $showCameraUnavailableAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Camera access is not available on this device.")
+        }
+        .fullScreenCover(item: $zoomedPhoto) { item in
+            FullScreenPhotoViewer(image: nil, url: URL(string: item.urlString)) {
+                zoomedPhoto = nil
+            }
+        }
+        .alert(
+            "Reject Photo?",
+            isPresented: Binding(
+                get: { pendingPhotoToReject != nil && pendingPhotoToReject?.hasSubmitter != true },
+                set: { if !$0 { pendingPhotoToReject = nil } }
+            )
+        ) {
+            Button("Reject", role: .destructive) {
+                if let target = pendingPhotoToReject {
+                    pendingPhotoToReject = nil
+                    Task { await rejectPendingPhoto(target, reason: nil) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingPhotoToReject = nil
+            }
+        } message: {
+            Text("Remove this submitted photo? This cannot be undone.")
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { pendingPhotoToReject?.hasSubmitter == true },
+                set: { if !$0 { pendingPhotoToReject = nil } }
+            )
+        ) {
+            if let target = pendingPhotoToReject {
+                RejectPhotoReasonSheet(
+                    markerName: name.isEmpty ? "Marker #\(destination.markerId)" : name,
+                    submitterDisplayName: target.submittedByDisplayName,
+                    onConfirmReject: { reason in
+                        pendingPhotoToReject = nil
+                        Task { await rejectPendingPhoto(target, reason: reason) }
+                    },
+                    onCancel: {
+                        pendingPhotoToReject = nil
+                    }
+                )
+                .presentationDetents([.medium])
+            }
+        }
+        .onDisappear {
+            cleanupUnsavedUploads()
+        }
     }
 
     private func loadMarker() async {
@@ -676,6 +812,12 @@ struct AdminScreen: View {
             longitude = loaded.longitude
             originalLatitude = loaded.latitude
             originalLongitude = loaded.longitude
+            let entries = loaded.displayPhotoEntries(photosBaseUrl: appState.container.config.photosUrl)
+            editablePhotos = entries.map { AdminEditablePhoto(guid: $0.guid, url: $0.url) }
+            primaryPhotoGuid = editablePhotos.first?.guid
+            newlyUploadedGuids = []
+            localUploadedThumbnails = [:]
+            didSave = false
             isAdjustingPin = false
             isMapMoving = false
             coordinatesValid = true
@@ -686,6 +828,14 @@ struct AdminScreen: View {
                 delta: Locations.shared.USER_ZOOM_DELTA,
                 animated: false
             )
+            if canManagePhotos {
+                let loadedPending = (try? await appState.container.moderationApi.getPendingPhotos(
+                    markerId: KotlinInt(int: loaded.id)
+                )) ?? []
+                pendingPhotos = loadedPending
+            } else {
+                pendingPhotos = []
+            }
         } catch {
             self.error = "Unable to load marker #\(destination.markerId)."
         }
@@ -693,10 +843,13 @@ struct AdminScreen: View {
     }
 
     private func submit() async {
-        guard marker != nil, coordinatesValid else { return }
+        guard marker != nil, coordinatesValid, !isUploadingAdminPhotos else { return }
         error = ""
         isSubmitting = true
         defer { isSubmitting = false }
+
+        let finalPhotoGuids = editablePhotos.map(\.guid)
+        let finalPrimaryGuid = editablePhotos.first?.guid ?? primaryPhotoGuid
 
         let request = EditMarkerRequestDto(
             name: name,
@@ -704,7 +857,9 @@ struct AdminScreen: View {
             latitude: latitude,
             longitude: longitude,
             isApproved: isApproved,
-            type: markerType
+            type: markerType,
+            photoGuids: destination.otp == nil ? finalPhotoGuids : nil,
+            primaryPhotoGuid: destination.otp == nil ? finalPrimaryGuid : nil
         )
         do {
             if let otp = destination.otp {
@@ -715,6 +870,7 @@ struct AdminScreen: View {
                 )
                 switch onEnum(of: outcome) {
                 case .success:
+                    didSave = true
                     onMarkerMutated?()
                     onDismiss()
                 case .unauthorized:
@@ -727,6 +883,19 @@ struct AdminScreen: View {
                     markerId: destination.markerId,
                     request: request
                 )
+                didSave = true
+                let keptSet = Set(finalPhotoGuids)
+                let removedNewUploads = newlyUploadedGuids.filter { !keptSet.contains($0) }
+                newlyUploadedGuids.removeAll()
+                if !removedNewUploads.isEmpty {
+                    let api = appState.container.api
+                    let toDelete = Array(removedNewUploads)
+                    Task.detached(priority: .utility) {
+                        for guid in toDelete {
+                            _ = try? await api.deletePhoto(photoGuid: guid)
+                        }
+                    }
+                }
                 appState.showToast("Marker saved.")
                 onMarkerMutated?()
                 onDismiss()
@@ -735,6 +904,18 @@ struct AdminScreen: View {
             self.error = error.localizedDescription.isEmpty
                 ? "An error occurred. Please try again."
                 : error.localizedDescription
+        }
+    }
+
+    private func cleanupUnsavedUploads() {
+        guard !didSave, !newlyUploadedGuids.isEmpty else { return }
+        let orphans = Array(newlyUploadedGuids)
+        newlyUploadedGuids.removeAll()
+        let api = appState.container.api
+        Task.detached(priority: .utility) {
+            for guid in orphans {
+                _ = try? await api.deletePhoto(photoGuid: guid)
+            }
         }
     }
 
@@ -848,33 +1029,419 @@ struct AdminScreen: View {
         }
     }
 
-    // MARK: - Duplicate Detection, OCR & Web Search Helpers
+    // MARK: - Inline Photo Manager & Pending Community Photos
 
-    private var noPhotoCallout: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "photo.badge.exclamationmark")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(LahmColors.yellow400)
-                .padding(.top, 1)
+    private var inlinePhotoManagerCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                BrassKicker(text: "PHOTOS · \(editablePhotos.count) / \(PhotoUploadStore.maxPhotos)")
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("No Photo Submitted")
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundColor(LahmColors.textPrimary)
-                Text("Verify plaque location via Street View, Look Around, or Web Search before approving.")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(LahmColors.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+
+                Button {
+                    showPhotoSourceDialog = true
+                } label: {
+                    HStack(spacing: 4) {
+                        if isUploadingAdminPhotos {
+                            ProgressView()
+                                .scaleEffect(0.7)
+                                .tint(LahmColors.primary)
+                        } else {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11.5, weight: .bold))
+                        }
+                        Text(isUploadingAdminPhotos ? "Uploading..." : "Add Photo")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundColor(
+                        editablePhotos.count >= PhotoUploadStore.maxPhotos
+                            ? LahmColors.textSecondary.opacity(0.5)
+                            : LahmColors.primary
+                    )
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(LahmColors.surfaceSecondary, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(LahmColors.separator, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(editablePhotos.count >= PhotoUploadStore.maxPhotos || isUploadingAdminPhotos || isSubmitting || isDeleting)
+                .accessibilityIdentifier(TestIds.shared.ADMIN_ADD_PHOTO_BUTTON)
+            }
+
+            if !editablePhotos.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(Array(editablePhotos.enumerated()), id: \.element.id) { index, photo in
+                            let isCover = index == 0 || photo.guid == primaryPhotoGuid
+                            ZStack(alignment: .topTrailing) {
+                                Button {
+                                    setCoverPhoto(photo)
+                                } label: {
+                                    ZStack(alignment: .bottom) {
+                                        adminPhotoThumbnail(photo)
+                                            .frame(width: 78, height: 78)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                                        if isCover {
+                                            Text("★ Cover")
+                                                .font(.system(size: 9.5, weight: .bold))
+                                                .foregroundColor(LahmColors.lightText)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(LahmColors.plaqueHeaderBar.opacity(0.90), in: Capsule())
+                                                .padding(.bottom, 4)
+                                        }
+                                    }
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(
+                                                isCover ? LahmColors.accent : LahmColors.separator,
+                                                lineWidth: isCover ? 2 : 1
+                                            )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(isCover ? "Cover photo" : "Set as cover photo")
+
+                                Button {
+                                    removeEditablePhoto(photo)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(width: 22, height: 22)
+                                        .background(Color.black.opacity(0.72), in: Circle())
+                                        .overlay(Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.75))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isSubmitting || isDeleting)
+                                .offset(x: 5, y: -5)
+                                .accessibilityLabel("Remove photo")
+                            }
+                            .padding(.top, 5)
+                            .padding(.trailing, 5)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Text(
+                    editablePhotos.count > 1
+                        ? "Tap a photo to set as cover. Changes apply when you tap Save."
+                        : "Changes apply when you tap Save."
+                )
+                .font(.system(size: 11.5))
+                .foregroundColor(LahmColors.textSecondary)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(LahmColors.yellow400.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(LahmColors.yellow400.opacity(0.4), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(LahmColors.separator, lineWidth: 1)
         )
     }
+
+    @ViewBuilder
+    private func adminPhotoThumbnail(_ photo: AdminEditablePhoto) -> some View {
+        if let local = localUploadedThumbnails[photo.guid] {
+            Image(uiImage: local)
+                .resizable()
+                .scaledToFill()
+        } else if let url = URL(string: photo.url) {
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .success(let img):
+                    img.resizable().scaledToFill()
+                case .empty:
+                    ZStack {
+                        LahmColors.surfaceSecondary
+                        ProgressView().scaleEffect(0.7).tint(LahmColors.primary)
+                    }
+                case .failure:
+                    ZStack {
+                        LahmColors.surfaceSecondary
+                        Image(systemName: "photo")
+                            .font(.system(size: 16))
+                            .foregroundColor(LahmColors.textSecondary)
+                    }
+                @unknown default:
+                    LahmColors.surfaceSecondary
+                }
+            }
+        } else {
+            LahmColors.surfaceSecondary
+        }
+    }
+
+    private var inlinePendingPhotosCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.badge.questionmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(LahmColors.primary)
+                BrassKicker(text: "PENDING COMMUNITY PHOTOS · \(pendingPhotos.count)")
+                Spacer()
+            }
+
+            VStack(spacing: 8) {
+                ForEach(pendingPhotos, id: \.id) { photo in
+                    let isBusy = busyPendingPhotoIds.contains(photo.id)
+                    let photoUrlString = photo.photoUrl(photosBaseUrl: appState.container.config.photosUrl)
+                    let submitterLabel: String = {
+                        let display = (photo.submittedByDisplayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !display.isEmpty {
+                            return "From \(display)"
+                        } else if photo.hasSubmitter {
+                            return "Signed-in explorer"
+                        } else {
+                            return "Anonymous upload"
+                        }
+                    }()
+
+                    HStack(spacing: 10) {
+                        Button {
+                            zoomedPhoto = AdminZoomedPhoto(urlString: photoUrlString)
+                        } label: {
+                            ZStack(alignment: .bottomTrailing) {
+                                if let url = URL(string: photoUrlString) {
+                                    AsyncImage(url: url) { phase in
+                                        switch phase {
+                                        case .success(let img):
+                                            img.resizable().scaledToFill()
+                                        case .empty:
+                                            ZStack {
+                                                LahmColors.surfaceSecondary
+                                                ProgressView().scaleEffect(0.7).tint(LahmColors.primary)
+                                            }
+                                        case .failure:
+                                            ZStack {
+                                                LahmColors.surfaceSecondary
+                                                Image(systemName: "photo")
+                                                    .foregroundColor(LahmColors.textSecondary)
+                                            }
+                                        @unknown default:
+                                            LahmColors.surfaceSecondary
+                                        }
+                                    }
+                                } else {
+                                    LahmColors.surfaceSecondary
+                                }
+
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(4)
+                                    .background(Color.black.opacity(0.6), in: Circle())
+                                    .padding(4)
+                            }
+                            .frame(width: 60, height: 60)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(LahmColors.separator, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Zoom pending photo")
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(submitterLabel)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(LahmColors.textPrimary)
+                                .lineLimit(1)
+
+                            HStack(spacing: 8) {
+                                Button {
+                                    Task { await approvePendingPhoto(photo) }
+                                } label: {
+                                    Label(isBusy ? "Working..." : "Approve", systemImage: "checkmark")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(LahmColors.lightText)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6)
+                                        .background(LahmColors.secondaryPin, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isBusy || isSubmitting || isDeleting)
+                                .accessibilityIdentifier(TestIds.shared.PENDING_PHOTO_APPROVE_BUTTON)
+
+                                Button {
+                                    pendingPhotoToReject = photo
+                                } label: {
+                                    Label("Reject", systemImage: "xmark")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(LahmColors.alert)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6)
+                                        .background(LahmColors.alert.opacity(0.14), in: Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(LahmColors.alert.opacity(0.32), lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isBusy || isSubmitting || isDeleting)
+                                .accessibilityIdentifier(TestIds.shared.PENDING_PHOTO_REJECT_BUTTON)
+                            }
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+                    .padding(10)
+                    .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(LahmColors.separator, lineWidth: 1)
+                    )
+                }
+            }
+        }
+        .padding(12)
+        .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(LahmColors.accent.opacity(0.55), lineWidth: 1.2)
+        )
+    }
+
+    private func setCoverPhoto(_ photo: AdminEditablePhoto) {
+        guard let idx = editablePhotos.firstIndex(where: { $0.guid == photo.guid }) else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            if idx != 0 {
+                let item = editablePhotos.remove(at: idx)
+                editablePhotos.insert(item, at: 0)
+            }
+            primaryPhotoGuid = photo.guid
+        }
+    }
+
+    private func removeEditablePhoto(_ photo: AdminEditablePhoto) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            editablePhotos.removeAll { $0.guid == photo.guid }
+            if primaryPhotoGuid == photo.guid {
+                primaryPhotoGuid = editablePhotos.first?.guid
+            }
+        }
+    }
+
+    private func uploadPickedAdminPhotos(items: [PhotosPickerItem]) async {
+        let slots = max(0, PhotoUploadStore.maxPhotos - editablePhotos.count)
+        guard slots > 0 else { return }
+        isUploadingAdminPhotos = true
+        error = ""
+        defer { isUploadingAdminPhotos = false }
+
+        for item in items.prefix(slots) {
+            guard editablePhotos.count < PhotoUploadStore.maxPhotos else { break }
+            if let data = try? await item.loadTransferable(type: Data.self) {
+                await uploadSingleAdminPhotoData(data, previewImage: UIImage(data: data))
+            }
+        }
+    }
+
+    private func uploadCameraAdminPhoto(_ image: UIImage) async {
+        guard editablePhotos.count < PhotoUploadStore.maxPhotos else { return }
+        isUploadingAdminPhotos = true
+        error = ""
+        defer { isUploadingAdminPhotos = false }
+
+        let jpegData = await Task.detached(priority: .userInitiated) {
+            image.jpegData(compressionQuality: 0.92)
+        }.value
+        guard let jpegData else {
+            error = "Could not process captured photo."
+            return
+        }
+        await uploadSingleAdminPhotoData(jpegData, previewImage: image)
+    }
+
+    private func uploadSingleAdminPhotoData(_ rawData: Data, previewImage: UIImage?) async {
+        let fileName = "\(UUID().uuidString.lowercased()).png"
+        let api = appState.container.api
+        do {
+            let uploadedGuid: String = try await Task.detached(priority: .userInitiated) {
+                let rawBytes = ImageNormalizer_iosKt.nsDataToByteArray(data: rawData)
+                let pngBytes = ImageNormalizer_iosKt.normalizeImageToPng(rawBytes: rawBytes, maxDimension: 1280)
+                return try await api.uploadPhoto(pngBytes: pngBytes, fileName: fileName, onProgress: nil)
+            }.value
+            let cleanGuid = uploadedGuid
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+                .replacingOccurrences(of: ".png", with: "")
+            guard !cleanGuid.isEmpty else { return }
+            let base = appState.container.config.photosUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let urlString = "\(base)/\(cleanGuid).png"
+            newlyUploadedGuids.insert(cleanGuid)
+            if let previewImage {
+                localUploadedThumbnails[cleanGuid] = previewImage
+            }
+            if !editablePhotos.contains(where: { $0.guid == cleanGuid }) && editablePhotos.count < PhotoUploadStore.maxPhotos {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    editablePhotos.append(AdminEditablePhoto(guid: cleanGuid, url: urlString))
+                    if primaryPhotoGuid == nil {
+                        primaryPhotoGuid = cleanGuid
+                    }
+                }
+            }
+        } catch {
+            self.error = error.localizedDescription.isEmpty
+                ? "Failed to upload photo. Please try again."
+                : error.localizedDescription
+        }
+    }
+
+    private func approvePendingPhoto(_ photo: PendingPhotoDto) async {
+        busyPendingPhotoIds.insert(photo.id)
+        error = ""
+        defer { busyPendingPhotoIds.remove(photo.id) }
+        do {
+            try await appState.container.moderationApi.approvePendingPhoto(photoId: photo.id)
+            let cleanGuid = photo.fileGuid
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+                .replacingOccurrences(of: ".png", with: "")
+            let photoUrl = photo.photoUrl(photosBaseUrl: appState.container.config.photosUrl)
+            withAnimation(.easeInOut(duration: 0.2)) {
+                pendingPhotos.removeAll { $0.id == photo.id }
+                if !cleanGuid.isEmpty && !editablePhotos.contains(where: { $0.guid == cleanGuid }) && editablePhotos.count < PhotoUploadStore.maxPhotos {
+                    editablePhotos.append(AdminEditablePhoto(guid: cleanGuid, url: photoUrl))
+                    if primaryPhotoGuid == nil {
+                        primaryPhotoGuid = cleanGuid
+                    }
+                }
+            }
+            appState.showToast("Photo approved.")
+            onMarkerMutated?()
+        } catch {
+            self.error = error.localizedDescription.isEmpty
+                ? "Failed to approve photo."
+                : error.localizedDescription
+        }
+    }
+
+    private func rejectPendingPhoto(_ photo: PendingPhotoDto, reason: String?) async {
+        busyPendingPhotoIds.insert(photo.id)
+        error = ""
+        defer { busyPendingPhotoIds.remove(photo.id) }
+        do {
+            try await appState.container.moderationApi.rejectPendingPhoto(photoId: photo.id, reason: reason)
+            withAnimation(.easeInOut(duration: 0.2)) {
+                pendingPhotos.removeAll { $0.id == photo.id }
+            }
+            appState.showToast("Photo rejected.")
+            onMarkerMutated?()
+        } catch {
+            self.error = error.localizedDescription.isEmpty
+                ? "Failed to reject photo."
+                : error.localizedDescription
+        }
+    }
+
+    // MARK: - Duplicate Detection, OCR & Web Search Helpers
 
     private func verificationToolsRow(photoUrls: [String]) -> some View {
         HStack(spacing: 8) {
@@ -1034,141 +1601,178 @@ struct AdminScreen: View {
         )
     }
 
-    private func duplicateWarningCard(candidates: [DuplicateCandidate]) -> some View {
+    private func consolidatedWarningsCard(
+        missingPhoto: Bool,
+        candidates: [DuplicateCandidate]
+    ) -> some View {
         let hasHigh = candidates.contains { $0.confidence == .high }
         let borderColor = hasHigh ? LahmColors.alert : LahmColors.yellow400
+        let warningCount = (missingPhoto ? 1 : 0) + candidates.count
+
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14.5, weight: .semibold))
                     .foregroundColor(borderColor)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(hasHigh ? "POSSIBLE DUPLICATE NEARBY" : "NEARBY APPROVED MARKERS")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .tracking(0.8)
-                        .foregroundColor(borderColor)
-                    Text("\(candidates.count) existing \(candidates.count == 1 ? "marker" : "markers") found — tap to compare")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(LahmColors.textSecondary)
-                }
+
+                Text("WARNINGS")
+                    .font(.system(size: 11, weight: .bold))
+                    .tracking(0.9)
+                    .foregroundColor(borderColor)
+
+                Text("\(warningCount)")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(borderColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(borderColor.opacity(0.18), in: Capsule())
+
                 Spacer()
             }
 
-            ForEach(candidates, id: \.marker.id) { candidate in
-                let isExpanded = expandedDuplicateId == candidate.marker.id
-                let verdict = duplicateVerdicts[candidate.marker.id]
-                let isJudging = judgingDuplicateIds.contains(candidate.marker.id)
-                let photoUrls = candidate.marker.displayPhotoUrls(photosBaseUrl: appState.container.config.photosUrl)
+            if missingPhoto {
+                HStack(spacing: 8) {
+                    Image(systemName: "photo.badge.exclamationmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(LahmColors.yellow400)
+                    Text("No photo attached")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(LahmColors.textPrimary)
+                    Spacer()
+                }
+            }
 
+            if missingPhoto && !candidates.isEmpty {
+                Rectangle()
+                    .fill(LahmColors.separator)
+                    .frame(height: 0.5)
+            }
+
+            if !candidates.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            expandedDuplicateId = isExpanded ? nil : candidate.marker.id
-                        }
-                    } label: {
-                        HStack(alignment: .top, spacing: 10) {
-                            if let first = photoUrls.first, let url = URL(string: first) {
-                                AsyncImage(url: url) { phase in
-                                    switch phase {
-                                    case .success(let img):
-                                        img.resizable().scaledToFill()
-                                    default:
+                    Text("\(candidates.count) nearby approved \(candidates.count == 1 ? "marker" : "markers")")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(LahmColors.textPrimary)
+
+                    ForEach(candidates, id: \.marker.id) { candidate in
+                        let isExpanded = expandedDuplicateId == candidate.marker.id
+                        let verdict = duplicateVerdicts[candidate.marker.id]
+                        let isJudging = judgingDuplicateIds.contains(candidate.marker.id)
+                        let photoUrls = candidate.marker.displayPhotoUrls(photosBaseUrl: appState.container.config.photosUrl)
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    expandedDuplicateId = isExpanded ? nil : candidate.marker.id
+                                }
+                            } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    if let first = photoUrls.first, let url = URL(string: first) {
+                                        AsyncImage(url: url) { phase in
+                                            switch phase {
+                                            case .success(let img):
+                                                img.resizable().scaledToFill()
+                                            default:
+                                                ZStack {
+                                                    LahmColors.surfaceSecondary
+                                                    MarkerIconPlaque(type: candidate.marker.type, size: 22)
+                                                }
+                                            }
+                                        }
+                                        .frame(width: 44, height: 44)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    } else {
                                         ZStack {
                                             LahmColors.surfaceSecondary
                                             MarkerIconPlaque(type: candidate.marker.type, size: 22)
                                         }
+                                        .frame(width: 44, height: 44)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     }
-                                }
-                                .frame(width: 44, height: 44)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            } else {
-                                ZStack {
-                                    LahmColors.surfaceSecondary
-                                    MarkerIconPlaque(type: candidate.marker.type, size: 22)
-                                }
-                                .frame(width: 44, height: 44)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
 
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(candidate.marker.name)
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundColor(LahmColors.textPrimary)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 4)
-                                    Text(candidate.confidence.name)
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundColor(confidenceColor(candidate.confidence))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(confidenceColor(candidate.confidence).opacity(0.15), in: Capsule())
-                                }
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(candidate.marker.name)
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .foregroundColor(LahmColors.textPrimary)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 4)
+                                            Text(candidate.confidence.name)
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundColor(confidenceColor(candidate.confidence))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(confidenceColor(candidate.confidence).opacity(0.15), in: Capsule())
+                                        }
 
-                                Text(candidate.reason)
-                                    .font(.system(size: 12))
-                                    .foregroundColor(LahmColors.textSecondary)
-                                    .lineLimit(2)
-
-                                if let verdict {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "sparkles")
-                                            .font(.system(size: 10.5, weight: .semibold))
-                                        Text("\(verdict.kind.label): \(verdict.reason)")
-                                            .font(.system(size: 11.5, weight: .medium))
+                                        Text(candidate.reason)
+                                            .font(.system(size: 12))
+                                            .foregroundColor(LahmColors.textSecondary)
                                             .lineLimit(2)
+
+                                        if let verdict {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "sparkles")
+                                                    .font(.system(size: 10.5, weight: .semibold))
+                                                Text("\(verdict.kind.label): \(verdict.reason)")
+                                                    .font(.system(size: 11.5, weight: .medium))
+                                                    .lineLimit(2)
+                                            }
+                                            .foregroundColor(verdictColor(verdict.kind))
+                                            .padding(.top, 1)
+                                        }
                                     }
-                                    .foregroundColor(verdictColor(verdict.kind))
-                                    .padding(.top, 1)
+
+                                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(LahmColors.textSecondary)
+                                        .padding(.top, 4)
                                 }
                             }
+                            .buttonStyle(.plain)
 
-                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(LahmColors.textSecondary)
-                                .padding(.top, 4)
+                            if isExpanded {
+                                duplicateCandidateExpandedContent(
+                                    candidate: candidate,
+                                    photoUrls: photoUrls,
+                                    verdict: verdict,
+                                    isJudging: isJudging
+                                )
+                            }
                         }
-                    }
-                    .buttonStyle(.plain)
-
-                    if isExpanded {
-                        duplicateCandidateExpandedContent(
-                            candidate: candidate,
-                            photoUrls: photoUrls,
-                            verdict: verdict,
-                            isJudging: isJudging
+                        .padding(10)
+                        .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(LahmColors.separator, lineWidth: 1)
                         )
                     }
-                }
-                .padding(10)
-                .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(LahmColors.separator, lineWidth: 1)
-                )
-            }
 
-            if destination.isModeratorSession && candidates.count >= 2 {
-                Button {
-                    Task { await dismissDuplicateCandidates(candidates.map { $0.marker.id }) }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "hand.thumbsup")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(isDismissingDuplicates ? "Saving..." : "Not a duplicate of any (\(candidates.count))")
-                            .font(.system(size: 12.5, weight: .semibold))
+                    if destination.isModeratorSession && candidates.count >= 2 {
+                        Button {
+                            Task { await dismissDuplicateCandidates(candidates.map { $0.marker.id }) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "hand.thumbsup")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text(isDismissingDuplicates ? "Saving..." : "Not a duplicate of any (\(candidates.count))")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                            }
+                            .foregroundColor(LahmColors.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(LahmColors.separator, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isDismissingDuplicates || isSubmitting || isDeleting)
                     }
-                    .foregroundColor(LahmColors.textSecondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(LahmColors.separator, lineWidth: 1)
-                    )
                 }
-                .buttonStyle(.plain)
-                .disabled(isDismissingDuplicates || isSubmitting || isDeleting)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(TestIds.shared.ADMIN_DUPLICATE_CARD)
             }
         }
         .padding(12)
@@ -1178,24 +1782,31 @@ struct AdminScreen: View {
                 .strokeBorder(borderColor.opacity(0.45), lineWidth: 1.2)
         )
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(TestIds.shared.ADMIN_DUPLICATE_CARD)
+        .accessibilityIdentifier(TestIds.shared.ADMIN_WARNINGS_CARD)
     }
 
     private func makeDraftMarker(from currentMarker: MarkerDto) -> MarkerDto {
-        MarkerDto(
+        let draftPhotos = editablePhotos.map { entry in
+            MarkerPhotoDto(
+                fileGuid: entry.guid,
+                markerId: currentMarker.id,
+                fileName: "\(entry.guid).png"
+            )
+        }
+        return MarkerDto(
             id: currentMarker.id,
             name: name,
             description: descriptionText,
             latitude: latitude,
             longitude: longitude,
-            imageFileName: currentMarker.imageFileName,
+            imageFileName: draftPhotos.first?.fileName,
             isApproved: isApproved,
             createdTimestamp: currentMarker.createdTimestamp,
             distance: currentMarker.distance,
             type: markerType,
             hasSubmitter: currentMarker.hasSubmitter,
             submittedByDisplayName: currentMarker.submittedByDisplayName,
-            photos: currentMarker.photos
+            photos: draftPhotos
         )
     }
 
@@ -1539,6 +2150,106 @@ struct DeleteMarkerReasonSheet: View {
             }
             .background(LahmColors.mediumBackground.ignoresSafeArea())
             .navigationTitle("Delete Marker?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onCancel)
+                }
+            }
+        }
+    }
+}
+
+struct RejectPhotoReasonSheet: View {
+    let markerName: String
+    let submitterDisplayName: String?
+    let onConfirmReject: (String?) -> Void
+    let onCancel: () -> Void
+
+    @State private var reasonText = ""
+
+    private let quickReasons = [
+        "Blurry or unreadable",
+        "Wrong marker or location",
+        "Duplicate of existing photo",
+        "Off-topic or inappropriate"
+    ]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Reject this photo submitted for \"\(markerName)\"?")
+                        .font(.system(size: 14.5))
+                        .foregroundColor(LahmColors.textPrimary)
+
+                    let submitterLabel: String = {
+                        let trimmed = (submitterDisplayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        return trimmed.isEmpty ? "the submitter" : trimmed
+                    }()
+
+                    Text("Leave an optional note for \(submitterLabel) — it will appear under their Authored updates.")
+                        .font(.system(size: 13))
+                        .foregroundColor(LahmColors.textSecondary)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(quickReasons, id: \.self) { chip in
+                                Button {
+                                    reasonText = chip
+                                } label: {
+                                    Text(chip)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(reasonText == chip ? LahmColors.onPrimary : LahmColors.primary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            reasonText == chip ? LahmColors.primary : LahmColors.surfaceSecondary,
+                                            in: Capsule()
+                                        )
+                                        .overlay(
+                                            Capsule().strokeBorder(LahmColors.separator, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Note for submitter (optional):")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(LahmColors.textSecondary)
+
+                        TextField("e.g. Plaque text is too blurry to read", text: $reasonText, axis: .vertical)
+                            .lineLimit(2...4)
+                            .font(.system(size: 14.5))
+                            .foregroundColor(LahmColors.textPrimary)
+                            .padding(12)
+                            .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(LahmColors.separator, lineWidth: 1)
+                            )
+                    }
+
+                    LahmButton(
+                        title: "Reject Photo",
+                        color: LahmColors.alert,
+                        style: .solid,
+                        foregroundColor: LahmColors.lightText,
+                        systemImage: "xmark",
+                        fullWidth: true
+                    ) {
+                        let trimmed = reasonText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        onConfirmReject(trimmed.isEmpty ? nil : trimmed)
+                    }
+                    .padding(.top, 4)
+                }
+                .padding(18)
+            }
+            .background(LahmColors.mediumBackground.ignoresSafeArea())
+            .navigationTitle("Reject Photo?")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

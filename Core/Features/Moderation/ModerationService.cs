@@ -246,7 +246,9 @@ public class ModerationService : BaseSqlService
             @"
                 SELECT [FileGuid], [MarkerId]
                 FROM [dbo].[MarkerPhotos]
-                WHERE [MarkerId] IN @MarkerIds",
+                WHERE [MarkerId] IN @MarkerIds
+                  AND [IsApproved] = 1
+                ORDER BY [Id]",
             new { MarkerIds = markerIds, cancellationToken })).ToLookup(p => p.MarkerId);
 
         foreach (var marker in markers)
@@ -521,6 +523,7 @@ public class ModerationService : BaseSqlService
                     SELECT [FileGuid], [MarkerId]
                     FROM [dbo].[MarkerPhotos]
                     WHERE [MarkerId] IN @MarkerIds
+                      AND [IsApproved] = 1
                     ORDER BY [Id]",
                 new { MarkerIds = markerIds, cancellationToken })).ToLookup(p => p.MarkerId);
 
@@ -607,6 +610,7 @@ public class ModerationService : BaseSqlService
                     SELECT [FileGuid], [MarkerId]
                     FROM [dbo].[MarkerPhotos]
                     WHERE [MarkerId] IN @MarkerIds
+                      AND [IsApproved] = 1
                     ORDER BY [Id]",
                 new { MarkerIds = candidateIds, cancellationToken })).ToLookup(p => p.MarkerId);
 
@@ -866,6 +870,7 @@ public class ModerationService : BaseSqlService
                     SELECT [FileGuid], [MarkerId]
                     FROM [dbo].[MarkerPhotos]
                     WHERE [MarkerId] IN @Ids
+                      AND [IsApproved] = 1
                     ORDER BY [Id]",
                 new { Ids = new[] { cmd.TargetMarkerId, cmd.SourceMarkerId }, cancellationToken },
                 transaction)).ToList();
@@ -917,9 +922,15 @@ public class ModerationService : BaseSqlService
 
             var droppedGuids = ownedGuids.Where(g => !keptSet.Contains(g)).ToList();
 
-            // Re-sync MarkerPhotos for both markers in exact desired order (primary first!)
+            // Preserve any pending community photos from the source marker by repointing them to target
             await connection.ExecuteAsync(
-                "DELETE FROM [dbo].[MarkerPhotos] WHERE [MarkerId] IN @Ids",
+                "UPDATE [dbo].[MarkerPhotos] SET [MarkerId] = @TargetId WHERE [MarkerId] = @SourceId AND [IsApproved] = 0",
+                new { TargetId = cmd.TargetMarkerId, SourceId = cmd.SourceMarkerId, cancellationToken },
+                transaction);
+
+            // Re-sync approved MarkerPhotos for both markers in exact desired order (primary first!)
+            await connection.ExecuteAsync(
+                "DELETE FROM [dbo].[MarkerPhotos] WHERE [MarkerId] IN @Ids AND [IsApproved] = 1",
                 new { Ids = new[] { cmd.TargetMarkerId, cmd.SourceMarkerId }, cancellationToken },
                 transaction);
 
@@ -930,8 +941,8 @@ public class ModerationService : BaseSqlService
                     @"
                         IF NOT EXISTS (SELECT 1 FROM [dbo].[MarkerPhotos] WHERE LOWER([FileGuid]) = @GuidStr)
                         BEGIN
-                            INSERT INTO [dbo].[MarkerPhotos] ([FileGuid], [MarkerId])
-                            VALUES (@GuidStr, @TargetId)
+                            INSERT INTO [dbo].[MarkerPhotos] ([FileGuid], [MarkerId], [IsApproved])
+                            VALUES (@GuidStr, @TargetId, 1)
                         END",
                     new { GuidStr = guidStr, TargetId = cmd.TargetMarkerId, cancellationToken },
                     transaction);
@@ -1113,6 +1124,7 @@ public class ModerationService : BaseSqlService
                     SELECT [FileGuid], [MarkerId]
                     FROM [dbo].[MarkerPhotos]
                     WHERE [MarkerId] = @TargetId
+                      AND [IsApproved] = 1
                     ORDER BY [Id]",
                 new { TargetId = cmd.TargetMarkerId, cancellationToken },
                 transaction)).ToList();
@@ -1145,6 +1157,415 @@ public class ModerationService : BaseSqlService
             Status = MergeMarkersStatus.Success,
             MergedMarker = mergedMarker,
             Notifications = notifications,
+        };
+    }
+
+    public async Task<AddMarkerPhotosResult> AddMarkerPhotosAsync(
+        int markerId,
+        IReadOnlyList<string>? rawPhotoGuids,
+        Guid? submittedByUserId,
+        bool isModerator,
+        CancellationToken cancellationToken = default)
+    {
+        if (rawPhotoGuids is null || rawPhotoGuids.Count == 0)
+        {
+            return new AddMarkerPhotosResult
+            {
+                Status = AddMarkerPhotosStatus.InvalidRequest,
+                ErrorMessage = "At least one photo GUID is required.",
+            };
+        }
+
+        var parsedGuids = new List<Guid>();
+        var seen = new HashSet<Guid>();
+        foreach (var raw in rawPhotoGuids)
+        {
+            if (!TryParsePhotoGuid(raw, out var parsed) || parsed == Guid.Empty)
+            {
+                return new AddMarkerPhotosResult
+                {
+                    Status = AddMarkerPhotosStatus.InvalidRequest,
+                    ErrorMessage = "One or more photo GUIDs are invalid.",
+                };
+            }
+            if (seen.Add(parsed))
+            {
+                parsedGuids.Add(parsed);
+            }
+        }
+
+        if (parsedGuids.Count > 10)
+        {
+            return new AddMarkerPhotosResult
+            {
+                Status = AddMarkerPhotosStatus.InvalidRequest,
+                ErrorMessage = "Cannot attach more than 10 photos at once.",
+            };
+        }
+
+        await using var connection = GetConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        try
+        {
+            var marker = await connection.QuerySingleOrDefaultAsync<MarkerTransitionRow>(
+                @"
+                    SELECT [IsApproved], [SubmittedByUserId], COALESCE([Name], '') AS [Name], [ImageFileName]
+                    FROM [dbo].[Marker] WITH (UPDLOCK, HOLDLOCK)
+                    WHERE [Id] = @MarkerId",
+                new { MarkerId = markerId, cancellationToken },
+                transaction);
+
+            if (marker is null || (!marker.IsApproved && !isModerator))
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return new AddMarkerPhotosResult
+                {
+                    Status = AddMarkerPhotosStatus.NotFound,
+                    ErrorMessage = "Marker not found.",
+                };
+            }
+
+            var existingApprovedCount = await connection.ExecuteScalarAsync<int>(
+                "SELECT COUNT(1) FROM [dbo].[MarkerPhotos] WHERE [MarkerId] = @MarkerId AND [IsApproved] = 1",
+                new { MarkerId = markerId, cancellationToken },
+                transaction);
+
+            if (existingApprovedCount + parsedGuids.Count > 10)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                var remaining = Math.Max(0, 10 - existingApprovedCount);
+                return new AddMarkerPhotosResult
+                {
+                    Status = AddMarkerPhotosStatus.InvalidRequest,
+                    ErrorMessage = remaining == 0
+                        ? "This marker already has the maximum of 10 photos."
+                        : $"This marker can only accept {remaining} more {(remaining == 1 ? "photo" : "photos")}.",
+                };
+            }
+
+            var candidateForms = parsedGuids
+                .SelectMany(g => new[] { g.ToString("D"), $"{g:D}.png", g.ToString("N") })
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            var alreadyAttached = await connection.ExecuteScalarAsync<int>(
+                @"
+                    SELECT CASE
+                        WHEN EXISTS (SELECT 1 FROM [dbo].[MarkerPhotos] WHERE [FileGuid] IN @Candidates)
+                          OR EXISTS (SELECT 1 FROM [dbo].[Marker] WHERE [ImageFileName] IN @Candidates)
+                        THEN 1 ELSE 0
+                    END",
+                new { Candidates = candidateForms, cancellationToken },
+                transaction) == 1;
+
+            if (alreadyAttached)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return new AddMarkerPhotosResult
+                {
+                    Status = AddMarkerPhotosStatus.InvalidRequest,
+                    ErrorMessage = "One or more submitted photos are already attached to a marker.",
+                };
+            }
+
+            foreach (var guid in parsedGuids)
+            {
+                await connection.ExecuteAsync(
+                    @"
+                        INSERT INTO [dbo].[MarkerPhotos] ([FileGuid], [MarkerId], [IsApproved], [SubmittedByUserId], [CreatedAtUtc])
+                        VALUES (@FileGuid, @MarkerId, @IsApproved, @SubmittedByUserId, SYSUTCDATETIME())",
+                    new
+                    {
+                        FileGuid = guid.ToString("D"),
+                        MarkerId = markerId,
+                        IsApproved = isModerator,
+                        SubmittedByUserId = submittedByUserId,
+                        cancellationToken,
+                    },
+                    transaction);
+            }
+
+            if (isModerator && string.IsNullOrWhiteSpace(marker.ImageFileName))
+            {
+                await connection.ExecuteAsync(
+                    "UPDATE [dbo].[Marker] SET [ImageFileName] = @ImageFileName WHERE [Id] = @MarkerId",
+                    new
+                    {
+                        ImageFileName = $"{parsedGuids[0]:D}.png",
+                        MarkerId = markerId,
+                        cancellationToken,
+                    },
+                    transaction);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+
+            var notifications = new List<LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage>();
+            if (!isModerator)
+            {
+                notifications.Add(new LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage
+                {
+                    RecipientUserId = Guid.Empty,
+                    Kind = LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage.KindPendingPhotoModerator,
+                    MarkerId = markerId,
+                    MarkerName = string.IsNullOrWhiteSpace(marker.Name) ? $"Marker #{markerId}" : marker.Name,
+                });
+            }
+
+            return new AddMarkerPhotosResult
+            {
+                Status = AddMarkerPhotosStatus.Success,
+                ApprovedImmediately = isModerator,
+                AddedCount = parsedGuids.Count,
+                Notifications = notifications,
+            };
+        }
+        catch
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<List<PendingPhotoDto>> GetPendingPhotosAsync(
+        int? markerId = null,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = GetConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        return (await connection.QueryAsync<PendingPhotoDto>(
+            @"
+                SELECT TOP (200)
+                    p.[Id],
+                    p.[FileGuid],
+                    p.[MarkerId],
+                    COALESCE(m.[Name], '') AS [MarkerName],
+                    m.[ImageFileName] AS [MarkerCoverFileName],
+                    CAST(CASE WHEN p.[SubmittedByUserId] IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS [HasSubmitter],
+                    NULLIF(u.[DisplayName], '') AS [SubmittedByDisplayName],
+                    p.[CreatedAtUtc]
+                FROM [dbo].[MarkerPhotos] p
+                INNER JOIN [dbo].[Marker] m ON m.[Id] = p.[MarkerId]
+                LEFT JOIN [dbo].[Users] u ON u.[Id] = p.[SubmittedByUserId]
+                WHERE p.[IsApproved] = 0
+                  AND (@MarkerId IS NULL OR p.[MarkerId] = @MarkerId)
+                ORDER BY p.[CreatedAtUtc] DESC, p.[Id] DESC",
+            new { MarkerId = markerId, cancellationToken })).ToList();
+    }
+
+    public async Task<PhotoModerationActionResult> ApprovePendingPhotoAsync(
+        int photoId,
+        Guid? actorUserId = null,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = GetConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        try
+        {
+            var row = await connection.QuerySingleOrDefaultAsync<PendingPhotoRow>(
+                @"
+                    SELECT
+                        p.[Id],
+                        p.[FileGuid],
+                        p.[MarkerId],
+                        p.[IsApproved],
+                        p.[SubmittedByUserId],
+                        COALESCE(m.[Name], '') AS [MarkerName],
+                        m.[ImageFileName] AS [MarkerImageFileName]
+                    FROM [dbo].[MarkerPhotos] p WITH (UPDLOCK, HOLDLOCK)
+                    INNER JOIN [dbo].[Marker] m ON m.[Id] = p.[MarkerId]
+                    WHERE p.[Id] = @PhotoId",
+                new { PhotoId = photoId, cancellationToken },
+                transaction);
+
+            if (row is null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return new PhotoModerationActionResult { Found = false };
+            }
+
+            if (row.IsApproved)
+            {
+                await transaction.CommitAsync(cancellationToken);
+                return new PhotoModerationActionResult { Found = true, MarkerId = row.MarkerId };
+            }
+
+            await connection.ExecuteAsync(
+                "UPDATE [dbo].[MarkerPhotos] SET [IsApproved] = 1 WHERE [Id] = @PhotoId",
+                new { PhotoId = photoId, cancellationToken },
+                transaction);
+
+            if (string.IsNullOrWhiteSpace(row.MarkerImageFileName) && TryParsePhotoGuid(row.FileGuid, out var parsedGuid))
+            {
+                await connection.ExecuteAsync(
+                    "UPDATE [dbo].[Marker] SET [ImageFileName] = @ImageFileName WHERE [Id] = @MarkerId",
+                    new { ImageFileName = $"{parsedGuid:D}.png", MarkerId = row.MarkerId, cancellationToken },
+                    transaction);
+            }
+
+            LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? notification = null;
+            if (row.SubmittedByUserId.HasValue && row.SubmittedByUserId != actorUserId)
+            {
+                var markerTitle = string.IsNullOrWhiteSpace(row.MarkerName) ? $"Marker #{row.MarkerId}" : row.MarkerName;
+                await SubmissionOutcomeService.RecordOutcomeInTransactionAsync(
+                    connection,
+                    transaction,
+                    userId: row.SubmittedByUserId.Value,
+                    originalMarkerId: row.MarkerId,
+                    markerName: markerTitle,
+                    outcome: "photo_approved",
+                    targetMarkerId: row.MarkerId,
+                    targetMarkerName: markerTitle);
+
+                notification = new LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage
+                {
+                    RecipientUserId = row.SubmittedByUserId.Value,
+                    Kind = LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage.KindPhotoApproved,
+                    MarkerId = row.MarkerId,
+                    MarkerName = markerTitle,
+                    TargetMarkerId = row.MarkerId,
+                    TargetMarkerName = markerTitle,
+                };
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return new PhotoModerationActionResult
+            {
+                Found = true,
+                MarkerId = row.MarkerId,
+                Notification = notification,
+            };
+        }
+        catch
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<PhotoModerationActionResult> RejectPendingPhotoAsync(
+        int photoId,
+        ImageStorageService? imageStorageService = null,
+        string? moderatorNote = null,
+        Guid? actorUserId = null,
+        CancellationToken cancellationToken = default)
+    {
+        Guid? blobToDelete = null;
+        PendingPhotoRow? row;
+        LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? notification = null;
+
+        await using (var connection = GetConnection())
+        {
+            await connection.OpenAsync(cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+            try
+            {
+                row = await connection.QuerySingleOrDefaultAsync<PendingPhotoRow>(
+                    @"
+                        SELECT
+                            p.[Id],
+                            p.[FileGuid],
+                            p.[MarkerId],
+                            p.[IsApproved],
+                            p.[SubmittedByUserId],
+                            COALESCE(m.[Name], '') AS [MarkerName],
+                            m.[ImageFileName] AS [MarkerImageFileName]
+                        FROM [dbo].[MarkerPhotos] p WITH (UPDLOCK, HOLDLOCK)
+                        INNER JOIN [dbo].[Marker] m ON m.[Id] = p.[MarkerId]
+                        WHERE p.[Id] = @PhotoId
+                          AND p.[IsApproved] = 0",
+                    new { PhotoId = photoId, cancellationToken },
+                    transaction);
+
+                if (row is null)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return new PhotoModerationActionResult { Found = false };
+                }
+
+                await connection.ExecuteAsync(
+                    "DELETE FROM [dbo].[MarkerPhotos] WHERE [Id] = @PhotoId",
+                    new { PhotoId = photoId, cancellationToken },
+                    transaction);
+
+                if (TryParsePhotoGuid(row.FileGuid, out var parsedGuid))
+                {
+                    var forms = new[] { parsedGuid.ToString("D"), $"{parsedGuid:D}.png", parsedGuid.ToString("N") };
+                    var stillReferenced = await connection.ExecuteScalarAsync<int>(
+                        @"
+                            SELECT CASE
+                                WHEN EXISTS (SELECT 1 FROM [dbo].[MarkerPhotos] WHERE [FileGuid] IN @Forms)
+                                  OR EXISTS (SELECT 1 FROM [dbo].[Marker] WHERE [ImageFileName] IN @Forms)
+                                THEN 1 ELSE 0
+                            END",
+                        new { Forms = forms, cancellationToken },
+                        transaction) == 1;
+
+                    if (!stillReferenced)
+                    {
+                        blobToDelete = parsedGuid;
+                    }
+                }
+
+                var cleanNote = SubmissionOutcomeService.NormalizeModeratorNote(moderatorNote);
+                if (row.SubmittedByUserId.HasValue && row.SubmittedByUserId != actorUserId)
+                {
+                    var markerTitle = string.IsNullOrWhiteSpace(row.MarkerName) ? $"Marker #{row.MarkerId}" : row.MarkerName;
+                    await SubmissionOutcomeService.RecordOutcomeInTransactionAsync(
+                        connection,
+                        transaction,
+                        userId: row.SubmittedByUserId.Value,
+                        originalMarkerId: row.MarkerId,
+                        markerName: markerTitle,
+                        outcome: "photo_rejected",
+                        targetMarkerId: row.MarkerId,
+                        targetMarkerName: markerTitle,
+                        moderatorNote: cleanNote);
+
+                    notification = new LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage
+                    {
+                        RecipientUserId = row.SubmittedByUserId.Value,
+                        Kind = LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage.KindPhotoRejected,
+                        MarkerId = row.MarkerId,
+                        MarkerName = markerTitle,
+                        TargetMarkerId = row.MarkerId,
+                        TargetMarkerName = markerTitle,
+                        ModeratorNote = cleanNote,
+                    };
+                }
+
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                throw;
+            }
+        }
+
+        if (imageStorageService is not null && blobToDelete.HasValue)
+        {
+            try
+            {
+                await imageStorageService.Delete(blobToDelete.Value);
+            }
+            catch
+            {
+                // Best-effort blob cleanup after DB reject succeeds.
+            }
+        }
+
+        return new PhotoModerationActionResult
+        {
+            Found = true,
+            MarkerId = row.MarkerId,
+            Notification = notification,
         };
     }
 

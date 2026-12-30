@@ -36,6 +36,9 @@ public sealed class SubmissionStatusUpdateQueueMessage
     public const string KindApproved = "submission_approved";
     public const string KindMerged = "submission_merged";
     public const string KindRemoved = "submission_removed";
+    public const string KindPhotoApproved = "photo_approved";
+    public const string KindPhotoRejected = "photo_rejected";
+    public const string KindPendingPhotoModerator = "pending_photo";
 
     public Guid RecipientUserId { get; set; }
     public string Kind { get; set; } = string.Empty;

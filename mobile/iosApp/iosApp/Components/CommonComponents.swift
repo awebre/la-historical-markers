@@ -1155,10 +1155,20 @@ struct RemoteOrLocalImagePreview: View {
     }
 }
 
-private struct FullScreenPhotoViewer: View {
+struct FullScreenPhotoViewer: View {
     let image: UIImage?
+    var url: URL? = nil
     let onDismiss: () -> Void
     @Environment(\.dismiss) private var dismiss
+
+    @State private var loadedImage: UIImage? = nil
+    @State private var loadFailed = false
+    @State private var scale: CGFloat = 1.0
+    @State private var lastScale: CGFloat = 1.0
+
+    private var activeImage: UIImage? {
+        image ?? loadedImage ?? url.flatMap { RemoteImageCache.shared.cachedImage(for: $0) }
+    }
 
     private func close() {
         onDismiss()
@@ -1169,9 +1179,60 @@ private struct FullScreenPhotoViewer: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            if let image {
-                LiveTextImageView(image: image, contentMode: .scaleAspectFit)
+            if let displayImage = activeImage {
+                LiveTextImageView(image: displayImage, contentMode: .scaleAspectFit)
+                    .scaleEffect(scale)
+                    .gesture(
+                        MagnificationGesture()
+                            .onChanged { value in
+                                scale = min(max(lastScale * value, 1.0), 4.0)
+                            }
+                            .onEnded { _ in
+                                lastScale = scale
+                            }
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            if scale > 1.05 {
+                                scale = 1.0
+                                lastScale = 1.0
+                            } else {
+                                scale = 2.2
+                                lastScale = 2.2
+                            }
+                        }
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if loadFailed {
+                VStack(spacing: 10) {
+                    Image(systemName: "photo")
+                        .font(.system(size: 32))
+                        .foregroundColor(.white.opacity(0.65))
+                    Text("Unable to load photo")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundColor(.white.opacity(0.8))
+                }
+            } else {
+                ProgressView()
+                    .scaleEffect(1.2)
+                    .tint(.white)
+            }
+        }
+        .task(id: url?.absoluteString ?? "") {
+            guard image == nil, let url else { return }
+            if let cached = RemoteImageCache.shared.cachedImage(for: url) {
+                loadedImage = cached
+                loadFailed = false
+                return
+            }
+            loadFailed = false
+            do {
+                let fetched = try await RemoteImageCache.shared.loadImage(from: url)
+                guard !Task.isCancelled else { return }
+                loadedImage = fetched
+            } catch {
+                guard !Task.isCancelled else { return }
+                loadFailed = true
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {

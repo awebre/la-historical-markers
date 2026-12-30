@@ -143,3 +143,28 @@ data class PushTokenStatusDto(
     val notifyFeedback: Boolean = true,
     val notifySubmissionUpdates: Boolean = true,
 )
+
+@Serializable
+data class PendingPhotoDto(
+    val id: Int,
+    val fileGuid: String,
+    val markerId: Int,
+    val markerName: String = "",
+    val markerCoverFileName: String? = null,
+    val hasSubmitter: Boolean = false,
+    val submittedByDisplayName: String? = null,
+    val createdAtUtc: String = "",
+) {
+    fun photoUrl(photosBaseUrl: String): String {
+        val base = photosBaseUrl.trimEnd('/')
+        val clean = fileGuid.trim().lowercase().removeSuffix(".png")
+        return "$base/$clean.png"
+    }
+
+    fun coverPhotoUrl(photosBaseUrl: String): String? {
+        val cover = markerCoverFileName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val base = photosBaseUrl.trimEnd('/')
+        val normalized = if (cover.lowercase().endsWith(".png")) cover else "$cover.png"
+        return "$base/$normalized"
+    }
+}

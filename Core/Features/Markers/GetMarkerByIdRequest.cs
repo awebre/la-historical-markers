@@ -75,6 +75,8 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
         marker.Photos = (await connection.QueryAsync<MarkerPhotoDto>(@"
 SELECT [FileGuid], [MarkerId] FROM [MarkerPhotos]
 WHERE [MarkerId] = @markerId
+  AND [IsApproved] = 1
+ORDER BY [Id]
 ", new { markerId = request.Id })).ToList();
 
         return marker;

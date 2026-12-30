@@ -47,6 +47,32 @@ public sealed class ModeratorPushService
         return DispatchBestEffortAsync(ModeratorNotificationKind.PendingMarker, message, cancellationToken);
     }
 
+    public Task NotifyNewPendingPhotoAsync(SubmissionStatusUpdateQueueMessage pendingPhoto, CancellationToken cancellationToken = default)
+    {
+        var name = string.IsNullOrWhiteSpace(pendingPhoto.MarkerName)
+            ? (pendingPhoto.MarkerId.HasValue ? $"Marker #{pendingPhoto.MarkerId.Value}" : "a marker")
+            : Truncate(pendingPhoto.MarkerName, 90);
+
+        var data = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["type"] = "pending_photo",
+            ["tab"] = "pending"
+        };
+        if (pendingPhoto.MarkerId.HasValue)
+        {
+            data["markerId"] = pendingPhoto.MarkerId.Value.ToString();
+        }
+
+        var message = new PushNotificationMessage
+        {
+            Title = "New Photo Submitted",
+            Body = $"A new photo for \"{name}\" is waiting for moderation.",
+            Data = data
+        };
+
+        return DispatchBestEffortAsync(ModeratorNotificationKind.PendingMarker, message, cancellationToken);
+    }
+
     public Task NotifyUserReportAsync(UserReportDto report, CancellationToken cancellationToken = default)
     {
         var body = string.IsNullOrWhiteSpace(report.Report)
@@ -193,6 +219,26 @@ public sealed class ModeratorPushService
                 body = string.IsNullOrWhiteSpace(update.ModeratorNote)
                     ? $"Your submission \"{markerTitle}\" was removed by a moderator."
                     : $"\"{markerTitle}\" was removed: {Truncate(update.ModeratorNote, 130)}";
+                break;
+
+            case SubmissionStatusUpdateQueueMessage.KindPhotoApproved:
+                title = "Photo Approved";
+                body = $"Your photo for \"{markerTitle}\" is now live!";
+                if (update.MarkerId.HasValue)
+                {
+                    data["markerId"] = update.MarkerId.Value.ToString();
+                }
+                break;
+
+            case SubmissionStatusUpdateQueueMessage.KindPhotoRejected:
+                title = "Photo Not Added";
+                body = string.IsNullOrWhiteSpace(update.ModeratorNote)
+                    ? $"Your photo for \"{markerTitle}\" wasn't added."
+                    : $"Your photo for \"{markerTitle}\" wasn't added: {Truncate(update.ModeratorNote, 130)}";
+                if (update.MarkerId.HasValue)
+                {
+                    data["markerId"] = update.MarkerId.Value.ToString();
+                }
                 break;
 
             default:

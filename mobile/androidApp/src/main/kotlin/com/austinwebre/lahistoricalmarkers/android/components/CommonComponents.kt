@@ -959,41 +959,57 @@ fun ImagePreviewBox(
     }
 
     if (fullScreen) {
-        Dialog(
-            onDismissRequest = { fullScreen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
+        FullscreenPhotoLightboxDialog(
+            model = model,
+            onDismiss = { fullScreen = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun FullscreenPhotoLightboxDialog(
+    model: Any,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        EdgeToEdgeDialogWindowEffect()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .semantics { testTagsAsResourceId = true }
+                .background(Color(0xFF0E0B08)),
         ) {
+            AsyncImage(
+                model = model,
+                contentDescription = "Fullscreen Marker Photo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .semantics { testTagsAsResourceId = true }
-                    .background(Color(0xFF0E0B08)),
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 12.dp, end = 16.dp)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xA617120D))
+                    .clickable(onClick = onDismiss)
+                    .testTag(TestIds.PHOTO_FULLSCREEN_CLOSE),
+                contentAlignment = Alignment.Center,
             ) {
-                AsyncImage(
-                    model = model,
-                    contentDescription = "Fullscreen Marker Photo",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Close",
+                    tint = Color(0xFFFAF6F0),
+                    modifier = Modifier.size(24.dp),
                 )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(top = 12.dp, end = 16.dp)
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xA617120D))
-                        .clickable { fullScreen = false }
-                        .testTag(TestIds.PHOTO_FULLSCREEN_CLOSE),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Close",
-                        tint = Color(0xFFFAF6F0),
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
             }
         }
     }

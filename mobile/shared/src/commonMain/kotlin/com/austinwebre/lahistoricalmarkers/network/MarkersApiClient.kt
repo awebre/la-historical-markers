@@ -1,6 +1,8 @@
 package com.austinwebre.lahistoricalmarkers.network
 
 import com.austinwebre.lahistoricalmarkers.config.AppConfig
+import com.austinwebre.lahistoricalmarkers.model.AddMarkerPhotosRequestDto
+import com.austinwebre.lahistoricalmarkers.model.AddMarkerPhotosResponseDto
 import com.austinwebre.lahistoricalmarkers.model.EditMarkerOutcome
 import com.austinwebre.lahistoricalmarkers.model.EditMarkerRequestDto
 import com.austinwebre.lahistoricalmarkers.model.FeedbackRequestDto
@@ -187,6 +189,28 @@ class MarkersApiClient(
         if (!response.status.isSuccess()) {
             throw ApiException(response.status.value, "Failed to delete photo $photoGuid")
         }
+    }
+
+    @Throws(Throwable::class)
+    suspend fun addPhotosToMarker(
+        markerId: Int,
+        photoGuids: List<String>,
+        accessToken: String? = null,
+    ): AddMarkerPhotosResponseDto {
+        val response = client.post("$apiBaseUrl/markers/$markerId/photos") {
+            if (!accessToken.isNullOrBlank()) {
+                bearerAuth(accessToken)
+            }
+            contentType(ContentType.Application.Json)
+            setBody(AddMarkerPhotosRequestDto(photoGuids = photoGuids))
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to attach photos to marker"),
+            )
+        }
+        return response.body()
     }
 
     @Throws(Throwable::class)

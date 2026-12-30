@@ -18,18 +18,24 @@ struct UploadedPhotoEntry: Identifiable {
 final class PhotoUploadStore: ObservableObject {
     @Published var photos: [UploadedPhotoEntry] = []
     @Published var isLoadingLocalPhotos: Bool = false
-    static let maxPhotos = Int(PhotoUploadManager.companion.MAX_PHOTOS)
+    nonisolated static let maxPhotos = Int(PhotoUploadManager.companion.MAX_PHOTOS)
+    let maxCapacity: Int
 
     private var sharedManager: PhotoUploadManager?
     private var apiClient: MarkersApiClient?
     private var thumbnails: [String: UIImage] = [:]
     private var localRawData: [String: Data] = [:]
     private var persistedFileNames: [String: String] = [:]
+    private var trackedIds: Set<String> = []
     private var draftPreservedGuids: Set<String> = []
     private var deferredDeleteGuids: [String] = []
     private var inFlightLoadTasks: [UUID: Task<Void, Never>] = [:]
     private var observationTask: Task<Void, Never>?
     var preserveSessionOnDeinit: Bool = false
+
+    init(maxCapacity: Int = PhotoUploadStore.maxPhotos) {
+        self.maxCapacity = max(0, min(maxCapacity, Self.maxPhotos))
+    }
 
     deinit {
         observationTask?.cancel()
@@ -69,7 +75,7 @@ final class PhotoUploadStore: ObservableObject {
     }
 
     var remainingSlots: Int {
-        max(0, Self.maxPhotos - photos.count)
+        max(0, maxCapacity - max(photos.count, trackedIds.count))
     }
 
     private func ensureManager(api: MarkersApiClient) -> PhotoUploadManager {
@@ -100,6 +106,7 @@ final class PhotoUploadStore: ObservableObject {
         let manager = ensureManager(api: api)
         guard remainingSlots > 0 else { return }
         let id = UUID().uuidString.lowercased()
+        trackedIds.insert(id)
         localRawData[id] = data
         if let previewImage {
             thumbnails[id] = previewImage
@@ -157,12 +164,18 @@ final class PhotoUploadStore: ObservableObject {
         let manager = ensureManager(api: api)
         guard remainingSlots > 0 else { return }
         let id = UUID().uuidString.lowercased()
+        trackedIds.insert(id)
         thumbnails[id] = image
         trackLocalPhotoLoad { [weak self] in
             let data = await Task.detached(priority: .userInitiated) {
                 image.jpegData(compressionQuality: 0.92)
             }.value
-            guard let self, let data else { return }
+            guard let self else { return }
+            guard let data else {
+                self.trackedIds.remove(id)
+                self.thumbnails.removeValue(forKey: id)
+                return
+            }
             self.localRawData[id] = data
             IosPhotoBridge.shared.addPhotoData(
                 manager: manager,
@@ -187,6 +200,7 @@ final class PhotoUploadStore: ObservableObject {
 
     func deletePhoto(id: String, api: MarkersApiClient) {
         let existingGuid = photos.first(where: { $0.id == id })?.guid
+        trackedIds.remove(id)
         thumbnails.removeValue(forKey: id)
         localRawData.removeValue(forKey: id)
         persistedFileNames.removeValue(forKey: id)
@@ -221,6 +235,7 @@ final class PhotoUploadStore: ObservableObject {
         let preserve = draftPreservedGuids
         let orphanGuids = uploadedGuids.filter { !preserve.contains($0) }
         sharedManager?.clear()
+        trackedIds.removeAll()
         thumbnails.removeAll()
         localRawData.removeAll()
         persistedFileNames.removeAll()
@@ -261,6 +276,7 @@ final class PhotoUploadStore: ObservableObject {
     func restoreFromDraft(_ draft: DraftMarker, api: MarkersApiClient) {
         let manager = ensureManager(api: api)
         manager.clear()
+        trackedIds.removeAll()
         thumbnails.removeAll()
         localRawData.removeAll()
         persistedFileNames.removeAll()
@@ -272,6 +288,7 @@ final class PhotoUploadStore: ObservableObject {
         )
 
         for draftPhoto in draft.photos {
+            trackedIds.insert(draftPhoto.id)
             let data = DraftPhotoStore.shared.loadData(fileName: draftPhoto.localFileName)
             let image = data.flatMap { UIImage(data: $0) }
             if let data {
@@ -302,7 +319,7 @@ final class PhotoUploadStore: ObservableObject {
 
 // MARK: - Camera UIImagePickerController Wrapper
 
-private struct CameraPickerView: UIViewControllerRepresentable {
+struct CameraPickerView: UIViewControllerRepresentable {
     let onCapture: (UIImage) -> Void
     @Environment(\.dismiss) private var dismiss
 

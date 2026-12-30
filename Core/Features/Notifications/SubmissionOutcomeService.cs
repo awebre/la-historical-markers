@@ -170,7 +170,12 @@ public sealed class SubmissionOutcomeService : BaseSqlService
 
     public async Task EnqueueSubmissionUpdateBestEffortAsync(SubmissionStatusUpdateQueueMessage message)
     {
-        if (message.RecipientUserId == Guid.Empty)
+        var isModeratorBroadcast = string.Equals(
+            message.Kind,
+            SubmissionStatusUpdateQueueMessage.KindPendingPhotoModerator,
+            StringComparison.Ordinal);
+
+        if (!isModeratorBroadcast && message.RecipientUserId == Guid.Empty)
         {
             return;
         }

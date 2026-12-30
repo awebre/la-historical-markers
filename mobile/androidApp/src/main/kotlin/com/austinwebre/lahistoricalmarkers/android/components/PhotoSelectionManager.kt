@@ -88,7 +88,10 @@ data class DraftPhotoSnapshot(
 class PhotoSelectionManager(
     private val context: Context,
     private val api: MarkersApiClient,
+    maxPhotos: Int = MAX_UPLOAD_PHOTOS,
 ) {
+    val maxPhotos: Int = maxPhotos.coerceIn(1, MAX_UPLOAD_PHOTOS)
+
     private val sharedManager = PhotoUploadManager(
         api = api,
         workerDispatcher = Dispatchers.IO,
@@ -112,7 +115,9 @@ class PhotoSelectionManager(
         get() = photosFlow.value.any { it.status == PhotoUploadStatus.ERROR }
 
     val remainingSlots: Int
-        get() = sharedManager.remainingSlots
+        get() = (maxPhotos - photosFlow.value.size)
+            .coerceAtLeast(0)
+            .coerceAtMost(sharedManager.remainingSlots)
 
     fun uriFor(item: UploadPhotoItem): Uri? =
         localUris[item.id] ?: runCatching { Uri.parse(item.localIdentifier) }.getOrNull()
@@ -275,7 +280,7 @@ class PhotoSelectionManager(
     }
 }
 
-private fun createTempCameraUri(context: Context): Uri {
+internal fun createTempCameraUri(context: Context): Uri {
     val dir = File(context.cacheDir, "camera_photos").apply { mkdirs() }
     val file = File(dir, "marker_${System.currentTimeMillis()}.jpg")
     return FileProvider.getUriForFile(
@@ -290,6 +295,7 @@ private fun createTempCameraUri(context: Context): Uri {
 fun ImagePreviewPicker(
     manager: PhotoSelectionManager,
     disabled: Boolean = false,
+    buttonLabel: String = "Add Images",
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -301,10 +307,18 @@ fun ImagePreviewPicker(
     var photoToDelete by remember { mutableStateOf<UploadPhotoItem?>(null) }
 
     val galleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(MAX_UPLOAD_PHOTOS),
+        contract = ActivityResultContracts.PickMultipleVisualMedia(manager.maxPhotos.coerceAtLeast(2)),
     ) { uris ->
         if (uris.isNotEmpty()) {
             manager.addUris(uris)
+        }
+    }
+
+    val singleGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            manager.addUris(listOf(uri))
         }
     }
 
@@ -365,10 +379,10 @@ fun ImagePreviewPicker(
             horizontalArrangement = Arrangement.Center,
         ) {
             LahmButton(
-                text = "Add Images",
+                text = buttonLabel,
                 color = palette.tonalButtonBg,
                 contentColor = palette.tonalButtonText,
-                enabled = !disabled && photos.size < MAX_UPLOAD_PHOTOS,
+                enabled = !disabled && photos.size < manager.maxPhotos,
                 onClick = { showSourceChooser = true },
                 modifier = Modifier.testTag(TestIds.ADD_IMAGES_BUTTON),
             )
@@ -383,7 +397,7 @@ fun ImagePreviewPicker(
             textContentColor = palette.textSecondary,
             title = {
                 Text(
-                    text = "Add Images",
+                    text = buttonLabel,
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.Bold,
                 )
@@ -393,9 +407,12 @@ fun ImagePreviewPicker(
                 TextButton(
                     onClick = {
                         showSourceChooser = false
-                        galleryLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
+                        val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        if (manager.remainingSlots <= 1) {
+                            singleGalleryLauncher.launch(request)
+                        } else {
+                            galleryLauncher.launch(request)
+                        }
                     },
                 ) {
                     Text("Camera Roll", color = palette.primary, fontWeight = FontWeight.SemiBold)

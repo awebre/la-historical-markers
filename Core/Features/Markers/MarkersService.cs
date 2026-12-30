@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Dapper;
 using LaHistoricalMarkers.Core.Data;
 using LaHistoricalMarkers.Core.Features.Authentication;
+using LaHistoricalMarkers.Core.Features.FileStorage;
 using LAHistoricalMarkers.Core.Settings;
 
 namespace LaHistoricalMarkers.Core.Features.Markers;
@@ -12,11 +13,15 @@ namespace LaHistoricalMarkers.Core.Features.Markers;
 public class MarkersService : BaseSqlService
 {
     private readonly OtpAuthService authService;
+    private readonly ImageStorageService? imageStorageService;
 
-    public MarkersService(OtpAuthService authService, IConnectionStringProvider connectionProvider) : base(
-        connectionProvider)
+    public MarkersService(
+        OtpAuthService authService,
+        IConnectionStringProvider connectionProvider,
+        ImageStorageService? imageStorageService = null) : base(connectionProvider)
     {
         this.authService = authService;
+        this.imageStorageService = imageStorageService;
     }
 
     [Obsolete("This should only be used by the legacy Azure Functions")]
@@ -220,45 +225,247 @@ public class MarkersService : BaseSqlService
         return (EditMarkerResult.Succes, notification);
     }
 
-    public async Task<(bool Updated, LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? Notification)> EditMarkerAsModeratorAsync(
+    public async Task<(bool Updated, string? ValidationError, LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? Notification)> EditMarkerAsModeratorAsync(
         EditMarkerDto markerDto,
         Guid? actorUserId = null)
     {
-        using var connection = GetConnection();
-        connection.Open();
-        using var transaction = connection.BeginTransaction();
-
-        var prior = await connection.QuerySingleOrDefaultAsync<MarkerApprovalStateRow>(
-            "SELECT [IsApproved], [SubmittedByUserId], COALESCE([Name], '') AS [Name] FROM [dbo].[Marker] WHERE [Id] = @id",
-            new { id = markerDto.Id },
-            transaction);
-
-        var affected = await connection.ExecuteAsync(@"
-            UPDATE [dbo].[Marker]
-            SET
-                [Name] = @name,
-                [Description] = @description,
-                [Location] = GEOGRAPHY::Point(@latitude, @longitude, 4326),
-                [Type] = @type,
-                [IsApproved] = @isApproved
-            WHERE [Id] = @id",
-            new
-            {
-                id = markerDto.Id,
-                name = markerDto.Name,
-                description = markerDto.Description,
-                latitude = markerDto.Latitude,
-                longitude = markerDto.Longitude,
-                type = markerDto.Type.ToString(),
-                isApproved = markerDto.IsApproved
-            }, transaction);
-
-        if (affected > 0)
+        var trimmedName = (markerDto.Name ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(trimmedName) || trimmedName.Length > 256)
         {
-            await authService.RevokeOtpsForMarkerAsync(markerDto.Id, transaction);
+            return (false, "Marker name must be between 1 and 256 characters.", null);
         }
 
-        transaction.Commit();
+        var description = markerDto.Description ?? string.Empty;
+
+        // Parse and deduplicate optional moderator PhotoGuids when supplied
+        List<Guid>? desiredGuids = null;
+        if (markerDto.PhotoGuids is not null)
+        {
+            desiredGuids = new List<Guid>();
+            var seen = new HashSet<Guid>();
+            foreach (var raw in markerDto.PhotoGuids)
+            {
+                if (!TryParsePhotoGuid(raw, out var parsed) || parsed == Guid.Empty)
+                {
+                    return (false, "One or more photo GUIDs are invalid.", null);
+                }
+                if (seen.Add(parsed))
+                {
+                    desiredGuids.Add(parsed);
+                }
+            }
+
+            if (TryParsePhotoGuid(markerDto.PrimaryPhotoGuid, out var primaryGuid) && seen.Contains(primaryGuid))
+            {
+                desiredGuids.Remove(primaryGuid);
+                desiredGuids.Insert(0, primaryGuid);
+            }
+
+            if (desiredGuids.Count > 10)
+            {
+                return (false, "A marker cannot have more than 10 photos.", null);
+            }
+        }
+
+        var safeToDeleteBlobs = new List<Guid>();
+        MarkerApprovalStateRow? prior;
+        int affected;
+
+        await using (var connection = GetConnection())
+        {
+            await connection.OpenAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+
+            try
+            {
+                prior = await connection.QuerySingleOrDefaultAsync<MarkerApprovalStateRow>(
+                    "SELECT [IsApproved], [SubmittedByUserId], COALESCE([Name], '') AS [Name], [ImageFileName] FROM [dbo].[Marker] WHERE [Id] = @id",
+                    new { id = markerDto.Id },
+                    transaction);
+
+                if (prior is null)
+                {
+                    await transaction.RollbackAsync();
+                    return (false, null, null);
+                }
+
+                if (desiredGuids is not null)
+                {
+                    // Ensure none of the desired photo GUIDs belong to a DIFFERENT marker
+                    if (desiredGuids.Count > 0)
+                    {
+                        var candidateForms = desiredGuids
+                            .SelectMany(g => new[] { g.ToString("D"), $"{g:D}.png", g.ToString("N") })
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .ToArray();
+
+                        var foreignOwned = await connection.ExecuteScalarAsync<int>(
+                            @"
+                                SELECT CASE
+                                    WHEN EXISTS (
+                                        SELECT 1 FROM [dbo].[MarkerPhotos]
+                                        WHERE [FileGuid] IN @Candidates AND [MarkerId] <> @MarkerId
+                                    )
+                                    OR EXISTS (
+                                        SELECT 1 FROM [dbo].[Marker]
+                                        WHERE [ImageFileName] IN @Candidates AND [Id] <> @MarkerId
+                                    )
+                                    THEN 1 ELSE 0
+                                END",
+                            new { Candidates = candidateForms, MarkerId = markerDto.Id },
+                            transaction) == 1;
+
+                        if (foreignOwned)
+                        {
+                            await transaction.RollbackAsync();
+                            return (false, "One or more photos already belong to another marker.", null);
+                        }
+                    }
+
+                    // Collect currently approved photos on this marker so we can prune blobs removed by moderator
+                    var currentApproved = (await connection.QueryAsync<string>(
+                        "SELECT [FileGuid] FROM [dbo].[MarkerPhotos] WHERE [MarkerId] = @MarkerId AND [IsApproved] = 1",
+                        new { MarkerId = markerDto.Id },
+                        transaction)).ToList();
+
+                    var currentOwnedGuids = new HashSet<Guid>();
+                    foreach (var raw in currentApproved)
+                    {
+                        if (TryParsePhotoGuid(raw, out var g)) currentOwnedGuids.Add(g);
+                    }
+                    if (TryParsePhotoGuid(prior.ImageFileName, out var legacyGuid))
+                    {
+                        currentOwnedGuids.Add(legacyGuid);
+                    }
+
+                    var desiredSet = new HashSet<Guid>(desiredGuids);
+                    var droppedGuids = currentOwnedGuids.Where(g => !desiredSet.Contains(g)).ToList();
+
+                    // Re-sync ONLY approved rows (preserve any pending IsApproved = 0 community photos unless included)
+                    await connection.ExecuteAsync(
+                        "DELETE FROM [dbo].[MarkerPhotos] WHERE [MarkerId] = @MarkerId AND [IsApproved] = 1",
+                        new { MarkerId = markerDto.Id },
+                        transaction);
+
+                    foreach (var guid in desiredGuids)
+                    {
+                        var guidStr = guid.ToString("D");
+                        var guidPng = $"{guidStr}.png";
+                        var guidCompact = guid.ToString("N");
+                        var updatedPending = await connection.ExecuteAsync(
+                            @"
+                                UPDATE [dbo].[MarkerPhotos]
+                                SET [IsApproved] = 1
+                                WHERE [MarkerId] = @MarkerId
+                                  AND [FileGuid] IN (@GuidStr, @GuidPng, @GuidCompact)",
+                            new { MarkerId = markerDto.Id, GuidStr = guidStr, GuidPng = guidPng, GuidCompact = guidCompact },
+                            transaction);
+
+                        if (updatedPending == 0)
+                        {
+                            await connection.ExecuteAsync(
+                                @"
+                                    INSERT INTO [dbo].[MarkerPhotos] ([FileGuid], [MarkerId], [IsApproved])
+                                    VALUES (@GuidStr, @MarkerId, 1)",
+                                new { GuidStr = guidStr, MarkerId = markerDto.Id },
+                                transaction);
+                        }
+                    }
+
+                    var newImageFileName = desiredGuids.Count > 0 ? $"{desiredGuids[0]:D}.png" : null;
+
+                    affected = await connection.ExecuteAsync(@"
+                        UPDATE [dbo].[Marker]
+                        SET
+                            [Name] = @name,
+                            [Description] = @description,
+                            [Location] = GEOGRAPHY::Point(@latitude, @longitude, 4326),
+                            [Type] = @type,
+                            [IsApproved] = @isApproved,
+                            [ImageFileName] = @imageFileName
+                        WHERE [Id] = @id",
+                        new
+                        {
+                            id = markerDto.Id,
+                            name = trimmedName,
+                            description,
+                            latitude = markerDto.Latitude,
+                            longitude = markerDto.Longitude,
+                            type = markerDto.Type.ToString(),
+                            isApproved = markerDto.IsApproved,
+                            imageFileName = newImageFileName
+                        }, transaction);
+
+                    foreach (var guid in droppedGuids)
+                    {
+                        var forms = new[] { guid.ToString("D"), $"{guid:D}.png", guid.ToString("N") };
+                        var stillReferenced = await connection.ExecuteScalarAsync<int>(
+                            @"
+                                SELECT CASE
+                                    WHEN EXISTS (SELECT 1 FROM [dbo].[MarkerPhotos] WHERE [FileGuid] IN @Forms)
+                                      OR EXISTS (SELECT 1 FROM [dbo].[Marker] WHERE [ImageFileName] IN @Forms)
+                                    THEN 1 ELSE 0
+                                END",
+                            new { Forms = forms },
+                            transaction) == 1;
+
+                        if (!stillReferenced)
+                        {
+                            safeToDeleteBlobs.Add(guid);
+                        }
+                    }
+                }
+                else
+                {
+                    affected = await connection.ExecuteAsync(@"
+                        UPDATE [dbo].[Marker]
+                        SET
+                            [Name] = @name,
+                            [Description] = @description,
+                            [Location] = GEOGRAPHY::Point(@latitude, @longitude, 4326),
+                            [Type] = @type,
+                            [IsApproved] = @isApproved
+                        WHERE [Id] = @id",
+                        new
+                        {
+                            id = markerDto.Id,
+                            name = trimmedName,
+                            description,
+                            latitude = markerDto.Latitude,
+                            longitude = markerDto.Longitude,
+                            type = markerDto.Type.ToString(),
+                            isApproved = markerDto.IsApproved
+                        }, transaction);
+                }
+
+                if (affected > 0)
+                {
+                    await authService.RevokeOtpsForMarkerAsync(markerDto.Id, transaction);
+                }
+
+                await transaction.CommitAsync();
+            }
+            catch
+            {
+                await transaction.RollbackAsync();
+                throw;
+            }
+        }
+
+        if (imageStorageService is not null)
+        {
+            foreach (var guid in safeToDeleteBlobs)
+            {
+                try
+                {
+                    await imageStorageService.Delete(guid);
+                }
+                catch
+                {
+                    // Best-effort blob cleanup after DB edit succeeds.
+                }
+            }
+        }
 
         LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? notification = null;
         if (affected > 0 && prior is not null && !prior.IsApproved && markerDto.IsApproved &&
@@ -269,11 +476,23 @@ public class MarkersService : BaseSqlService
                 RecipientUserId = prior.SubmittedByUserId.Value,
                 Kind = LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage.KindApproved,
                 MarkerId = markerDto.Id,
-                MarkerName = string.IsNullOrWhiteSpace(markerDto.Name) ? prior.Name : markerDto.Name
+                MarkerName = string.IsNullOrWhiteSpace(trimmedName) ? prior.Name : trimmedName
             };
         }
 
-        return (affected > 0, notification);
+        return (affected > 0, null, notification);
+    }
+
+    private static bool TryParsePhotoGuid(string? raw, out Guid parsed)
+    {
+        parsed = Guid.Empty;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var trimmed = raw.Trim();
+        if (trimmed.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^4];
+        }
+        return Guid.TryParse(trimmed, out parsed);
     }
 
     internal sealed class MarkerApprovalStateRow
@@ -281,6 +500,7 @@ public class MarkersService : BaseSqlService
         public bool IsApproved { get; set; }
         public Guid? SubmittedByUserId { get; set; }
         public string Name { get; set; } = string.Empty;
+        public string? ImageFileName { get; set; }
     }
 
     [Obsolete("This should only be used by the legacy Azure Functions")]

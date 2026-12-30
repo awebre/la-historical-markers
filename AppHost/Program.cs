@@ -59,10 +59,10 @@ var queues = storage.AddQueues("queues");
 var blobEndpoint = storage.GetEndpoint("blob");
 var queueEndpoint = storage.GetEndpoint("queue");
 var storageBlobUri = isIsolated
-    ? ReferenceExpression.Create($"{blobEndpoint}/devstoreaccount1")
+    ? ReferenceExpression.Create($"http://127.0.0.1:{blobEndpoint.Property(EndpointProperty.Port)}/devstoreaccount1")
     : ReferenceExpression.Create($"http://127.0.0.1:10000/devstoreaccount1");
 var storageQueueUri = isIsolated
-    ? ReferenceExpression.Create($"{queueEndpoint}/devstoreaccount1/")
+    ? ReferenceExpression.Create($"http://127.0.0.1:{queueEndpoint.Property(EndpointProperty.Port)}/devstoreaccount1/")
     : ReferenceExpression.Create($"http://127.0.0.1:10001/devstoreaccount1/");
 
 // Seed sample marker photos into local Azurite so marker carousels render real images.

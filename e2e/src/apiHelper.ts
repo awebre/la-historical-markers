@@ -158,6 +158,44 @@ export async function approveMarkerViaApi(
   }
 }
 
+const TINY_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+export async function uploadTinyPhotoViaApi(): Promise<string> {
+  const bytes = Buffer.from(TINY_PNG_BASE64, 'base64');
+  const form = new FormData();
+  form.append('file', new Blob([bytes], { type: 'image/png' }), 'e2e.png');
+  const res = await fetch(`${API_BASE}/api/marker-photos`, {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    throw new Error(`POST /api/marker-photos failed with HTTP ${res.status}`);
+  }
+  const body = (await res.json()) as { photoGuid: string };
+  return body.photoGuid;
+}
+
+export async function addPhotosToMarkerViaApi(
+  markerId: number,
+  photoGuids: string[],
+  accessToken?: string,
+): Promise<{ approvedImmediately: boolean; addedCount: number }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+  const res = await fetch(`${API_BASE}/api/markers/${markerId}/photos`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ photoGuids }),
+  });
+  if (!res.ok) {
+    throw new Error(`POST /api/markers/${markerId}/photos failed with HTTP ${res.status}`);
+  }
+  return (await res.json()) as { approvedImmediately: boolean; addedCount: number };
+}
+
 export async function getMarkerById(id: number): Promise<MarkerDto> {
   const res = await fetch(`${API_BASE}/api/markers/${id}`);
   if (!res.ok) {

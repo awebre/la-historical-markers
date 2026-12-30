@@ -36,13 +36,21 @@ public class EditMarker : OtpAuthenticedEndpoint<EditMarkerRequest, EmptyRespons
             Latitude = req.Latitude,
             Longitude = req.Longitude,
             Type = req.Type,
+            PhotoGuids = req.PhotoGuids,
+            PrimaryPhotoGuid = req.PrimaryPhotoGuid,
         };
 
         SubmissionStatusUpdateQueueMessage? notification = null;
         if (User.IsModeratorOrAdmin())
         {
             Guid? actorUserId = User.TryGetUserId(out var parsedUserId) ? parsedUserId : null;
-            var (updated, pendingNotification) = await markersService.EditMarkerAsModeratorAsync(markerDto, actorUserId);
+            var (updated, validationError, pendingNotification) = await markersService.EditMarkerAsModeratorAsync(markerDto, actorUserId);
+            if (!string.IsNullOrEmpty(validationError))
+            {
+                AddError(validationError);
+                await Send.ErrorsAsync(400, ct);
+                return;
+            }
             if (!updated)
             {
                 await Send.NotFoundAsync(ct);
@@ -74,9 +82,9 @@ public class EditMarkerRequest : BaseOtpRequest
 {
     public int MarkerId { get; set; }
 
-    public string Name { get; set; }
+    public string Name { get; set; } = string.Empty;
 
-    public string Description { get; set; }
+    public string Description { get; set; } = string.Empty;
 
     public decimal Latitude { get; set; }
 
@@ -85,4 +93,8 @@ public class EditMarkerRequest : BaseOtpRequest
     public bool IsApproved { get; set; }
 
     public MarkerType Type { get; set; }
+
+    public List<string>? PhotoGuids { get; set; }
+
+    public string? PrimaryPhotoGuid { get; set; }
 }

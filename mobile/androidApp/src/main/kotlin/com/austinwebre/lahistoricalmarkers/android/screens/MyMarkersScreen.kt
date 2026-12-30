@@ -39,7 +39,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ImageNotSupported
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.WhereToVote
 import androidx.compose.material.icons.outlined.Delete
@@ -996,7 +998,9 @@ fun SavedMarkerStats(
                             SubmissionOutcomeRowCard(
                                 outcome = outcome,
                                 onOpenTarget = {
-                                    outcome.targetMarkerId?.let { onOpenTargetMarker(it) }
+                                    val targetId = outcome.targetMarkerId
+                                        ?: outcome.originalMarkerId.takeIf { outcome.isPhotoApproved && it > 0 }
+                                    targetId?.let { onOpenTargetMarker(it) }
                                 },
                                 onDismiss = { onDismissOutcome(outcome) },
                             )
@@ -1265,7 +1269,25 @@ private fun SubmissionOutcomeRowCard(
     onDismiss: () -> Unit,
 ) {
     val palette = lahmPalette
-    val accent = if (outcome.isMerged) palette.primary else palette.alert
+    val accent = when {
+        outcome.isPhotoApproved -> palette.goGreen
+        outcome.isMerged -> palette.primary
+        else -> palette.alert
+    }
+    val leadingIcon = when {
+        outcome.isPhotoApproved -> Icons.Filled.CheckCircle
+        outcome.isPhotoRejected -> Icons.Filled.ImageNotSupported
+        outcome.isMerged -> Icons.Filled.MergeType
+        else -> Icons.Filled.Cancel
+    }
+    val badgeLabel = when {
+        outcome.isPhotoApproved -> "Photo Live"
+        outcome.isPhotoRejected -> "Photo Not Added"
+        outcome.isMerged -> "Merged"
+        else -> "Removed"
+    }
+    val liveMarkerId = outcome.targetMarkerId
+        ?: outcome.originalMarkerId.takeIf { outcome.isPhotoApproved && it > 0 }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1288,7 +1310,7 @@ private fun SubmissionOutcomeRowCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (outcome.isMerged) Icons.Filled.MergeType else Icons.Filled.Cancel,
+                    imageVector = leadingIcon,
                     contentDescription = null,
                     tint = accent,
                     modifier = Modifier.size(20.dp),
@@ -1315,7 +1337,7 @@ private fun SubmissionOutcomeRowCard(
                         color = accent.copy(alpha = 0.16f),
                     ) {
                         Text(
-                            text = if (outcome.isMerged) "Merged" else "Removed",
+                            text = badgeLabel,
                             color = accent,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -1324,42 +1346,103 @@ private fun SubmissionOutcomeRowCard(
                     }
                 }
 
-                if (outcome.isMerged) {
-                    val targetName = outcome.targetMarkerName?.trim().orEmpty()
-                    Text(
-                        text = if (targetName.isEmpty()) "Combined into an existing marker." else "Merged into \"$targetName\"",
-                        fontSize = 12.5.sp,
-                        color = palette.textSecondary,
-                    )
-                    if (outcome.targetMarkerId != null) {
-                        Row(
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .clickable(onClick = onOpenTarget),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "View live marker",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.primary,
-                            )
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                contentDescription = null,
-                                tint = palette.primary,
-                                modifier = Modifier.size(13.dp),
-                            )
+                when {
+                    outcome.isPhotoApproved -> {
+                        Text(
+                            text = "Your photo for ${outcome.markerName} is now live",
+                            fontSize = 12.5.sp,
+                            color = palette.textSecondary,
+                        )
+                        if (liveMarkerId != null) {
+                            Row(
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .clickable(onClick = onOpenTarget),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "View live marker",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.primary,
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = null,
+                                    tint = palette.primary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
                         }
                     }
-                } else {
-                    val note = outcome.moderatorNote?.trim().orEmpty()
-                    Text(
-                        text = note.ifEmpty { "Removed by a moderator." },
-                        fontSize = 12.5.sp,
-                        color = palette.textSecondary,
-                    )
+
+                    outcome.isPhotoRejected -> {
+                        Text(
+                            text = "Your photo for ${outcome.markerName} wasn't added",
+                            fontSize = 12.5.sp,
+                            color = palette.textSecondary,
+                        )
+                        val note = outcome.moderatorNote?.trim().orEmpty()
+                        if (note.isNotEmpty()) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.surface,
+                                border = BorderStroke(1.dp, palette.borderSubtle),
+                            ) {
+                                Text(
+                                    text = note,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = palette.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    outcome.isMerged -> {
+                        val targetName = outcome.targetMarkerName?.trim().orEmpty()
+                        Text(
+                            text = if (targetName.isEmpty()) "Combined into an existing marker." else "Merged into \"$targetName\"",
+                            fontSize = 12.5.sp,
+                            color = palette.textSecondary,
+                        )
+                        if (outcome.targetMarkerId != null) {
+                            Row(
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .clickable(onClick = onOpenTarget),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "View live marker",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.primary,
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = null,
+                                    tint = palette.primary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        val note = outcome.moderatorNote?.trim().orEmpty()
+                        Text(
+                            text = note.ifEmpty { "Removed by a moderator." },
+                            fontSize = 12.5.sp,
+                            color = palette.textSecondary,
+                        )
+                    }
                 }
             }
 

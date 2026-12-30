@@ -45,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
@@ -59,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -101,7 +103,9 @@ import com.austinwebre.lahistoricalmarkers.android.components.DetachedFloatingOr
 import com.austinwebre.lahistoricalmarkers.android.components.EdgeToEdgeDialogWindowEffect
 import com.austinwebre.lahistoricalmarkers.android.components.EditorialKicker
 import com.austinwebre.lahistoricalmarkers.android.components.FloatingActionBar
+import com.austinwebre.lahistoricalmarkers.android.components.ImagePreviewPicker
 import com.austinwebre.lahistoricalmarkers.android.components.LOCATION_PERMISSIONS
+import com.austinwebre.lahistoricalmarkers.android.components.LahmAlert
 import com.austinwebre.lahistoricalmarkers.android.components.LahmButton
 import com.austinwebre.lahistoricalmarkers.android.components.LahmCardBadge
 import com.austinwebre.lahistoricalmarkers.android.components.LahmDivider
@@ -110,6 +114,7 @@ import com.austinwebre.lahistoricalmarkers.android.components.LocationWatcherEff
 import com.austinwebre.lahistoricalmarkers.android.components.MapPin
 import com.austinwebre.lahistoricalmarkers.android.components.MarkerIconPlaque
 import com.austinwebre.lahistoricalmarkers.android.components.PhotoCarousel
+import com.austinwebre.lahistoricalmarkers.android.components.PhotoSelectionManager
 import com.austinwebre.lahistoricalmarkers.android.components.ToastBanner
 import com.austinwebre.lahistoricalmarkers.android.components.fetchCurrentLocation
 import com.austinwebre.lahistoricalmarkers.android.components.hasLocationPermission
@@ -125,6 +130,7 @@ import com.austinwebre.lahistoricalmarkers.model.MarkerType
 import com.austinwebre.lahistoricalmarkers.model.RegionDto
 import com.austinwebre.lahistoricalmarkers.model.SavedMarker
 import com.austinwebre.lahistoricalmarkers.model.UserLocationDto
+import com.austinwebre.lahistoricalmarkers.photos.PhotoUploadStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -764,6 +770,11 @@ fun ExploreScreen(
                 selectedMarker != null -> ViewMarkerCard(
                     container = container,
                     marker = selectedMarker!!,
+                    onMarkerUpdated = { updated ->
+                        selectedMarker = updated
+                        cachedMarkers = cachedMarkers?.map { if (it.id == updated.id) updated else it }
+                    },
+                    onToast = { toastMessage = it },
                     onDone = { selectMarkerAndNavigate(null) },
                     headerDragModifier = sheetDragModifier,
                     dockClearanceBottom = dockClearance,
@@ -1426,22 +1437,27 @@ fun MarkersList(
 private fun ViewMarkerCard(
     container: AppContainer,
     marker: MarkerDto,
+    onMarkerUpdated: (MarkerDto) -> Unit,
+    onToast: (String) -> Unit,
     onDone: () -> Unit,
     headerDragModifier: Modifier,
     dockClearanceBottom: Dp,
     modifier: Modifier = Modifier,
 ) {
     val palette = lahmPalette
+    val authState by container.authSession.state.collectAsState()
     val savedMarkers by container.savedMarkersRepository.savedMarkers.collectAsState()
     val savedMarker = remember(savedMarkers, marker.id) {
         savedMarkers.firstOrNull { it.id == marker.id }
     }
     var reportVisible by remember { mutableStateOf(false) }
     var saveVisible by remember { mutableStateOf(false) }
+    var addPhotoVisible by remember { mutableStateOf(false) }
 
     val photoUrls = remember(marker, container.config.photosUrl) {
         marker.displayPhotoUrls(container.config.photosUrl)
     }
+    val canAddPhotos = (marker.isApproved || authState.isModerator) && photoUrls.size < 10
 
     val kickerText = when (marker.type) {
         MarkerType.OFFICIAL -> "OFFICIAL STATE MARKER"
@@ -1498,10 +1514,103 @@ private fun ViewMarkerCard(
                 .padding(horizontal = 18.dp, vertical = 14.dp),
         ) {
             if (photoUrls.isNotEmpty()) {
-                PhotoCarousel(
-                    photoUrls = photoUrls,
-                    height = 190.dp,
-                )
+                androidx.compose.runtime.key(photoUrls) {
+                    PhotoCarousel(
+                        photoUrls = photoUrls,
+                        height = 190.dp,
+                    )
+                }
+                if (canAddPhotos) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Surface(
+                            onClick = { addPhotoVisible = true },
+                            shape = RoundedCornerShape(999.dp),
+                            color = palette.tonalButtonBg,
+                            border = BorderStroke(1.dp, palette.borderSubtle),
+                            modifier = Modifier.testTag(TestIds.VIEW_MARKER_ADD_PHOTO_BUTTON),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AddAPhoto,
+                                    contentDescription = null,
+                                    tint = palette.primary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "+ Add Photo",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.tonalButtonText,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            } else if (canAddPhotos) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.surfaceSecondary,
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.surface)
+                                .border(1.dp, palette.borderSubtle, RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AddAPhoto,
+                                contentDescription = null,
+                                tint = palette.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = "Add a Photo",
+                                fontFamily = FontFamily.Serif,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.textPrimary,
+                            )
+                            Text(
+                                text = "No photos yet",
+                                fontSize = 12.5.sp,
+                                color = palette.textSecondary,
+                            )
+                        }
+                        LahmButton(
+                            text = "Add Photo",
+                            color = palette.tonalButtonBg,
+                            contentColor = palette.tonalButtonText,
+                            onClick = { addPhotoVisible = true },
+                            modifier = Modifier.testTag(TestIds.VIEW_MARKER_ADD_PHOTO_BUTTON),
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(14.dp))
             }
             Text(
@@ -1607,6 +1716,227 @@ private fun ViewMarkerCard(
             markerId = marker.id,
             onDismiss = { reportVisible = false },
         )
+    }
+
+    if (addPhotoVisible) {
+        AddMarkerPhotosDialog(
+            container = container,
+            marker = marker,
+            currentPhotoCount = photoUrls.size,
+            onMarkerUpdated = onMarkerUpdated,
+            onToast = onToast,
+            onDismiss = { addPhotoVisible = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun AddMarkerPhotosDialog(
+    container: AppContainer,
+    marker: MarkerDto,
+    currentPhotoCount: Int,
+    onMarkerUpdated: (MarkerDto) -> Unit,
+    onToast: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = lahmPalette
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val authState by container.authSession.state.collectAsState()
+
+    val maxAllowed = (10 - currentPhotoCount).coerceAtLeast(1)
+    val photoManager = remember(marker.id, maxAllowed) {
+        PhotoSelectionManager(
+            context = context,
+            api = container.api,
+            maxPhotos = maxAllowed,
+        )
+    }
+    val photos by photoManager.photosFlow.collectAsState()
+    val isAnyUploading = photos.any { it.status == PhotoUploadStatus.UPLOADING }
+    val hasFailedUploads = photos.any { it.status == PhotoUploadStatus.ERROR }
+    val uploadedGuids = photos.mapNotNull { it.guid }
+
+    var isSubmitting by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(photoManager) {
+        onDispose { photoManager.close() }
+    }
+
+    fun cancelAndDismiss() {
+        if (isSubmitting) return
+        photoManager.discardSession()
+        onDismiss()
+    }
+
+    Dialog(
+        onDismissRequest = { cancelAndDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        EdgeToEdgeDialogWindowEffect()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .semantics { testTagsAsResourceId = true }
+                .background(palette.background),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                    shadowElevation = 8.dp,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        EditorialKicker(text = "ADD A PHOTO")
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = marker.name,
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 22.sp,
+                            lineHeight = 28.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (authState.isModerator) {
+                                "Select up to $maxAllowed ${if (maxAllowed == 1) "photo" else "photos"}. Moderator uploads appear live immediately."
+                            } else {
+                                "Select up to $maxAllowed ${if (maxAllowed == 1) "photo" else "photos"}. Community photos are reviewed before appearing live."
+                            },
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp,
+                            color = palette.textSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+
+                        if (!errorMessage.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LahmAlert(
+                                alertText = errorMessage.orEmpty(),
+                                onDismiss = { errorMessage = null },
+                            )
+                        }
+
+                        if (hasFailedUploads) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "One or more photos failed to upload. Tap the warning badge to retry or remove them.",
+                                fontSize = 12.5.sp,
+                                color = palette.alert,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        ImagePreviewPicker(
+                            manager = photoManager,
+                            disabled = isSubmitting,
+                            buttonLabel = if (maxAllowed == 1) "Choose Photo" else "Choose Photos",
+                        )
+                    }
+                }
+            }
+
+            FloatingActionBar(
+                scrimColor = palette.background,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .imePadding()
+                    .navigationBarsPadding(),
+            ) {
+                DetachedFloatingOrb(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "Cancel",
+                    tint = palette.primary,
+                    enabled = !isSubmitting,
+                    onClick = { cancelAndDismiss() },
+                )
+                val submitLabel = when {
+                    isSubmitting -> "Submitting..."
+                    isAnyUploading -> "Uploading..."
+                    uploadedGuids.size > 1 -> "Submit ${uploadedGuids.size} Photos"
+                    else -> "Submit Photo"
+                }
+                LahmButton(
+                    text = submitLabel,
+                    color = palette.primary,
+                    enabled = !isSubmitting && !isAnyUploading && !hasFailedUploads && uploadedGuids.isNotEmpty(),
+                    elevated = true,
+                    onClick = {
+                        errorMessage = null
+                        isSubmitting = true
+                        scope.launch {
+                            val token = if (authState.isSignedIn) {
+                                runCatching { container.authSession.getValidAccessToken(forceRefresh = false) }.getOrNull()
+                            } else {
+                                null
+                            }
+                            val result = runCatching {
+                                container.api.addPhotosToMarker(
+                                    markerId = marker.id,
+                                    photoGuids = uploadedGuids,
+                                    accessToken = token,
+                                )
+                            }
+                            result
+                                .onSuccess { response ->
+                                    photoManager.preserveSessionOnClose = true
+                                    if (response.approvedImmediately) {
+                                        val refreshed = runCatching {
+                                            container.api.getMarkerById(marker.id)
+                                        }.getOrNull()
+                                        if (refreshed != null) {
+                                            onMarkerUpdated(
+                                                if (refreshed.distance == 0.0 && marker.distance > 0.0) {
+                                                    refreshed.copy(distance = marker.distance)
+                                                } else {
+                                                    refreshed
+                                                },
+                                            )
+                                        }
+                                        isSubmitting = false
+                                        onDismiss()
+                                        onToast("Photo added!")
+                                    } else {
+                                        isSubmitting = false
+                                        onDismiss()
+                                        onToast("Photo submitted for review!")
+                                    }
+                                }
+                                .onFailure { t ->
+                                    isSubmitting = false
+                                    errorMessage = t.message?.takeIf { it.isNotBlank() }
+                                        ?: "Failed to submit photos. Please try again."
+                                }
+                        }
+                    },
+                )
+            }
+        }
     }
 }
 

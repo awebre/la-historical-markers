@@ -278,7 +278,28 @@ struct ExploreScreen: View {
                     ViewMarkerCard(
                         marker: marker,
                         bottomClearance: dockClearance,
-                        headerDragGesture: dragGesture
+                        headerDragGesture: dragGesture,
+                        onMarkerUpdated: { updated in
+                            let merged = MarkerDto(
+                                id: updated.id,
+                                name: updated.name,
+                                description: updated.description_,
+                                latitude: updated.latitude,
+                                longitude: updated.longitude,
+                                imageFileName: updated.imageFileName,
+                                isApproved: updated.isApproved,
+                                createdTimestamp: updated.createdTimestamp,
+                                distance: marker.distance,
+                                type: updated.type,
+                                hasSubmitter: updated.hasSubmitter,
+                                submittedByDisplayName: updated.submittedByDisplayName,
+                                photos: updated.photos
+                            )
+                            selectedMarker = merged
+                            if let idx = cachedMarkers?.firstIndex(where: { $0.id == updated.id }) {
+                                cachedMarkers?[idx] = merged
+                            }
+                        }
                     ) {
                         selectMarkerAndNavigate(nil)
                     }
@@ -1412,9 +1433,11 @@ private struct ViewMarkerCard: View {
     let marker: MarkerDto
     let bottomClearance: CGFloat
     let headerDragGesture: AnyGesture<DragGesture.Value>
+    let onMarkerUpdated: (MarkerDto) -> Void
     let onDone: () -> Void
 
     @State private var activeModal: ViewMarkerActiveModal? = nil
+    @State private var showAddPhotosSheet = false
 
     private var savedMarker: SavedMarker? {
         appState.findSavedMarker(id: marker.id)
@@ -1422,6 +1445,10 @@ private struct ViewMarkerCard: View {
 
     private var photoUrls: [String] {
         marker.displayPhotoUrls(photosBaseUrl: appState.container.config.photosUrl)
+    }
+
+    private var canAddPhoto: Bool {
+        marker.isApproved || appState.authSession.isModerator
     }
 
     private var kickerText: String {
@@ -1462,7 +1489,41 @@ private struct ViewMarkerCard: View {
             // Body
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    PhotoCarousel(photoUrls: photoUrls, height: 230)
+                    if photoUrls.isEmpty {
+                        if canAddPhoto {
+                            emptyAddPhotoCard
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            PhotoCarousel(photoUrls: photoUrls, height: 230)
+
+                            if canAddPhoto && photoUrls.count < PhotoUploadStore.maxPhotos {
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        showAddPhotosSheet = true
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "plus")
+                                                .font(.system(size: 11.5, weight: .bold))
+                                            Text("Add Photo")
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                        }
+                                        .foregroundColor(LahmColors.primary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(LahmColors.surfaceSecondary, in: Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(LahmColors.separator, lineWidth: 1)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier(TestIds.shared.VIEW_MARKER_ADD_PHOTO_BUTTON)
+                                }
+                            }
+                        }
+                    }
 
                     Text(marker.description_)
                         .font(.system(size: 15.5, weight: .regular))
@@ -1518,6 +1579,31 @@ private struct ViewMarkerCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(TestIds.shared.VIEW_MARKER_CARD)
+        .sheet(isPresented: $showAddPhotosSheet) {
+            AddMarkerPhotosSheet(
+                markerId: marker.id,
+                markerName: marker.name,
+                currentPhotoCount: photoUrls.count,
+                onCompleted: { response in
+                    showAddPhotosSheet = false
+                    if response.approvedImmediately {
+                        appState.showToast("Photo added!")
+                        Task {
+                            if let refreshed = try? await appState.container.api.getMarkerById(id: marker.id) {
+                                onMarkerUpdated(refreshed)
+                            }
+                        }
+                    } else {
+                        appState.showToast("Photo submitted for review!")
+                    }
+                },
+                onDismiss: {
+                    showAddPhotosSheet = false
+                }
+            )
+            .environmentObject(appState)
+            .presentationDetents([.medium, .large])
+        }
         .fullScreenCover(item: $activeModal) { modal in
             switch modal {
             case .save:
@@ -1543,6 +1629,204 @@ private struct ViewMarkerCard: View {
                     .toolbar(.hidden, for: .navigationBar)
                 }
             }
+        }
+    }
+
+    private var emptyAddPhotoCard: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(LahmColors.primary.opacity(0.10))
+                Image(systemName: "photo.badge.plus")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundColor(LahmColors.primary)
+            }
+            .frame(width: 46, height: 46)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("No photos yet")
+                    .font(LahmTypography.serifRowTitle(15, weight: .semibold))
+                    .foregroundColor(LahmColors.textPrimary)
+                Text("Add a photo of this marker")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(LahmColors.textSecondary)
+            }
+
+            Spacer(minLength: 8)
+
+            LahmButton(
+                title: "Add Photo",
+                color: LahmColors.primary,
+                style: .tonal,
+                testId: TestIds.shared.VIEW_MARKER_ADD_PHOTO_BUTTON
+            ) {
+                showAddPhotosSheet = true
+            }
+        }
+        .padding(14)
+        .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(LahmColors.separator, lineWidth: 1)
+        )
+    }
+}
+
+private struct AddMarkerPhotosSheet: View {
+    @EnvironmentObject private var appState: AppState
+    let markerId: Int32
+    let markerName: String
+    let currentPhotoCount: Int
+    let onCompleted: (AddMarkerPhotosResponseDto) -> Void
+    let onDismiss: () -> Void
+
+    @StateObject private var photoStore: PhotoUploadStore
+    @State private var isSubmitting = false
+    @State private var didSubmit = false
+    @State private var error = ""
+
+    private var remainingCapacity: Int {
+        max(0, PhotoUploadStore.maxPhotos - currentPhotoCount)
+    }
+
+    init(
+        markerId: Int32,
+        markerName: String,
+        currentPhotoCount: Int,
+        onCompleted: @escaping (AddMarkerPhotosResponseDto) -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.markerId = markerId
+        self.markerName = markerName
+        self.currentPhotoCount = currentPhotoCount
+        self.onCompleted = onCompleted
+        self.onDismiss = onDismiss
+        _photoStore = StateObject(
+            wrappedValue: PhotoUploadStore(maxCapacity: max(0, PhotoUploadStore.maxPhotos - currentPhotoCount))
+        )
+    }
+
+    private var canSubmit: Bool {
+        !isSubmitting
+            && !photoStore.isLoadingLocalPhotos
+            && !photoStore.hasPendingUpload
+            && !photoStore.uploadedGuids.isEmpty
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        BrassKicker(text: "CONTRIBUTE PHOTO")
+                        Text(markerName)
+                            .font(LahmTypography.serifHeading(19, weight: .bold))
+                            .foregroundColor(LahmColors.textPrimary)
+                        Text(
+                            remainingCapacity == 1
+                                ? "You can add 1 more photo to this marker."
+                                : "You can add up to \(remainingCapacity) more photos to this marker."
+                        )
+                        .font(.system(size: 13.5))
+                        .foregroundColor(LahmColors.textSecondary)
+                    }
+
+                    if !error.isEmpty {
+                        LahmAlert(text: error) {
+                            error = ""
+                        }
+                    }
+
+                    ImagePreviewPickerView(photoStore: photoStore, disabled: isSubmitting)
+                        .frame(maxWidth: .infinity)
+
+                    if photoStore.hasFailedUploads {
+                        HStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(LahmColors.alert)
+                            Text("Some photos failed to upload. Tap to retry.")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(LahmColors.textSecondary)
+                            Spacer()
+                            Button("Retry") {
+                                photoStore.retryAllFailed(api: appState.container.api)
+                            }
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(LahmColors.onPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(LahmColors.primary, in: Capsule())
+                            .buttonStyle(.plain)
+                        }
+                        .padding(10)
+                        .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(LahmColors.separator, lineWidth: 1)
+                        )
+                    }
+
+                    let uploadedCount = photoStore.uploadedGuids.count
+                    LahmButton(
+                        title: isSubmitting
+                            ? "Submitting..."
+                            : (uploadedCount > 1 ? "Submit \(uploadedCount) Photos" : "Submit Photo"),
+                        color: LahmColors.primary,
+                        style: .solid,
+                        fullWidth: true,
+                        disabled: !canSubmit
+                    ) {
+                        Task { await submitPhotos() }
+                    }
+                    .padding(.top, 4)
+                }
+                .padding(18)
+            }
+            .background(LahmColors.lightBackground.ignoresSafeArea())
+            .navigationTitle("Add a Photo")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        photoStore.discardSession(api: appState.container.api)
+                        onDismiss()
+                    }
+                    .disabled(isSubmitting)
+                }
+            }
+        }
+        .onDisappear {
+            if !didSubmit {
+                photoStore.discardSession(api: appState.container.api)
+            }
+        }
+    }
+
+    private func submitPhotos() async {
+        let guids = photoStore.uploadedGuids
+        guard !guids.isEmpty else { return }
+        isSubmitting = true
+        error = ""
+        defer { isSubmitting = false }
+
+        let token: String? = appState.authSession.isSignedIn
+            ? (try? await appState.container.authSession.getValidAccessToken(forceRefresh: false))
+            : nil
+
+        do {
+            let response = try await appState.container.api.addPhotosToMarker(
+                markerId: markerId,
+                photoGuids: guids,
+                accessToken: token
+            )
+            didSubmit = true
+            photoStore.preserveSessionOnDeinit = true
+            onCompleted(response)
+        } catch {
+            self.error = error.localizedDescription.isEmpty
+                ? "Could not attach photos right now. Please try again."
+                : error.localizedDescription
         }
     }
 }

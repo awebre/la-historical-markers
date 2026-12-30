@@ -33,6 +33,7 @@ export const TestIds = {
   VIEW_MARKER_REPORT_BUTTON: 'view_marker_report_button',
   VIEW_MARKER_DONE_BUTTON: 'view_marker_done_button',
   VIEW_MARKER_SAVE_BUTTON: 'view_marker_save_button',
+  VIEW_MARKER_ADD_PHOTO_BUTTON: 'view_marker_add_photo_button',
   PHOTO_EXPAND_BUTTON: 'photo_expand_button',
   PHOTO_FULLSCREEN_CLOSE: 'photo_fullscreen_close',
 
@@ -85,6 +86,8 @@ export const TestIds = {
   ADMIN_SUBMIT_BUTTON: 'admin_submit_button',
   ADMIN_ERROR_ALERT: 'admin_error_alert',
   ADMIN_DUPLICATE_CARD: 'admin_duplicate_card',
+  ADMIN_WARNINGS_CARD: 'admin_warnings_card',
+  ADMIN_ADD_PHOTO_BUTTON: 'admin_add_photo_button',
   ADMIN_SCAN_TEXT_BUTTON: 'admin_scan_text_button',
 
   // Auth & Account
@@ -114,4 +117,9 @@ export const TestIds = {
   DUPLICATE_NOT_DUPLICATES_BUTTON: 'duplicate_not_duplicates_button',
   MERGE_MARKERS_SUBMIT_BUTTON: 'merge_markers_submit_button',
   MODERATION_NOTIFICATIONS_SWITCH: 'moderation_notifications_switch',
+  PENDING_FILTER_ALL: 'pending_filter_all',
+  PENDING_FILTER_MARKERS: 'pending_filter_markers',
+  PENDING_FILTER_PHOTOS: 'pending_filter_photos',
+  PENDING_PHOTO_APPROVE_BUTTON: 'pending_photo_approve_button',
+  PENDING_PHOTO_REJECT_BUTTON: 'pending_photo_reject_button',
 } as const;

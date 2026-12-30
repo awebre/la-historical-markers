@@ -12,6 +12,7 @@ import com.austinwebre.lahistoricalmarkers.model.MarkerDuplicateCheckRequestDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerDuplicateCheckResponseDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerReportDto
 import com.austinwebre.lahistoricalmarkers.model.MergeMarkersRequestDto
+import com.austinwebre.lahistoricalmarkers.model.PendingPhotoDto
 import com.austinwebre.lahistoricalmarkers.model.PushTokenStatusDto
 import com.austinwebre.lahistoricalmarkers.model.RegisterPushTokenRequestDto
 import io.ktor.client.HttpClient
@@ -111,6 +112,56 @@ class ModerationApiClient internal constructor(
             )
         }
         response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun getPendingPhotos(markerId: Int? = null): List<PendingPhotoDto> = withAuthenticatedRequest { token ->
+        val response = client.get("$apiBaseUrl/moderation/photos/pending") {
+            bearerAuth(token)
+            if (markerId != null) {
+                parameter("markerId", markerId)
+            }
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to load pending photos"),
+            )
+        }
+        response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun approvePendingPhoto(photoId: Int) = withAuthenticatedRequest { token ->
+        val response = client.post("$apiBaseUrl/moderation/photos/$photoId/approve") {
+            bearerAuth(token)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to approve photo"),
+            )
+        }
+    }
+
+    @Throws(Throwable::class)
+    suspend fun rejectPendingPhoto(
+        photoId: Int,
+        reason: String? = null,
+    ) = withAuthenticatedRequest { token ->
+        val response = client.delete("$apiBaseUrl/moderation/photos/$photoId") {
+            bearerAuth(token)
+            val clean = reason?.trim()?.takeIf { it.isNotEmpty() }
+            if (clean != null) {
+                parameter("reason", clean)
+            }
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to reject photo"),
+            )
+        }
     }
 
     @Throws(Throwable::class)

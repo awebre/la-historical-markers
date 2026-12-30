@@ -282,6 +282,7 @@ object TestIds {
     const val VIEW_MARKER_REPORT_BUTTON = "view_marker_report_button"
     const val VIEW_MARKER_DONE_BUTTON = "view_marker_done_button"
     const val VIEW_MARKER_SAVE_BUTTON = "view_marker_save_button"
+    const val VIEW_MARKER_ADD_PHOTO_BUTTON = "view_marker_add_photo_button"
     const val PHOTO_EXPAND_BUTTON = "photo_expand_button"
     const val PHOTO_FULLSCREEN_CLOSE = "photo_fullscreen_close"
 
@@ -334,6 +335,8 @@ object TestIds {
     const val ADMIN_SUBMIT_BUTTON = "admin_submit_button"
     const val ADMIN_ERROR_ALERT = "admin_error_alert"
     const val ADMIN_DUPLICATE_CARD = "admin_duplicate_card"
+    const val ADMIN_WARNINGS_CARD = "admin_warnings_card"
+    const val ADMIN_ADD_PHOTO_BUTTON = "admin_add_photo_button"
     const val ADMIN_SCAN_TEXT_BUTTON = "admin_scan_text_button"
 
     // Auth & Account
@@ -363,4 +366,9 @@ object TestIds {
     const val DUPLICATE_NOT_DUPLICATES_BUTTON = "duplicate_not_duplicates_button"
     const val MERGE_MARKERS_SUBMIT_BUTTON = "merge_markers_submit_button"
     const val MODERATION_NOTIFICATIONS_SWITCH = "moderation_notifications_switch"
+    const val PENDING_FILTER_ALL = "pending_filter_all"
+    const val PENDING_FILTER_MARKERS = "pending_filter_markers"
+    const val PENDING_FILTER_PHOTOS = "pending_filter_photos"
+    const val PENDING_PHOTO_APPROVE_BUTTON = "pending_photo_approve_button"
+    const val PENDING_PHOTO_REJECT_BUTTON = "pending_photo_reject_button"
 }

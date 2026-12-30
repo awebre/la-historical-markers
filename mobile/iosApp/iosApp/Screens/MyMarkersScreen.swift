@@ -1008,7 +1008,39 @@ private struct SubmissionOutcomeCard: View {
     let onDismiss: () -> Void
 
     private var accent: Color {
-        outcome.isMerged ? LahmColors.primary : LahmColors.alert
+        if outcome.isPhotoApproved {
+            return LahmColors.secondaryPin
+        } else if outcome.isPhotoRejected {
+            return LahmColors.alert
+        } else if outcome.isMerged {
+            return LahmColors.primary
+        } else {
+            return LahmColors.alert
+        }
+    }
+
+    private var iconName: String {
+        if outcome.isPhotoApproved {
+            return "photo.badge.checkmark"
+        } else if outcome.isPhotoRejected {
+            return "photo.badge.exclamationmark"
+        } else if outcome.isMerged {
+            return "arrow.triangle.merge"
+        } else {
+            return "xmark.circle.fill"
+        }
+    }
+
+    private var badgeTitle: String {
+        if outcome.isPhotoApproved {
+            return "Photo Live"
+        } else if outcome.isPhotoRejected {
+            return "Photo Not Added"
+        } else if outcome.isMerged {
+            return "Merged"
+        } else {
+            return "Removed"
+        }
     }
 
     var body: some View {
@@ -1016,7 +1048,7 @@ private struct SubmissionOutcomeCard: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(accent.opacity(0.14))
-                Image(systemName: outcome.isMerged ? "arrow.triangle.merge" : "xmark.circle.fill")
+                Image(systemName: iconName)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundColor(accent)
             }
@@ -1029,15 +1061,55 @@ private struct SubmissionOutcomeCard: View {
                         .foregroundColor(LahmColors.textPrimary)
                         .lineLimit(2)
 
-                    Text(outcome.isMerged ? "Merged" : "Removed")
+                    Text(badgeTitle)
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(accent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(accent.opacity(0.16), in: Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
-                if outcome.isMerged {
+                if outcome.isPhotoApproved {
+                    Text("Your photo for \(outcome.markerName) is now live")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(LahmColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if outcome.targetMarkerId != nil {
+                        Button(action: onOpenTarget) {
+                            HStack(spacing: 4) {
+                                Text("View live marker")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Image(systemName: "arrow.right")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .foregroundColor(LahmColors.primary)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 2)
+                    }
+                } else if outcome.isPhotoRejected {
+                    Text("Your photo for \(outcome.markerName) wasn't added")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(LahmColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    let note = (outcome.moderatorNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !note.isEmpty {
+                        Text(note)
+                            .font(.system(size: 12))
+                            .foregroundColor(LahmColors.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(LahmColors.separator, lineWidth: 1)
+                            )
+                            .padding(.top, 2)
+                    }
+                } else if outcome.isMerged {
                     let targetName = (outcome.targetMarkerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     Text(targetName.isEmpty ? "Combined into an existing marker." : "Merged into \"\(targetName)\"")
                         .font(.system(size: 12.5))

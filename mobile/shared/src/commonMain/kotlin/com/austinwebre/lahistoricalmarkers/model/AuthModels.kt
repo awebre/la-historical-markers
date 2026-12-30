@@ -137,6 +137,12 @@ data class SubmissionOutcomeDto(
 
     val isRemoved: Boolean
         get() = outcome.equals("removed", ignoreCase = true)
+
+    val isPhotoApproved: Boolean
+        get() = outcome.equals("photo_approved", ignoreCase = true)
+
+    val isPhotoRejected: Boolean
+        get() = outcome.equals("photo_rejected", ignoreCase = true)
 }
 
 @Serializable

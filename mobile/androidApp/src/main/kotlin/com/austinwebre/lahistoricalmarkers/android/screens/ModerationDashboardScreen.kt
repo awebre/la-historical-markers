@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -42,9 +43,11 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ImageNotSupported
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MarkEmailRead
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
@@ -78,8 +81,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -100,6 +107,7 @@ import com.austinwebre.lahistoricalmarkers.android.auth.currentAndroidDeviceLabe
 import com.austinwebre.lahistoricalmarkers.android.components.ConfirmDialog
 import com.austinwebre.lahistoricalmarkers.android.components.EditorialKicker
 import com.austinwebre.lahistoricalmarkers.android.components.FormGroup
+import com.austinwebre.lahistoricalmarkers.android.components.FullscreenPhotoLightboxDialog
 import com.austinwebre.lahistoricalmarkers.android.components.LahmAlert
 import com.austinwebre.lahistoricalmarkers.android.components.LahmButton
 import com.austinwebre.lahistoricalmarkers.android.components.LahmCardBadge
@@ -118,9 +126,12 @@ import com.austinwebre.lahistoricalmarkers.model.InviteSummaryDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerReportDto
 import com.austinwebre.lahistoricalmarkers.model.PasskeySummaryDto
+import com.austinwebre.lahistoricalmarkers.model.PendingPhotoDto
 import com.austinwebre.lahistoricalmarkers.model.ServerDuplicatePairDto
 import com.austinwebre.lahistoricalmarkers.network.ApiException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -184,6 +195,7 @@ fun ModerationDashboardScreen(
         )
     }
     var refreshTrigger by remember { mutableIntStateOf(0) }
+    var pendingTotalCount by remember { mutableStateOf<Int?>(null) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(toastMessage) {
@@ -200,6 +212,18 @@ fun ModerationDashboardScreen(
     }
 
     val combinedRefreshKey = refreshTrigger + externalRefreshKey
+
+    LaunchedEffect(combinedRefreshKey, user?.isModerator) {
+        if (user?.isModerator == true && selectedTab != ModerationTab.PENDING) {
+            runCatching {
+                coroutineScope {
+                    val m = async { container.moderationApi.getPendingMarkers() }
+                    val p = async { container.moderationApi.getPendingPhotos(markerId = null) }
+                    m.await().size + p.await().size
+                }
+            }.onSuccess { pendingTotalCount = it }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -266,6 +290,7 @@ fun ModerationDashboardScreen(
                     ModerationPillTabBar(
                         tabs = visibleTabs,
                         selectedTab = selectedTab,
+                        pendingBadgeCount = pendingTotalCount,
                         onSelectTab = {
                             selectedTab = it
                             onTabSelected?.invoke(it)
@@ -284,6 +309,7 @@ fun ModerationDashboardScreen(
                             container = container,
                             refreshKey = combinedRefreshKey,
                             onEditMarker = onEditMarker,
+                            onPendingCountChange = { pendingTotalCount = it },
                             onRequestRefresh = { refreshTrigger++ },
                             onToast = { toastMessage = it },
                         )
@@ -339,6 +365,7 @@ fun ModerationDashboardScreen(
 private fun ModerationPillTabBar(
     tabs: List<ModerationTab>,
     selectedTab: ModerationTab,
+    pendingBadgeCount: Int? = null,
     onSelectTab: (ModerationTab) -> Unit,
 ) {
     val palette = lahmPalette
@@ -362,6 +389,7 @@ private fun ModerationPillTabBar(
     ) {
         tabs.forEach { tab ->
             val selected = tab == selectedTab
+            val badgeCount = if (tab == ModerationTab.PENDING) pendingBadgeCount else null
             Surface(
                 onClick = { onSelectTab(tab) },
                 modifier = Modifier.testTag(tab.testId),
@@ -374,14 +402,66 @@ private fun ModerationPillTabBar(
                 ),
                 shadowElevation = if (selected) 3.dp else 0.dp,
             ) {
-                Text(
-                    text = tab.label,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = tab.label,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    )
+                    if (badgeCount != null && badgeCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) {
+                                        palette.onPrimary.copy(alpha = 0.22f)
+                                    } else {
+                                        palette.accent.copy(alpha = 0.24f)
+                                    },
+                                )
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = badgeCount.toString(),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) palette.onPrimary else palette.primary,
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+private enum class PendingQueueFilter {
+    ALL,
+    MARKERS,
+    PHOTOS,
+}
+
+private sealed interface PendingQueueItem {
+    val stableKey: String
+    val sortEpochMillis: Long
+
+    data class MarkerItem(
+        val marker: MarkerDto,
+        override val sortEpochMillis: Long,
+    ) : PendingQueueItem {
+        override val stableKey: String get() = "marker_${marker.id}"
+    }
+
+    data class PhotoItem(
+        val photo: PendingPhotoDto,
+        override val sortEpochMillis: Long,
+    ) : PendingQueueItem {
+        override val stableKey: String get() = "photo_${photo.id}"
     }
 }
 
@@ -391,6 +471,7 @@ private fun PendingMarkersTab(
     container: AppContainer,
     refreshKey: Int,
     onEditMarker: (Int) -> Unit,
+    onPendingCountChange: (Int) -> Unit,
     onRequestRefresh: () -> Unit,
     onToast: (String) -> Unit,
 ) {
@@ -400,7 +481,18 @@ private fun PendingMarkersTab(
     var isLoading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var markers by remember { mutableStateOf<List<MarkerDto>>(emptyList()) }
+    var pendingPhotos by remember { mutableStateOf<List<PendingPhotoDto>>(emptyList()) }
+    var selectedFilter by remember { mutableStateOf(PendingQueueFilter.ALL) }
+    var busyPhotoIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var pendingMarkerToDeleteWithReason by remember { mutableStateOf<MarkerDto?>(null) }
+    var pendingPhotoToReject by remember { mutableStateOf<PendingPhotoDto?>(null) }
+    var lightboxPhotoUrl by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(markers.size, pendingPhotos.size, isLoading) {
+        if (!isLoading) {
+            onPendingCountChange(markers.size + pendingPhotos.size)
+        }
+    }
 
     fun deletePendingMarker(marker: MarkerDto, reason: String? = null) {
         val originalIndex = markers.indexOfFirst { it.id == marker.id }
@@ -424,18 +516,75 @@ private fun PendingMarkersTab(
         }
     }
 
+    fun approvePendingPhoto(photo: PendingPhotoDto) {
+        scope.launch {
+            busyPhotoIds = busyPhotoIds + photo.id
+            runCatching { container.moderationApi.approvePendingPhoto(photo.id) }
+                .onSuccess {
+                    pendingPhotos = pendingPhotos.filterNot { it.id == photo.id }
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToast("Photo approved!")
+                }
+                .onFailure { t ->
+                    onToast(t.message?.takeIf { it.isNotBlank() } ?: "Failed to approve photo.")
+                }
+            busyPhotoIds = busyPhotoIds - photo.id
+        }
+    }
+
+    fun rejectPendingPhoto(photo: PendingPhotoDto, reason: String?) {
+        scope.launch {
+            busyPhotoIds = busyPhotoIds + photo.id
+            runCatching { container.moderationApi.rejectPendingPhoto(photo.id, reason = reason) }
+                .onSuccess {
+                    pendingPhotos = pendingPhotos.filterNot { it.id == photo.id }
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToast("Photo rejected.")
+                }
+                .onFailure { t ->
+                    onToast(t.message?.takeIf { it.isNotBlank() } ?: "Failed to reject photo.")
+                }
+            busyPhotoIds = busyPhotoIds - photo.id
+        }
+    }
+
     LaunchedEffect(refreshKey) {
         isLoading = true
         error = null
-        runCatching { container.moderationApi.getPendingMarkers() }
-            .onSuccess {
-                markers = it
-                isLoading = false
+        try {
+            val (loadedMarkers, loadedPhotos) = coroutineScope {
+                val markersDeferred = async { container.moderationApi.getPendingMarkers() }
+                val photosDeferred = async { container.moderationApi.getPendingPhotos(markerId = null) }
+                markersDeferred.await() to photosDeferred.await()
             }
-            .onFailure {
-                error = it.message ?: "Failed to load pending markers."
-                isLoading = false
+            markers = loadedMarkers
+            pendingPhotos = loadedPhotos
+            onPendingCountChange(loadedMarkers.size + loadedPhotos.size)
+            isLoading = false
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            error = t.message?.takeIf { it.isNotBlank() } ?: "Failed to load pending queue."
+            isLoading = false
+        }
+    }
+
+    val totalCount = markers.size + pendingPhotos.size
+    val queueItems = remember(markers, pendingPhotos, selectedFilter) {
+        buildList {
+            if (selectedFilter == PendingQueueFilter.ALL || selectedFilter == PendingQueueFilter.MARKERS) {
+                markers.forEach { marker ->
+                    val ts = parseIsoInstant(marker.createdTimestamp)?.toEpochMilli() ?: Long.MIN_VALUE
+                    add(PendingQueueItem.MarkerItem(marker = marker, sortEpochMillis = ts))
+                }
             }
+            if (selectedFilter == PendingQueueFilter.ALL || selectedFilter == PendingQueueFilter.PHOTOS) {
+                pendingPhotos.forEach { photo ->
+                    val ts = parseIsoInstant(photo.createdAtUtc)?.toEpochMilli() ?: Long.MIN_VALUE
+                    add(PendingQueueItem.PhotoItem(photo = photo, sortEpochMillis = ts))
+                }
+            }
+        }.sortedByDescending { it.sortEpochMillis }
     }
 
     when {
@@ -444,175 +593,241 @@ private fun PendingMarkersTab(
             message = error.orEmpty(),
             onRetry = onRequestRefresh,
         )
-        markers.isEmpty() -> ModerationEmptyState(
+        totalCount == 0 -> ModerationEmptyState(
             kicker = "PENDING QUEUE",
             title = "All Caught Up",
-            subtitle = "There are no pending historical markers waiting for moderation.",
+            subtitle = "There are no pending markers or photos waiting for moderation.",
             actionLabel = "Refresh",
             onAction = onRequestRefresh,
         )
-        else -> LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            items(markers, key = { it.id }) { marker ->
-                val photoUrls = marker.displayPhotoUrls(container.config.photosUrl)
-                val photoCount = photoUrls.size
-                val dismissState = rememberSwipeToDismissBoxState(
-                    confirmValueChange = { value ->
-                        if (value == SwipeToDismissBoxValue.EndToStart) {
-                            if (marker.hasSubmitter) {
-                                pendingMarkerToDeleteWithReason = marker
-                                false
-                            } else {
-                                deletePendingMarker(marker, null)
-                                true
-                            }
-                        } else {
-                            false
-                        }
-                    },
+        else -> Column(modifier = Modifier.fillMaxSize()) {
+            // Compact filter pill row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PendingFilterChip(
+                    label = "All ($totalCount)",
+                    selected = selectedFilter == PendingQueueFilter.ALL,
+                    testTag = TestIds.PENDING_FILTER_ALL,
+                    onClick = { selectedFilter = PendingQueueFilter.ALL },
                 )
-                SwipeToDismissBox(
-                    state = dismissState,
-                    enableDismissFromStartToEnd = false,
-                    enableDismissFromEndToStart = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateItem(),
-                    backgroundContent = {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(palette.alert)
-                                .padding(horizontal = 22.dp),
-                            contentAlignment = Alignment.CenterEnd,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Delete,
-                                    contentDescription = "Delete",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Text(
-                                    text = "Delete",
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
+                PendingFilterChip(
+                    label = "Markers (${markers.size})",
+                    selected = selectedFilter == PendingQueueFilter.MARKERS,
+                    testTag = TestIds.PENDING_FILTER_MARKERS,
+                    onClick = { selectedFilter = PendingQueueFilter.MARKERS },
+                )
+                PendingFilterChip(
+                    label = "Photos (${pendingPhotos.size})",
+                    selected = selectedFilter == PendingQueueFilter.PHOTOS,
+                    testTag = TestIds.PENDING_FILTER_PHOTOS,
+                    onClick = { selectedFilter = PendingQueueFilter.PHOTOS },
+                )
+            }
+
+            if (queueItems.isEmpty()) {
+                ModerationEmptyState(
+                    kicker = "PENDING QUEUE",
+                    title = if (selectedFilter == PendingQueueFilter.PHOTOS) "No Pending Photos" else "No Pending Markers",
+                    subtitle = if (selectedFilter == PendingQueueFilter.PHOTOS) {
+                        "No community photo submissions are waiting for review."
+                    } else {
+                        "No marker submissions are waiting for review."
                     },
+                    actionLabel = "Show All",
+                    onAction = { selectedFilter = PendingQueueFilter.ALL },
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Surface(
-                        onClick = { onEditMarker(marker.id) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        color = palette.surface,
-                        border = BorderStroke(1.dp, palette.borderSubtle),
-                        shadowElevation = 2.dp,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                PendingMarkerThumbnail(
-                                    marker = marker,
-                                    photoUrls = photoUrls,
+                    items(queueItems, key = { it.stableKey }) { item ->
+                        when (item) {
+                            is PendingQueueItem.MarkerItem -> {
+                                val marker = item.marker
+                                val photoUrls = marker.displayPhotoUrls(container.config.photosUrl)
+                                val photoCount = photoUrls.size
+                                val dismissState = rememberSwipeToDismissBoxState(
+                                    confirmValueChange = { value ->
+                                        if (value == SwipeToDismissBoxValue.EndToStart) {
+                                            if (marker.hasSubmitter) {
+                                                pendingMarkerToDeleteWithReason = marker
+                                                false
+                                            } else {
+                                                deletePendingMarker(marker, null)
+                                                true
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    },
                                 )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = marker.name.ifBlank { "Untitled Marker #${marker.id}" },
-                                        fontFamily = FontFamily.Serif,
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = palette.textPrimary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (marker.description.isNotBlank()) {
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = marker.description,
-                                            fontSize = 13.5.sp,
-                                            lineHeight = 19.sp,
-                                            color = palette.textSecondary,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = formatIsoDate(marker.createdTimestamp).ifBlank { "Marker #${marker.id}" },
-                                        fontSize = 12.sp,
-                                        color = palette.textSecondary,
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(12.dp))
-                            LahmDivider()
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                SwipeToDismissBox(
+                                    state = dismissState,
+                                    enableDismissFromStartToEnd = false,
+                                    enableDismissFromEndToStart = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem(),
+                                    backgroundContent = {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(20.dp))
+                                                .background(palette.alert)
+                                                .padding(horizontal = 22.dp),
+                                            contentAlignment = Alignment.CenterEnd,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Delete,
+                                                    contentDescription = "Delete",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                Text(
+                                                    text = "Delete",
+                                                    color = Color.White,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                    },
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Filled.LocationOn,
-                                            contentDescription = null,
-                                            tint = palette.accent,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text(
-                                            text = String.format(Locale.US, "%.4f, %.4f", marker.latitude, marker.longitude),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = palette.textSecondary,
-                                        )
-                                    }
-                                    if (photoCount > 0) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                imageVector = Icons.Filled.PhotoLibrary,
-                                                contentDescription = null,
-                                                tint = palette.accent,
-                                                modifier = Modifier.size(15.dp),
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = if (photoCount == 1) "1 photo" else "$photoCount photos",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = palette.textSecondary,
-                                            )
+                                    Surface(
+                                        onClick = { onEditMarker(marker.id) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = palette.surface,
+                                        border = BorderStroke(1.dp, palette.borderSubtle),
+                                        shadowElevation = 2.dp,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(16.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.Top,
+                                            ) {
+                                                PendingMarkerThumbnail(
+                                                    marker = marker,
+                                                    photoUrls = photoUrls,
+                                                )
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = marker.name.ifBlank { "Untitled Marker #${marker.id}" },
+                                                        fontFamily = FontFamily.Serif,
+                                                        fontSize = 17.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = palette.textPrimary,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    if (marker.description.isNotBlank()) {
+                                                        Spacer(modifier = Modifier.height(4.dp))
+                                                        Text(
+                                                            text = marker.description,
+                                                            fontSize = 13.5.sp,
+                                                            lineHeight = 19.sp,
+                                                            color = palette.textSecondary,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.height(4.dp))
+                                                    Text(
+                                                        text = formatIsoDate(marker.createdTimestamp).ifBlank { "Marker #${marker.id}" },
+                                                        fontSize = 12.sp,
+                                                        color = palette.textSecondary,
+                                                    )
+                                                }
+                                            }
+
+                                            Spacer(modifier = Modifier.height(12.dp))
+                                            LahmDivider()
+                                            Spacer(modifier = Modifier.height(10.dp))
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.LocationOn,
+                                                            contentDescription = null,
+                                                            tint = palette.accent,
+                                                            modifier = Modifier.size(15.dp),
+                                                        )
+                                                        Spacer(modifier = Modifier.width(3.dp))
+                                                        Text(
+                                                            text = String.format(Locale.US, "%.4f, %.4f", marker.latitude, marker.longitude),
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = palette.textSecondary,
+                                                        )
+                                                    }
+                                                    if (photoCount > 0) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.PhotoLibrary,
+                                                                contentDescription = null,
+                                                                tint = palette.accent,
+                                                                modifier = Modifier.size(15.dp),
+                                                            )
+                                                            Spacer(modifier = Modifier.width(4.dp))
+                                                            Text(
+                                                                text = if (photoCount == 1) "1 photo" else "$photoCount photos",
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = palette.textSecondary,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Text(
+                                                    text = "Review →",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = palette.primary,
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                                Text(
-                                    text = "Review →",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.primary,
+                            }
+
+                            is PendingQueueItem.PhotoItem -> {
+                                val photo = item.photo
+                                PendingPhotoQueueCard(
+                                    photo = photo,
+                                    photosBaseUrl = container.config.photosUrl,
+                                    isBusy = photo.id in busyPhotoIds,
+                                    onOpenMarker = { onEditMarker(photo.markerId) },
+                                    onZoomImage = { url -> lightboxPhotoUrl = url },
+                                    onApprove = { approvePendingPhoto(photo) },
+                                    onReject = { pendingPhotoToReject = photo },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem(),
                                 )
                             }
                         }
@@ -633,6 +848,289 @@ private fun PendingMarkersTab(
             },
             onDismiss = { pendingMarkerToDeleteWithReason = null },
         )
+    }
+
+    pendingPhotoToReject?.let { photo ->
+        if (photo.hasSubmitter) {
+            RejectPendingPhotoReasonDialog(
+                markerName = photo.markerName.ifBlank { "Marker #${photo.markerId}" },
+                submitterDisplayName = photo.submittedByDisplayName,
+                onConfirmReject = { reason ->
+                    pendingPhotoToReject = null
+                    rejectPendingPhoto(photo, reason)
+                },
+                onDismiss = { pendingPhotoToReject = null },
+            )
+        } else {
+            ConfirmDialog(
+                message = "Reject this anonymous photo for \"${photo.markerName.ifBlank { "Marker #${photo.markerId}" }}\"? This cannot be undone.",
+                onConfirm = { rejectPendingPhoto(photo, null) },
+                onDismiss = { pendingPhotoToReject = null },
+            )
+        }
+    }
+
+    lightboxPhotoUrl?.let { url ->
+        FullscreenPhotoLightboxDialog(
+            model = url,
+            onDismiss = { lightboxPhotoUrl = null },
+        )
+    }
+}
+
+@Composable
+private fun PendingFilterChip(
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    val palette = lahmPalette
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) palette.accent.copy(alpha = if (palette.isDark) 0.28f else 0.24f) else palette.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) palette.accent else palette.borderSubtle,
+        ),
+        modifier = Modifier.testTag(testTag),
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) palette.primary else palette.textSecondary,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun PendingPhotoQueueCard(
+    photo: PendingPhotoDto,
+    photosBaseUrl: String,
+    isBusy: Boolean,
+    onOpenMarker: () -> Unit,
+    onZoomImage: (String) -> Unit,
+    onApprove: () -> Unit,
+    onReject: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = lahmPalette
+    val currentCoverUrl = remember(photo.markerCoverFileName, photosBaseUrl) {
+        photo.coverPhotoUrl(photosBaseUrl)
+    }
+    val newPhotoUrl = remember(photo.fileGuid, photosBaseUrl) {
+        photo.photoUrl(photosBaseUrl)
+    }
+    val setsCover = currentCoverUrl == null
+    val submitterText = when {
+        !photo.submittedByDisplayName.isNullOrBlank() -> "From ${photo.submittedByDisplayName!!.trim()}"
+        photo.hasSubmitter -> "Signed-in explorer"
+        else -> "Anonymous upload"
+    }
+    val dateText = formatIsoDate(photo.createdAtUtc)
+    val metaLine = if (dateText.isNotBlank()) "$submitterText · $dateText" else submitterText
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.borderSubtle),
+        shadowElevation = 2.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Tappable header opens AdminScreen for the marker
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenMarker),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = photo.markerName.ifBlank { "Marker #${photo.markerId}" },
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = metaLine,
+                        fontSize = 12.sp,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                StatusPill(
+                    text = if (setsCover) "Sets Cover" else "+1 Photo",
+                    color = if (setsCover) palette.goGreen else palette.accent,
+                )
+            }
+
+            // Side-by-side Current vs New submission comparison
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = "CURRENT",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.9.sp,
+                        color = palette.textSecondary,
+                    )
+                    if (currentCoverUrl != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(132.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.surfaceSecondary)
+                                .border(1.dp, palette.borderSubtle, RoundedCornerShape(12.dp))
+                                .clickable { onZoomImage(currentCoverUrl) },
+                        ) {
+                            AsyncImage(
+                                model = currentCoverUrl,
+                                contentDescription = "Current cover photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    } else {
+                        val dashColor = palette.borderSubtle
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(132.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.surfaceSecondary.copy(alpha = 0.6f))
+                                .drawBehind {
+                                    drawRoundRect(
+                                        color = dashColor,
+                                        cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                                        style = Stroke(
+                                            width = 1.5.dp.toPx(),
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
+                                        ),
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ImageNotSupported,
+                                    contentDescription = null,
+                                    tint = palette.textSecondary.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Text(
+                                    text = "No current photo",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.textSecondary,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = "NEW SUBMISSION",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.9.sp,
+                        color = palette.accent,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(132.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.surfaceSecondary)
+                            .border(1.5.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .clickable { onZoomImage(newPhotoUrl) },
+                    ) {
+                        AsyncImage(
+                            model = newPhotoUrl,
+                            contentDescription = "New photo submission",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp)
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xB317120D)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.OpenInFull,
+                                contentDescription = "Expand photo",
+                                tint = Color(0xFFFAF6F0),
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            LahmDivider()
+
+            // Inline Reject & Approve actions
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                LahmButton(
+                    text = "Reject",
+                    color = palette.alert,
+                    enabled = !isBusy,
+                    onClick = onReject,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(TestIds.PENDING_PHOTO_REJECT_BUTTON),
+                )
+                LahmButton(
+                    text = if (isBusy) "Working..." else "Approve",
+                    color = palette.goGreen,
+                    enabled = !isBusy,
+                    onClick = onApprove,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(TestIds.PENDING_PHOTO_APPROVE_BUTTON),
+                )
+            }
+        }
     }
 }
 

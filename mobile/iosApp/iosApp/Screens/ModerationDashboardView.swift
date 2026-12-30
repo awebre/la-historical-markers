@@ -47,6 +47,38 @@ enum ModerationTab: String, CaseIterable, Identifiable {
     }
 }
 
+private enum PendingQueueFilter: String, CaseIterable, Identifiable {
+    case all
+    case markers
+    case photos
+
+    var id: String { rawValue }
+}
+
+private enum PendingQueueItem: Identifiable {
+    case marker(MarkerDto)
+    case photo(PendingPhotoDto)
+
+    var id: String {
+        switch self {
+        case .marker(let m): return "marker-\(m.id)"
+        case .photo(let p): return "photo-\(p.id)"
+        }
+    }
+
+    var rawTimestamp: String {
+        switch self {
+        case .marker(let m): return m.createdTimestamp
+        case .photo(let p): return p.createdAtUtc
+        }
+    }
+}
+
+private struct ModerationZoomedPhoto: Identifiable {
+    let id = UUID()
+    let urlString: String
+}
+
 struct ModerationDashboardView: View {
     @EnvironmentObject private var appState: AppState
     let initialTab: ModerationTab
@@ -58,8 +90,13 @@ struct ModerationDashboardView: View {
 
     // Pending
     @State private var pendingMarkers: [MarkerDto] = []
+    @State private var pendingPhotos: [PendingPhotoDto] = []
+    @State private var pendingFilter: PendingQueueFilter = .all
     @State private var isLoadingPending = false
     @State private var pendingError = ""
+    @State private var busyPendingPhotoIds: Set<Int32> = []
+    @State private var pendingPhotoToReject: PendingPhotoDto? = nil
+    @State private var zoomedPhoto: ModerationZoomedPhoto? = nil
 
     // Reports
     @State private var reports: [MarkerReportDto] = []
@@ -333,6 +370,51 @@ struct ModerationDashboardView: View {
                 .presentationDetents([.medium])
             }
         }
+        .alert(
+            "Reject Photo?",
+            isPresented: Binding(
+                get: { pendingPhotoToReject != nil && pendingPhotoToReject?.hasSubmitter != true },
+                set: { if !$0 { pendingPhotoToReject = nil } }
+            )
+        ) {
+            Button("Reject", role: .destructive) {
+                if let target = pendingPhotoToReject {
+                    pendingPhotoToReject = nil
+                    Task { await rejectPendingPhoto(target, reason: nil) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingPhotoToReject = nil
+            }
+        } message: {
+            Text("Remove this submitted photo for \"\(pendingPhotoToReject?.markerName.isEmpty == false ? pendingPhotoToReject!.markerName : "Marker #\(pendingPhotoToReject?.markerId ?? 0)")\"? This cannot be undone.")
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { pendingPhotoToReject?.hasSubmitter == true },
+                set: { if !$0 { pendingPhotoToReject = nil } }
+            )
+        ) {
+            if let target = pendingPhotoToReject {
+                RejectPhotoReasonSheet(
+                    markerName: target.markerName.isEmpty ? "Marker #\(target.markerId)" : target.markerName,
+                    submitterDisplayName: target.submittedByDisplayName,
+                    onConfirmReject: { reason in
+                        pendingPhotoToReject = nil
+                        Task { await rejectPendingPhoto(target, reason: reason) }
+                    },
+                    onCancel: {
+                        pendingPhotoToReject = nil
+                    }
+                )
+                .presentationDetents([.medium])
+            }
+        }
+        .fullScreenCover(item: $zoomedPhoto) { item in
+            FullScreenPhotoViewer(image: nil, url: URL(string: item.urlString)) {
+                zoomedPhoto = nil
+            }
+        }
     }
 
     // MARK: - Header & Tab Strip
@@ -401,8 +483,8 @@ struct ModerationDashboardView: View {
                                     .font(.system(size: 12.5, weight: .semibold))
                                 Text(tab.title)
                                     .font(.system(size: 13.5, weight: isSelected ? .bold : .medium))
-                                if tab == .pending && !pendingMarkers.isEmpty {
-                                    Text("\(pendingMarkers.count)")
+                                if tab == .pending && totalPendingCount > 0 {
+                                    Text("\(totalPendingCount)")
                                         .font(.system(size: 11, weight: .bold))
                                         .foregroundColor(isSelected ? LahmColors.primary : LahmColors.onPrimary)
                                         .padding(.horizontal, 6)
@@ -450,61 +532,375 @@ struct ModerationDashboardView: View {
 
     // MARK: - Pending Tab
 
-    private var pendingTabContent: some View {
-        List {
-            if !pendingError.isEmpty {
-                LahmAlert(text: pendingError) { pendingError = "" }
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            }
+    private var totalPendingCount: Int {
+        pendingMarkers.count + pendingPhotos.count
+    }
 
-            if isLoadingPending && pendingMarkers.isEmpty {
-                loadingPlaceholder("Loading pending markers...")
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            } else if pendingMarkers.isEmpty {
-                emptyPlaceholder(
-                    icon: "checkmark.seal.fill",
-                    title: "All Caught Up",
-                    subtitle: "No pending marker submissions right now."
+    private var filteredPendingItems: [PendingQueueItem] {
+        let combined: [PendingQueueItem] = {
+            switch pendingFilter {
+            case .all:
+                return pendingMarkers.map { .marker($0) } + pendingPhotos.map { .photo($0) }
+            case .markers:
+                return pendingMarkers.map { .marker($0) }
+            case .photos:
+                return pendingPhotos.map { .photo($0) }
+            }
+        }()
+        return combined.sorted { lhs, rhs in
+            let lhsDate = Self.parseDate(lhs.rawTimestamp)
+            let rhsDate = Self.parseDate(rhs.rawTimestamp)
+            if lhsDate != rhsDate {
+                return lhsDate > rhsDate
+            }
+            return lhs.rawTimestamp > rhs.rawTimestamp
+        }
+    }
+
+    private var pendingFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                pendingFilterPill(
+                    title: "All (\(totalPendingCount))",
+                    filter: .all,
+                    testId: TestIds.shared.PENDING_FILTER_ALL
                 )
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            } else {
-                ForEach(pendingMarkers, id: \.id) { marker in
-                    Button {
-                        editingDestination = AdminDestination(markerId: marker.id, otp: nil)
-                    } label: {
-                        pendingMarkerRow(marker)
-                    }
-                    .buttonStyle(.plain)
+                pendingFilterPill(
+                    title: "Markers (\(pendingMarkers.count))",
+                    filter: .markers,
+                    testId: TestIds.shared.PENDING_FILTER_MARKERS
+                )
+                pendingFilterPill(
+                    title: "Photos (\(pendingPhotos.count))",
+                    filter: .photos,
+                    testId: TestIds.shared.PENDING_FILTER_PHOTOS
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+        .background(LahmColors.mediumBackground)
+    }
+
+    private func pendingFilterPill(
+        title: String,
+        filter: PendingQueueFilter,
+        testId: String
+    ) -> some View {
+        let isSelected = pendingFilter == filter
+        return Button {
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                pendingFilter = filter
+            }
+        } label: {
+            Text(title)
+                .font(.system(size: 12.5, weight: isSelected ? .bold : .semibold))
+                .foregroundColor(isSelected ? LahmColors.onPrimary : LahmColors.textPrimary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    isSelected ? LahmColors.primary : LahmColors.lightBackground,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(isSelected ? Color.clear : LahmColors.separator, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(testId)
+    }
+
+    private var pendingTabContent: some View {
+        let items = filteredPendingItems
+        return VStack(spacing: 0) {
+            pendingFilterBar
+
+            List {
+                if !pendingError.isEmpty {
+                    LahmAlert(text: pendingError) { pendingError = "" }
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                }
+
+                if isLoadingPending && totalPendingCount == 0 {
+                    loadingPlaceholder("Loading pending items...")
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                } else if items.isEmpty {
+                    emptyPlaceholder(
+                        icon: "checkmark.seal.fill",
+                        title: pendingEmptyTitle,
+                        subtitle: pendingEmptySubtitle
+                    )
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                    .swipeActions(edge: .trailing, allowsFullSwipe: !marker.hasSubmitter) {
-                        Button(role: .destructive) {
-                            if marker.hasSubmitter {
-                                pendingMarkerToDeleteWithReason = marker
-                            } else {
-                                Task { await deletePendingMarker(marker, reason: nil) }
+                } else {
+                    ForEach(items) { item in
+                        switch item {
+                        case .marker(let marker):
+                            Button {
+                                editingDestination = AdminDestination(markerId: marker.id, otp: nil)
+                            } label: {
+                                pendingMarkerRow(marker)
                             }
-                        } label: {
-                            Label("Delete", systemImage: "trash")
+                            .buttonStyle(.plain)
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .swipeActions(edge: .trailing, allowsFullSwipe: !marker.hasSubmitter) {
+                                Button(role: .destructive) {
+                                    if marker.hasSubmitter {
+                                        pendingMarkerToDeleteWithReason = marker
+                                    } else {
+                                        Task { await deletePendingMarker(marker, reason: nil) }
+                                    }
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                                .tint(LahmColors.alert)
+                            }
+
+                        case .photo(let photo):
+                            pendingPhotoRow(photo)
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                         }
-                        .tint(LahmColors.alert)
                     }
                 }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 10, for: .scrollContent)
+            .refreshable {
+                await loadPending()
+            }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .contentMargins(.vertical, 10, for: .scrollContent)
-        .refreshable {
-            await loadPending()
+    }
+
+    private var pendingEmptyTitle: String {
+        switch pendingFilter {
+        case .all: return "All Caught Up"
+        case .markers: return "No Pending Markers"
+        case .photos: return "No Pending Photos"
         }
+    }
+
+    private var pendingEmptySubtitle: String {
+        switch pendingFilter {
+        case .all: return "No pending markers or community photos right now."
+        case .markers: return "No pending marker submissions right now."
+        case .photos: return "No pending community photo submissions right now."
+        }
+    }
+
+    private func pendingPhotoRow(_ photo: PendingPhotoDto) -> some View {
+        let baseUrl = appState.container.config.photosUrl
+        let newPhotoUrl = photo.photoUrl(photosBaseUrl: baseUrl)
+        let coverUrl = photo.coverPhotoUrl(photosBaseUrl: baseUrl)
+        let isSetsCover = coverUrl == nil
+        let isBusy = busyPendingPhotoIds.contains(photo.id)
+        let markerTitle = photo.markerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Marker #\(photo.markerId)"
+            : photo.markerName
+        let submitterLabel: String = {
+            let display = (photo.submittedByDisplayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !display.isEmpty {
+                return "From \(display)"
+            } else if photo.hasSubmitter {
+                return "Signed-in explorer"
+            } else {
+                return "Anonymous upload"
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Button {
+                    editingDestination = AdminDestination(markerId: photo.markerId, otp: nil)
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(markerTitle)
+                            .font(LahmTypography.serifRowTitle(16, weight: .bold))
+                            .foregroundColor(LahmColors.textPrimary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(LahmColors.textSecondary)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 6)
+
+                statusPill(
+                    isSetsCover ? "Sets Cover" : "+1 Photo",
+                    color: isSetsCover ? LahmColors.primary : LahmColors.secondaryPin
+                )
+            }
+
+            HStack(spacing: 6) {
+                Label(submitterLabel, systemImage: photo.hasSubmitter ? "person.fill" : "person.crop.circle.badge.questionmark")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(LahmColors.textSecondary)
+                    .lineLimit(1)
+
+                if !photo.createdAtUtc.isEmpty {
+                    Text("•")
+                        .foregroundColor(LahmColors.textSecondary.opacity(0.6))
+                    Text(Self.formatDate(photo.createdAtUtc))
+                        .font(.system(size: 11.5))
+                        .foregroundColor(LahmColors.textSecondary.opacity(0.85))
+                        .lineLimit(1)
+                }
+            }
+
+            HStack(spacing: 10) {
+                // Current cover column
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Current")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(LahmColors.textSecondary)
+
+                    if let coverUrl, let url = URL(string: coverUrl) {
+                        Button {
+                            zoomedPhoto = ModerationZoomedPhoto(urlString: coverUrl)
+                        } label: {
+                            pendingPhotoTile(url: url, showExpandBadge: false)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("View current cover photo")
+                    } else {
+                        VStack(spacing: 5) {
+                            Image(systemName: "photo")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundColor(LahmColors.textSecondary.opacity(0.65))
+                            Text("No current photo")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(LahmColors.textSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 118)
+                        .background(LahmColors.surfaceSecondary.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(
+                                    LahmColors.separator,
+                                    style: StrokeStyle(lineWidth: 1.2, dash: [5, 4])
+                                )
+                        )
+                    }
+                }
+                .frame(maxWidth: .infinity)
+
+                // New submission column
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("New submission")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(LahmColors.primary)
+
+                    if let url = URL(string: newPhotoUrl) {
+                        Button {
+                            zoomedPhoto = ModerationZoomedPhoto(urlString: newPhotoUrl)
+                        } label: {
+                            pendingPhotoTile(url: url, showExpandBadge: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Zoom new photo submission")
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+
+            HStack(spacing: 10) {
+                LahmButton(
+                    title: "Reject",
+                    color: LahmColors.alert,
+                    style: .tonal,
+                    systemImage: "xmark",
+                    fullWidth: true,
+                    disabled: isBusy,
+                    testId: TestIds.shared.PENDING_PHOTO_REJECT_BUTTON
+                ) {
+                    pendingPhotoToReject = photo
+                }
+
+                LahmButton(
+                    title: isBusy ? "Working..." : "Approve",
+                    color: LahmColors.secondaryPin,
+                    style: .solid,
+                    foregroundColor: LahmColors.lightText,
+                    systemImage: "checkmark",
+                    fullWidth: true,
+                    disabled: isBusy,
+                    testId: TestIds.shared.PENDING_PHOTO_APPROVE_BUTTON
+                ) {
+                    Task { await approvePendingPhoto(photo) }
+                }
+            }
+            .padding(.top, 2)
+        }
+        .padding(14)
+        .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(LahmColors.separator, lineWidth: 1)
+        )
+    }
+
+    private func pendingPhotoTile(url: URL, showExpandBadge: Bool) -> some View {
+        ZStack(alignment: .topTrailing) {
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .success(let image):
+                    image
+                        .resizable()
+                        .scaledToFill()
+                case .empty:
+                    ZStack {
+                        LahmColors.surfaceSecondary
+                        ProgressView()
+                            .scaleEffect(0.8)
+                            .tint(LahmColors.primary)
+                    }
+                case .failure:
+                    ZStack {
+                        LahmColors.surfaceSecondary
+                        Image(systemName: "photo")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundColor(LahmColors.textSecondary.opacity(0.65))
+                    }
+                @unknown default:
+                    LahmColors.surfaceSecondary
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 118)
+            .clipped()
+
+            if showExpandBadge {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(5)
+                    .background(Color.black.opacity(0.62), in: Circle())
+                    .padding(6)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    showExpandBadge ? LahmColors.accent.opacity(0.65) : LahmColors.separator,
+                    lineWidth: showExpandBadge ? 1.4 : 1
+                )
+        )
     }
 
     private func pendingMarkerRow(_ marker: MarkerDto) -> some View {
@@ -1631,9 +2027,49 @@ struct ModerationDashboardView: View {
         pendingError = ""
         defer { isLoadingPending = false }
         do {
-            pendingMarkers = try await appState.container.moderationApi.getPendingMarkers()
+            async let markersTask = appState.container.moderationApi.getPendingMarkers()
+            async let photosTask = appState.container.moderationApi.getPendingPhotos(markerId: nil)
+            let (markers, photos) = try await (markersTask, photosTask)
+            pendingMarkers = markers
+            pendingPhotos = photos
         } catch {
             pendingError = error.localizedDescription
+        }
+    }
+
+    private func approvePendingPhoto(_ photo: PendingPhotoDto) async {
+        busyPendingPhotoIds.insert(photo.id)
+        pendingError = ""
+        defer { busyPendingPhotoIds.remove(photo.id) }
+        do {
+            try await appState.container.moderationApi.approvePendingPhoto(photoId: photo.id)
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                pendingPhotos.removeAll { $0.id == photo.id }
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            appState.showToast("Photo approved.")
+        } catch {
+            pendingError = error.localizedDescription.isEmpty
+                ? "Failed to approve photo."
+                : error.localizedDescription
+        }
+    }
+
+    private func rejectPendingPhoto(_ photo: PendingPhotoDto, reason: String?) async {
+        busyPendingPhotoIds.insert(photo.id)
+        pendingError = ""
+        defer { busyPendingPhotoIds.remove(photo.id) }
+        do {
+            try await appState.container.moderationApi.rejectPendingPhoto(photoId: photo.id, reason: reason)
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                pendingPhotos.removeAll { $0.id == photo.id }
+            }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            appState.showToast("Photo rejected.")
+        } catch {
+            pendingError = error.localizedDescription.isEmpty
+                ? "Failed to reject photo."
+                : error.localizedDescription
         }
     }
 
@@ -1879,6 +2315,10 @@ struct ModerationDashboardView: View {
         f.timeStyle = .short
         return f
     }()
+
+    private static func parseDate(_ raw: String) -> Date {
+        isoWithFractional.date(from: raw) ?? isoStandard.date(from: raw) ?? .distantPast
+    }
 
     private static func formatDate(_ raw: String) -> String {
         if let date = isoWithFractional.date(from: raw) ?? isoStandard.date(from: raw) {

@@ -183,6 +183,19 @@ data class EditMarkerRequestDto(
     val longitude: Double,
     val isApproved: Boolean,
     val type: MarkerType,
+    val photoGuids: List<String>? = null,
+    val primaryPhotoGuid: String? = null,
+)
+
+@Serializable
+data class AddMarkerPhotosRequestDto(
+    val photoGuids: List<String>,
+)
+
+@Serializable
+data class AddMarkerPhotosResponseDto(
+    val approvedImmediately: Boolean = false,
+    val addedCount: Int = 0,
 )
 
 sealed interface EditMarkerOutcome {
