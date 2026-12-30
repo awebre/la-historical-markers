@@ -154,9 +154,27 @@ class ModerationApiClient internal constructor(
     }
 
     @Throws(Throwable::class)
-    suspend fun deleteMarker(markerId: Int) = withAuthenticatedRequest { token ->
+    suspend fun getMarkerById(markerId: Int): MarkerDto = withAuthenticatedRequest { token ->
+        val response = client.get("$apiBaseUrl/markers/$markerId") {
+            bearerAuth(token)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to load marker $markerId"),
+            )
+        }
+        response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun deleteMarker(markerId: Int, reason: String? = null) = withAuthenticatedRequest { token ->
+        val cleanReason = reason?.trim()?.takeIf { it.isNotEmpty() }
         val response = client.delete("$apiBaseUrl/moderation/markers/$markerId") {
             bearerAuth(token)
+            if (cleanReason != null) {
+                parameter("reason", cleanReason)
+            }
         }
         if (!response.status.isSuccess()) {
             throw ApiException(
@@ -318,7 +336,7 @@ class ModerationApiClient internal constructor(
     suspend fun registerPushToken(
         request: RegisterPushTokenRequestDto,
     ): PushTokenStatusDto = withAuthenticatedRequest { token ->
-        val response = client.put("$apiBaseUrl/moderation/push-tokens") {
+        val response = client.put("$apiBaseUrl/push-tokens") {
             bearerAuth(token)
             contentType(ContentType.Application.Json)
             setBody(request)
@@ -335,7 +353,7 @@ class ModerationApiClient internal constructor(
     @Throws(Throwable::class)
     suspend fun getPushTokenStatus(deviceToken: String): PushTokenStatusDto =
         withAuthenticatedRequest { token ->
-            val response = client.get("$apiBaseUrl/moderation/push-tokens/status") {
+            val response = client.get("$apiBaseUrl/push-tokens/status") {
                 bearerAuth(token)
                 parameter("token", deviceToken)
             }
@@ -351,7 +369,7 @@ class ModerationApiClient internal constructor(
     @Throws(Throwable::class)
     suspend fun unregisterPushToken(deviceToken: String) =
         withAuthenticatedRequest { token ->
-            val response = client.delete("$apiBaseUrl/moderation/push-tokens") {
+            val response = client.delete("$apiBaseUrl/push-tokens") {
                 bearerAuth(token)
                 parameter("token", deviceToken)
             }

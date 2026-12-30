@@ -11,6 +11,7 @@ struct AuthSheetView: View {
     @State private var inviteCode: String
     @State private var userName: String = ""
     @State private var displayName: String = ""
+    @State private var anonymousDisplayName: String = ""
     @State private var isWorking: Bool = false
     @State private var errorMessage: String = ""
 
@@ -151,6 +152,26 @@ struct AuthSheetView: View {
                 testId: TestIds.shared.AUTH_SIGN_IN_PASSKEY_BUTTON
             ) {
                 Task { await signInWithPasskey() }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Display Name (optional):")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(LahmColors.textSecondary)
+                    .padding(.horizontal, 2)
+
+                TextField("e.g. BayouExplorer (optional)", text: $anonymousDisplayName)
+                    .disabled(isWorking)
+                    .textInputAutocapitalization(.words)
+                    .font(.system(size: 15))
+                    .foregroundColor(LahmColors.textPrimary)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 10)
+                    .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(LahmColors.primary.opacity(0.24), lineWidth: 1.2)
+                    )
             }
 
             LahmButton(
@@ -363,7 +384,10 @@ struct AuthSheetView: View {
         defer { isWorking = false }
 
         do {
-            let options = try await appState.container.authApi.requestAnonymousPasskeyRegisterOptions(displayName: nil)
+            let trimmedAnon = anonymousDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let options = try await appState.container.authApi.requestAnonymousPasskeyRegisterOptions(
+                displayName: trimmedAnon.isEmpty ? nil : trimmedAnon
+            )
             let credentialJson = try await IosPasskeyProvider.shared.register(optionsJson: options.optionsJson)
             _ = try await appState.container.authSession.completeAnonymousPasskeyRegistration(
                 challengeId: options.challengeId,

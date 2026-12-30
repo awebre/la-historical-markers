@@ -1,5 +1,7 @@
 package com.austinwebre.lahistoricalmarkers.android.screens
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.outlined.EditNote
@@ -81,6 +84,7 @@ import com.austinwebre.lahistoricalmarkers.android.components.PhotoSelectionMana
 import com.austinwebre.lahistoricalmarkers.android.components.fetchCurrentLocation
 import com.austinwebre.lahistoricalmarkers.android.components.hasLocationPermission
 import com.austinwebre.lahistoricalmarkers.android.ml.OnDeviceIntelligence
+import com.austinwebre.lahistoricalmarkers.android.notifications.PushNotificationManager
 import com.austinwebre.lahistoricalmarkers.android.theme.lahmPalette
 import com.austinwebre.lahistoricalmarkers.domain.Locations
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
@@ -169,6 +173,8 @@ fun SubmitMarkerView(
 
     var draftId by remember { mutableStateOf(initialDraft?.id) }
     var draftCreatedAtEpochMs by remember { mutableStateOf(initialDraft?.createdAtEpochMs ?: 0L) }
+    var draftPhotosRestored by remember { mutableStateOf(initialDraft == null) }
+    var locationRequestSeq by remember { mutableStateOf(0) }
     var step by remember { mutableStateOf(if (initialDraft != null) SubmitStep.REVIEW else SubmitStep.START) }
     var isEditingLocationFromReview by remember { mutableStateOf(false) }
     var locationBeforeReviewEdit by remember { mutableStateOf<UserLocationDto?>(null) }
@@ -200,7 +206,8 @@ fun SubmitMarkerView(
     var lastAutoFilledValues by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val firstPhoto = uploadedPhotos.firstOrNull()
-    LaunchedEffect(firstPhoto?.id) {
+    LaunchedEffect(firstPhoto?.id, draftPhotosRestored) {
+        if (!draftPhotosRestored) return@LaunchedEffect
         val target = firstPhoto
         if (target?.id != scannedPhotoId) {
             isReadingPhoto = false
@@ -215,6 +222,9 @@ fun SubmitMarkerView(
             filledFromPhoto = false
             lastAutoFilledValues = null
             scannedPhotoId = null
+        } else if (target != null) {
+            // Already scanned (or restored from a resumed draft that already has text)
+            return@LaunchedEffect
         }
         if (target == null) return@LaunchedEffect
         val uri = photoManager.uriFor(target) ?: return@LaunchedEffect
@@ -303,8 +313,13 @@ fun SubmitMarkerView(
     val requestLocationNow: (Boolean) -> Unit = { focusAfterFetch ->
         if (hasLocationPermission(context)) {
             permissionGranted = true
+            val seq = ++locationRequestSeq
             fetchCurrentLocation(context) { loc ->
-                if (useDeviceLocation) {
+                if (seq == locationRequestSeq &&
+                    useDeviceLocation &&
+                    draftId == null &&
+                    step != SubmitStep.REVIEW
+                ) {
                     val delta = if (step == SubmitStep.CONFIRM_LOCATION) {
                         CONFIRM_ZOOM_DELTA
                     } else {
@@ -334,11 +349,17 @@ fun SubmitMarkerView(
         }
     }
 
+    DisposableEffect(Unit) {
+        onDispose { locationRequestSeq++ }
+    }
+
     // Seed initial presentation, resumed draft photos, and device location on mount
     LaunchedEffect(Unit) {
         val draft = initialDraft
         if (draft != null) {
+            locationRequestSeq++
             photoManager.restoreFromDraft(draft)
+            draftPhotosRestored = true
             val draftLoc = if (draft.latitude != null && draft.longitude != null) {
                 UserLocationDto(draft.latitude!!, draft.longitude!!)
             } else {
@@ -366,6 +387,7 @@ fun SubmitMarkerView(
     }
 
     LaunchedEffect(useDeviceLocation) {
+        if (draftId != null || step == SubmitStep.REVIEW) return@LaunchedEffect
         if (useDeviceLocation) {
             requestLocationWithPermission(focusAfterFetch = step != SubmitStep.START)
         } else if (location == null) {
@@ -481,8 +503,23 @@ fun SubmitMarkerView(
     }
 
     val authState by container.authSession.state.collectAsState()
+    val submissionPushEnabled by container.pushPreferencesRepository.submissionUpdatesEnabled.collectAsState()
+    val isFirebaseConfigured = remember(context) { PushNotificationManager.isFirebaseConfigured(context) }
+    var isUpdatingPush by remember { mutableStateOf(false) }
     val passkeyProvider = remember { AndroidPasskeyProvider() }
     var isCreatingAccount by remember { mutableStateOf(false) }
+
+    val submissionPushPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            isUpdatingPush = true
+            scope.launch {
+                PushNotificationManager.setSubmissionUpdatesEnabled(context, container, true)
+                isUpdatingPush = false
+            }
+        }
+    }
 
     fun createAnonymousAccountInline() {
         if (isCreatingAccount || isSubmitting) return
@@ -513,12 +550,17 @@ fun SubmitMarkerView(
 
     fun saveCurrentDraft() {
         focusManager.clearFocus()
+        error = ""
         scope.launch {
             val nowMs = System.currentTimeMillis()
             val id = draftId ?: UUID.randomUUID().toString()
             val createdAt = if (draftCreatedAtEpochMs > 0L) draftCreatedAtEpochMs else nowMs
-            val draftPhotos = withContext(Dispatchers.IO) {
+            val snapshot = withContext(Dispatchers.IO) {
                 photoManager.snapshotDraftPhotos()
+            }
+            if (snapshot.failedCount > 0) {
+                error = "Could not save ${snapshot.failedCount} ${if (snapshot.failedCount == 1) "photo" else "photos"} locally. Please try again."
+                return@launch
             }
             val existing = container.draftMarkersRepository.findById(id)
             val draft = DraftMarker(
@@ -528,7 +570,7 @@ fun SubmitMarkerView(
                 type = type,
                 latitude = location?.latitude,
                 longitude = location?.longitude,
-                photos = draftPhotos,
+                photos = snapshot.photos,
                 createdAtEpochMs = createdAt,
                 updatedAtEpochMs = nowMs,
             )
@@ -542,6 +584,8 @@ fun SubmitMarkerView(
                     DraftPhotoStorage.deleteFiles(context, staleFiles)
                 }
             }
+            photoManager.preserveSessionOnClose = true
+            photoManager.flushDeferredRemoteDeletes()
             draftId = id
             draftCreatedAtEpochMs = createdAt
             onDraftSaved(draft)
@@ -591,6 +635,8 @@ fun SubmitMarkerView(
                     ),
                 )
                 val existingDraftId = draftId
+                photoManager.preserveSessionOnClose = true
+                photoManager.flushDeferredRemoteDeletes()
                 if (existingDraftId != null) {
                     val removedDraft = container.draftMarkersRepository.removeDraft(existingDraftId)
                     if (removedDraft != null) {
@@ -716,6 +762,7 @@ fun SubmitMarkerView(
                                     }
                                     Surface(
                                         onClick = {
+                                            locationRequestSeq++
                                             if (count == 1) {
                                                 onResumeExistingDraft(latestDraft)
                                             } else {
@@ -1127,6 +1174,68 @@ fun SubmitMarkerView(
                                         }
                                     }
                                 }
+                            } else if (!submissionPushEnabled && isFirebaseConfigured) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = palette.surfaceSecondary,
+                                    border = BorderStroke(1.dp, palette.borderSubtle),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.NotificationsActive,
+                                            contentDescription = null,
+                                            tint = palette.goGreen,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Get notified when reviewed?",
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.textPrimary,
+                                            )
+                                            Text(
+                                                text = "Know when it's approved, merged, or removed.",
+                                                fontSize = 12.sp,
+                                                color = palette.textSecondary,
+                                            )
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                                    !PushNotificationManager.hasNotificationPermission(context)
+                                                ) {
+                                                    submissionPushPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                                } else {
+                                                    isUpdatingPush = true
+                                                    scope.launch {
+                                                        PushNotificationManager.setSubmissionUpdatesEnabled(context, container, true)
+                                                        isUpdatingPush = false
+                                                    }
+                                                }
+                                            },
+                                            enabled = !isUpdatingPush && !isSubmitting,
+                                            shape = CircleShape,
+                                            color = palette.goGreen,
+                                        ) {
+                                            Text(
+                                                text = if (isUpdatingPush) "Saving..." else "Notify Me",
+                                                color = palette.onPrimary,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         } else {
                             Text(
@@ -1360,6 +1469,8 @@ fun SubmitMarkerView(
                         TextButton(
                             onClick = {
                                 cancelConfirmVisible = false
+                                locationRequestSeq++
+                                photoManager.discardSession()
                                 onCancel()
                             },
                         ) {
@@ -1374,7 +1485,11 @@ fun SubmitMarkerView(
         } else {
             ConfirmDialog(
                 message = "Are you sure you want to cancel this submission?",
-                onConfirm = onCancel,
+                onConfirm = {
+                    locationRequestSeq++
+                    photoManager.discardSession()
+                    onCancel()
+                },
                 onDismiss = { cancelConfirmVisible = false },
             )
         }

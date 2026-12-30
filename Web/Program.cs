@@ -46,6 +46,7 @@ builder.Services.AddScoped<MarkersService>();
 builder.Services.AddSingleton<QueueService>();
 builder.Services.AddScoped<ModerationService>();
 builder.Services.AddScoped<PushTokenService>();
+builder.Services.AddScoped<SubmissionOutcomeService>();
 
 builder.Services.AddScoped<GetMarkerByIdRequestHandler>();
 builder.Services.AddScoped<GetMarkerCountQueryHandler>();

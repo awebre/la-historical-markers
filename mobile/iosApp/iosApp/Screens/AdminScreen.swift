@@ -14,6 +14,7 @@ struct AdminScreen: View {
     @State private var isSubmitting = false
     @State private var isDeleting = false
     @State private var showDeleteConfirm = false
+    @State private var showDeleteReasonSheet = false
     @State private var error = ""
 
     @State private var name = ""
@@ -557,7 +558,11 @@ struct AdminScreen: View {
                                         fullWidth: true,
                                         disabled: isSubmitting || isDeleting || isLoading
                                     ) {
-                                        showDeleteConfirm = true
+                                        if marker.hasSubmitter {
+                                            showDeleteReasonSheet = true
+                                        } else {
+                                            showDeleteConfirm = true
+                                        }
                                     }
                                 }
                             }
@@ -629,11 +634,26 @@ struct AdminScreen: View {
         }
         .alert("Delete Marker?", isPresented: $showDeleteConfirm) {
             Button("Delete", role: .destructive) {
-                Task { await deleteMarker() }
+                Task { await deleteMarker(reason: nil) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This will permanently remove \"\(name.isEmpty ? "this marker" : name)\" (#\(destination.markerId)) and cannot be undone.")
+        }
+        .sheet(isPresented: $showDeleteReasonSheet) {
+            DeleteMarkerReasonSheet(
+                markerId: destination.markerId,
+                markerName: name.isEmpty ? "this marker" : name,
+                submitterDisplayName: marker?.submittedByDisplayName,
+                onConfirmDelete: { reason in
+                    showDeleteReasonSheet = false
+                    Task { await deleteMarker(reason: reason) }
+                },
+                onCancel: {
+                    showDeleteReasonSheet = false
+                }
+            )
+            .presentationDetents([.medium])
         }
     }
 
@@ -641,7 +661,12 @@ struct AdminScreen: View {
         isLoading = true
         error = ""
         do {
-            let loaded = try await appState.container.api.getMarkerById(id: destination.markerId)
+            let loaded: MarkerDto
+            if destination.isModeratorSession {
+                loaded = try await appState.container.moderationApi.getMarkerById(markerId: destination.markerId)
+            } else {
+                loaded = try await appState.container.api.getMarkerById(id: destination.markerId)
+            }
             marker = loaded
             name = loaded.name
             descriptionText = loaded.description_
@@ -713,14 +738,17 @@ struct AdminScreen: View {
         }
     }
 
-    private func deleteMarker() async {
+    private func deleteMarker(reason: String? = nil) async {
         guard destination.isModeratorSession else { return }
         error = ""
         isDeleting = true
         defer { isDeleting = false }
 
         do {
-            try await appState.container.moderationApi.deleteMarker(markerId: destination.markerId)
+            try await appState.container.moderationApi.deleteMarker(
+                markerId: destination.markerId,
+                reason: reason
+            )
             appState.showToast("Marker deleted.")
             onMarkerMutated?()
             onDismiss()
@@ -1104,88 +1132,12 @@ struct AdminScreen: View {
                     .buttonStyle(.plain)
 
                     if isExpanded {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if !photoUrls.isEmpty {
-                                PhotoCarousel(photoUrls: photoUrls, height: 150)
-                            }
-                            Text(candidate.marker.description_)
-                                .font(.system(size: 12.5))
-                                .foregroundColor(LahmColors.textPrimary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(9)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                            if OnDeviceIntelligence.isOnDeviceLlmAvailable && verdict == nil {
-                                Button {
-                                    Task { await runOnDeviceDuplicateJudge(for: candidate) }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        if isJudging {
-                                            ProgressView().scaleEffect(0.75).tint(LahmColors.primary)
-                                        } else {
-                                            Image(systemName: "sparkles")
-                                                .font(.system(size: 12, weight: .semibold))
-                                        }
-                                        Text(isJudging ? "Checking on-device..." : "Compare with On-Device AI")
-                                            .font(.system(size: 12, weight: .semibold))
-                                    }
-                                    .foregroundColor(LahmColors.primary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(LahmColors.accent.opacity(0.22), in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(isJudging)
-                            }
-
-                            if destination.isModeratorSession, let currentMarker = marker {
-                                HStack(spacing: 8) {
-                                    Button {
-                                        let draft = MarkerDto(
-                                            id: currentMarker.id,
-                                            name: name,
-                                            description: descriptionText,
-                                            latitude: latitude,
-                                            longitude: longitude,
-                                            imageFileName: currentMarker.imageFileName,
-                                            isApproved: isApproved,
-                                            createdTimestamp: currentMarker.createdTimestamp,
-                                            distance: currentMarker.distance,
-                                            type: markerType,
-                                            photos: currentMarker.photos
-                                        )
-                                        mergingDestination = MergeDestination(first: candidate.marker, second: draft)
-                                    } label: {
-                                        Label("Merge", systemImage: "arrow.triangle.merge")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundColor(LahmColors.onPrimary)
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 7)
-                                            .background(LahmColors.primary, in: Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(isDismissingDuplicates || isSubmitting || isDeleting)
-                                    .accessibilityIdentifier(TestIds.shared.DUPLICATE_MERGE_BUTTON)
-
-                                    Button {
-                                        Task { await dismissDuplicateCandidates([candidate.marker.id]) }
-                                    } label: {
-                                        Label("Not Duplicate", systemImage: "hand.thumbsup")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundColor(LahmColors.textSecondary)
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 7)
-                                            .background(LahmColors.surfaceSecondary, in: Capsule())
-                                            .overlay(Capsule().strokeBorder(LahmColors.separator, lineWidth: 1))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(isDismissingDuplicates || isSubmitting || isDeleting)
-                                    .accessibilityIdentifier(TestIds.shared.DUPLICATE_NOT_DUPLICATES_BUTTON)
-                                }
-                            }
-                        }
-                        .padding(.top, 2)
+                        duplicateCandidateExpandedContent(
+                            candidate: candidate,
+                            photoUrls: photoUrls,
+                            verdict: verdict,
+                            isJudging: isJudging
+                        )
                     }
                 }
                 .padding(10)
@@ -1227,6 +1179,105 @@ struct AdminScreen: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(TestIds.shared.ADMIN_DUPLICATE_CARD)
+    }
+
+    private func makeDraftMarker(from currentMarker: MarkerDto) -> MarkerDto {
+        MarkerDto(
+            id: currentMarker.id,
+            name: name,
+            description: descriptionText,
+            latitude: latitude,
+            longitude: longitude,
+            imageFileName: currentMarker.imageFileName,
+            isApproved: isApproved,
+            createdTimestamp: currentMarker.createdTimestamp,
+            distance: currentMarker.distance,
+            type: markerType,
+            hasSubmitter: currentMarker.hasSubmitter,
+            submittedByDisplayName: currentMarker.submittedByDisplayName,
+            photos: currentMarker.photos
+        )
+    }
+
+    @ViewBuilder
+    private func duplicateCandidateExpandedContent(
+        candidate: DuplicateCandidate,
+        photoUrls: [String],
+        verdict: SemanticDuplicateVerdict?,
+        isJudging: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !photoUrls.isEmpty {
+                PhotoCarousel(photoUrls: photoUrls, height: 150)
+            }
+            Text(candidate.marker.description_)
+                .font(.system(size: 12.5))
+                .foregroundColor(LahmColors.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            if OnDeviceIntelligence.isOnDeviceLlmAvailable && verdict == nil {
+                Button {
+                    Task { await runOnDeviceDuplicateJudge(for: candidate) }
+                } label: {
+                    HStack(spacing: 6) {
+                        if isJudging {
+                            ProgressView().scaleEffect(0.75).tint(LahmColors.primary)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        Text(isJudging ? "Checking on-device..." : "Compare with On-Device AI")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundColor(LahmColors.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(LahmColors.accent.opacity(0.22), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(isJudging)
+            }
+
+            if destination.isModeratorSession, let currentMarker = marker {
+                HStack(spacing: 8) {
+                    Button {
+                        mergingDestination = MergeDestination(
+                            first: candidate.marker,
+                            second: makeDraftMarker(from: currentMarker)
+                        )
+                    } label: {
+                        Label("Merge", systemImage: "arrow.triangle.merge")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(LahmColors.onPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(LahmColors.primary, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isDismissingDuplicates || isSubmitting || isDeleting)
+                    .accessibilityIdentifier(TestIds.shared.DUPLICATE_MERGE_BUTTON)
+
+                    Button {
+                        Task { await dismissDuplicateCandidates([candidate.marker.id]) }
+                    } label: {
+                        Label("Not Duplicate", systemImage: "hand.thumbsup")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(LahmColors.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(LahmColors.surfaceSecondary, in: Capsule())
+                            .overlay(Capsule().strokeBorder(LahmColors.separator, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isDismissingDuplicates || isSubmitting || isDeleting)
+                    .accessibilityIdentifier(TestIds.shared.DUPLICATE_NOT_DUPLICATES_BUTTON)
+                }
+            }
+        }
+        .padding(.top, 2)
     }
 
     private func confidenceColor(_ confidence: DuplicateConfidence) -> Color {
@@ -1395,5 +1446,105 @@ struct AdminScreen: View {
               let url = URL(string: "https://www.google.com/search?q=\(encoded)")
         else { return }
         UIApplication.shared.open(url)
+    }
+}
+
+struct DeleteMarkerReasonSheet: View {
+    let markerId: Int32
+    let markerName: String
+    let submitterDisplayName: String?
+    let onConfirmDelete: (String?) -> Void
+    let onCancel: () -> Void
+
+    @State private var reasonText = ""
+
+    private let quickReasons = [
+        "Duplicate of an existing marker",
+        "Not a historical marker",
+        "Photo is unreadable or missing"
+    ]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("This will permanently remove \"\(markerName)\" (#\(markerId)).")
+                        .font(.system(size: 14.5))
+                        .foregroundColor(LahmColors.textPrimary)
+
+                    let submitterLabel: String = {
+                        let trimmed = (submitterDisplayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        return trimmed.isEmpty ? "the submitter" : trimmed
+                    }()
+
+                    Text("Leave an optional note for \(submitterLabel) — it will appear under their Authored submissions.")
+                        .font(.system(size: 13))
+                        .foregroundColor(LahmColors.textSecondary)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(quickReasons, id: \.self) { chip in
+                                Button {
+                                    reasonText = chip
+                                } label: {
+                                    Text(chip)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(reasonText == chip ? LahmColors.onPrimary : LahmColors.primary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            reasonText == chip ? LahmColors.primary : LahmColors.surfaceSecondary,
+                                            in: Capsule()
+                                        )
+                                        .overlay(
+                                            Capsule().strokeBorder(LahmColors.separator, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Note for submitter (optional):")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(LahmColors.textSecondary)
+
+                        TextField("e.g. Already mapped nearby", text: $reasonText, axis: .vertical)
+                            .lineLimit(2...4)
+                            .font(.system(size: 14.5))
+                            .foregroundColor(LahmColors.textPrimary)
+                            .padding(12)
+                            .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(LahmColors.separator, lineWidth: 1)
+                            )
+                    }
+
+                    LahmButton(
+                        title: "Delete Marker",
+                        color: LahmColors.alert,
+                        style: .solid,
+                        foregroundColor: LahmColors.lightText,
+                        systemImage: "trash",
+                        fullWidth: true
+                    ) {
+                        let trimmed = reasonText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        onConfirmDelete(trimmed.isEmpty ? nil : trimmed)
+                    }
+                    .padding(.top, 4)
+                }
+                .padding(18)
+            }
+            .background(LahmColors.mediumBackground.ignoresSafeArea())
+            .navigationTitle("Delete Marker?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onCancel)
+                }
+            }
+        }
     }
 }

@@ -103,6 +103,8 @@ struct ModerationDashboardView: View {
     @State private var judgingPairKeys: Set<String> = []
     @State private var busyPairKeys: Set<String> = []
     @State private var duplicateMarkerToDelete: MarkerDto? = nil
+    @State private var pendingMarkerToDeleteWithReason: MarkerDto? = nil
+    @State private var duplicateMarkerToDeleteWithReason: MarkerDto? = nil
     @State private var mergingDestination: MergeDestination? = nil
 
     init(
@@ -264,14 +266,14 @@ struct ModerationDashboardView: View {
         .alert(
             "Delete Duplicate Marker?",
             isPresented: Binding(
-                get: { duplicateMarkerToDelete != nil },
+                get: { duplicateMarkerToDelete != nil && duplicateMarkerToDelete?.hasSubmitter != true },
                 set: { if !$0 { duplicateMarkerToDelete = nil } }
             )
         ) {
             Button("Delete", role: .destructive) {
                 if let target = duplicateMarkerToDelete {
                     duplicateMarkerToDelete = nil
-                    Task { await deleteDuplicateMarker(target) }
+                    Task { await deleteDuplicateMarker(target, reason: nil) }
                 }
             }
             Button("Cancel", role: .cancel) {
@@ -279,6 +281,57 @@ struct ModerationDashboardView: View {
             }
         } message: {
             Text("Permanently remove \"\(duplicateMarkerToDelete?.name ?? "this marker")\" (#\(duplicateMarkerToDelete?.id ?? 0))? This cannot be undone.")
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { duplicateMarkerToDelete?.hasSubmitter == true || duplicateMarkerToDeleteWithReason != nil },
+                set: {
+                    if !$0 {
+                        duplicateMarkerToDelete = nil
+                        duplicateMarkerToDeleteWithReason = nil
+                    }
+                }
+            )
+        ) {
+            if let target = duplicateMarkerToDeleteWithReason ?? duplicateMarkerToDelete {
+                DeleteMarkerReasonSheet(
+                    markerId: target.id,
+                    markerName: target.name.isEmpty ? "Marker #\(target.id)" : target.name,
+                    submitterDisplayName: target.submittedByDisplayName,
+                    onConfirmDelete: { reason in
+                        duplicateMarkerToDelete = nil
+                        duplicateMarkerToDeleteWithReason = nil
+                        Task { await deleteDuplicateMarker(target, reason: reason) }
+                    },
+                    onCancel: {
+                        duplicateMarkerToDelete = nil
+                        duplicateMarkerToDeleteWithReason = nil
+                    }
+                )
+                .presentationDetents([.medium])
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { pendingMarkerToDeleteWithReason != nil },
+                set: { if !$0 { pendingMarkerToDeleteWithReason = nil } }
+            )
+        ) {
+            if let target = pendingMarkerToDeleteWithReason {
+                DeleteMarkerReasonSheet(
+                    markerId: target.id,
+                    markerName: target.name.isEmpty ? "Marker #\(target.id)" : target.name,
+                    submitterDisplayName: target.submittedByDisplayName,
+                    onConfirmDelete: { reason in
+                        pendingMarkerToDeleteWithReason = nil
+                        Task { await deletePendingMarker(target, reason: reason) }
+                    },
+                    onCancel: {
+                        pendingMarkerToDeleteWithReason = nil
+                    }
+                )
+                .presentationDetents([.medium])
+            }
         }
     }
 
@@ -431,9 +484,13 @@ struct ModerationDashboardView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    .swipeActions(edge: .trailing, allowsFullSwipe: !marker.hasSubmitter) {
                         Button(role: .destructive) {
-                            Task { await deletePendingMarker(marker) }
+                            if marker.hasSubmitter {
+                                pendingMarkerToDeleteWithReason = marker
+                            } else {
+                                Task { await deletePendingMarker(marker, reason: nil) }
+                            }
                         } label: {
                             Label("Delete", systemImage: "trash")
                         }
@@ -1556,10 +1613,10 @@ struct ModerationDashboardView: View {
         }
     }
 
-    private func deleteDuplicateMarker(_ marker: MarkerDto) async {
+    private func deleteDuplicateMarker(_ marker: MarkerDto, reason: String? = nil) async {
         duplicatesError = ""
         do {
-            try await appState.container.moderationApi.deleteMarker(markerId: marker.id)
+            try await appState.container.moderationApi.deleteMarker(markerId: marker.id, reason: reason)
             appState.showToast("Deleted \"\(marker.name)\".")
             await loadDuplicates()
         } catch {
@@ -1580,7 +1637,7 @@ struct ModerationDashboardView: View {
         }
     }
 
-    private func deletePendingMarker(_ marker: MarkerDto) async {
+    private func deletePendingMarker(_ marker: MarkerDto, reason: String? = nil) async {
         pendingError = ""
         let originalIndex = pendingMarkers.firstIndex(where: { $0.id == marker.id })
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
@@ -1589,7 +1646,7 @@ struct ModerationDashboardView: View {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
 
         do {
-            try await appState.container.moderationApi.deleteMarker(markerId: marker.id)
+            try await appState.container.moderationApi.deleteMarker(markerId: marker.id, reason: reason)
             let label = marker.name.trimmingCharacters(in: .whitespacesAndNewlines)
             appState.showToast("Deleted \"\(label.isEmpty ? "Marker #\(marker.id)" : label)\".")
         } catch {

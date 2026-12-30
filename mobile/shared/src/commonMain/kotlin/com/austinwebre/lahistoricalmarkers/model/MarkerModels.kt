@@ -74,6 +74,8 @@ data class MarkerDto(
     val createdTimestamp: String = "",
     val distance: Double = 0.0,
     val type: MarkerType = MarkerType.OFFICIAL,
+    val hasSubmitter: Boolean = false,
+    val submittedByDisplayName: String? = null,
     val photos: List<MarkerPhotoDto> = emptyList(),
 ) {
     fun displayPhotoUrls(photosBaseUrl: String): List<String> {

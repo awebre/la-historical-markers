@@ -209,7 +209,13 @@ fun AdminScreen(
         ocrResult = null
         ocrError = ""
         ocrCleanedWithAi = false
-        runCatching { container.api.getMarkerById(markerId) }
+        runCatching {
+            if (isModeratorMode) {
+                container.moderationApi.getMarkerById(markerId)
+            } else {
+                container.api.getMarkerById(markerId)
+            }
+        }
             .onSuccess { fetched ->
                 markerDto = fetched
                 originalLocation = UserLocationDto(fetched.latitude, fetched.longitude)
@@ -337,13 +343,13 @@ fun AdminScreen(
         }
     }
 
-    fun deleteMarker() {
+    fun deleteMarker(reason: String? = null) {
         val current = markerDto ?: return
         scope.launch {
             error = ""
             deleting = true
             val result = runCatching {
-                container.moderationApi.deleteMarker(current.id)
+                container.moderationApi.deleteMarker(current.id, reason = reason)
             }
             deleting = false
             result
@@ -1238,14 +1244,124 @@ fun AdminScreen(
             )
 
             if (showDeleteConfirm && markerDto != null) {
-                ConfirmDialog(
-                    message = "Delete \"${markerDto?.name?.ifBlank { "this marker" }}\" (#${markerDto?.id})? This action cannot be undone.",
-                    onConfirm = { deleteMarker() },
-                    onDismiss = { showDeleteConfirm = false },
-                )
+                val target = markerDto!!
+                if (target.hasSubmitter) {
+                    DeleteMarkerReasonDialog(
+                        markerId = target.id,
+                        markerName = target.name.ifBlank { "this marker" },
+                        submitterDisplayName = target.submittedByDisplayName,
+                        onConfirmDelete = { reason ->
+                            showDeleteConfirm = false
+                            deleteMarker(reason)
+                        },
+                        onDismiss = { showDeleteConfirm = false },
+                    )
+                } else {
+                    ConfirmDialog(
+                        message = "Delete \"${target.name.ifBlank { "this marker" }}\" (#${target.id})? This action cannot be undone.",
+                        onConfirm = { deleteMarker(null) },
+                        onDismiss = { showDeleteConfirm = false },
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+fun DeleteMarkerReasonDialog(
+    markerId: Int,
+    markerName: String,
+    submitterDisplayName: String?,
+    onConfirmDelete: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = lahmPalette
+    var reasonText by remember { mutableStateOf("") }
+    val quickReasons = remember {
+        listOf(
+            "Duplicate of an existing marker",
+            "Not a historical marker",
+            "Photo is unreadable or missing",
+        )
+    }
+    val submitterLabel = submitterDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: "the submitter"
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        titleContentColor = palette.textPrimary,
+        textContentColor = palette.textSecondary,
+        title = {
+            Text(
+                text = "Delete Marker?",
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Permanently remove \"$markerName\" (#$markerId)?",
+                    color = palette.textPrimary,
+                    fontSize = 14.sp,
+                )
+                Text(
+                    text = "Leave an optional note for $submitterLabel — it will appear under their Authored submissions.",
+                    fontSize = 12.5.sp,
+                    color = palette.textSecondary,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    quickReasons.forEach { chip ->
+                        val selected = reasonText == chip
+                        Surface(
+                            onClick = { reasonText = chip },
+                            shape = CircleShape,
+                            color = if (selected) palette.primary else palette.surfaceSecondary,
+                            border = BorderStroke(1.dp, palette.borderSubtle),
+                        ) {
+                            Text(
+                                text = chip,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) palette.onPrimary else palette.primary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+                androidx.compose.material3.OutlinedTextField(
+                    value = reasonText,
+                    onValueChange = { reasonText = it },
+                    label = { Text("Note for submitter (optional)") },
+                    placeholder = { Text("e.g. Already mapped nearby") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(
+                onClick = {
+                    val trimmed = reasonText.trim().ifBlank { null }
+                    onConfirmDelete(trimmed)
+                },
+            ) {
+                Text("Delete Marker", color = palette.alert, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                Text("Cancel", color = palette.textSecondary)
+            }
+        },
+    )
 }
 
 @Composable

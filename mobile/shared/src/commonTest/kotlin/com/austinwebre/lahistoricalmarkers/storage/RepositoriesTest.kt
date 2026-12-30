@@ -1,9 +1,11 @@
 package com.austinwebre.lahistoricalmarkers.storage
 
+import com.austinwebre.lahistoricalmarkers.model.AuthoredSubmissionsResponse
 import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerType
 import com.austinwebre.lahistoricalmarkers.model.SavedMarker
 import com.austinwebre.lahistoricalmarkers.model.SavedMarkerCategory
+import com.austinwebre.lahistoricalmarkers.model.SubmissionOutcomeDto
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -151,5 +153,87 @@ class RepositoriesTest {
 
         assertEquals(mapOf(50 to true, 51 to false), repo.authoredApprovalStatus.value)
         assertEquals("Visited Elsewhere", repo.findById(99)?.name)
+    }
+
+    @Test
+    fun syncAuthoredSubmissionsUpdatesOutcomesPrunesResolvedLocalMarkersAndDismisses() {
+        val store = InMemoryKeyValueStore()
+        val repo = SavedMarkersRepository(store)
+
+        // Local authored-only marker that gets removed by a moderator
+        repo.addMarker(
+            SavedMarker(
+                id = 70,
+                name = "Duplicate Submission",
+                type = MarkerType.OFFICIAL,
+                latitude = 30.45,
+                longitude = -91.18,
+                categories = listOf(SavedMarkerCategory.AUTHORED),
+            ),
+        )
+        // Local marker that is both Authored and Visited, later merged into another marker
+        repo.addMarker(
+            SavedMarker(
+                id = 71,
+                name = "Merged Submission",
+                type = MarkerType.OTHER,
+                latitude = 29.95,
+                longitude = -90.06,
+                categories = listOf(SavedMarkerCategory.AUTHORED, SavedMarkerCategory.VISITED),
+            ),
+        )
+
+        val response = AuthoredSubmissionsResponse(
+            markers = listOf(
+                MarkerDto(
+                    id = 72,
+                    name = "Approved Live Marker",
+                    description = "Verified sign",
+                    latitude = 30.22,
+                    longitude = -92.02,
+                    isApproved = true,
+                    type = MarkerType.OFFICIAL,
+                ),
+            ),
+            outcomes = listOf(
+                SubmissionOutcomeDto(
+                    id = 1001L,
+                    originalMarkerId = 70,
+                    markerName = "Duplicate Submission",
+                    outcome = "removed",
+                    moderatorNote = "Duplicate of an existing marker",
+                    createdAt = "2026-12-29T18:00:00Z",
+                ),
+                SubmissionOutcomeDto(
+                    id = 1002L,
+                    originalMarkerId = 71,
+                    markerName = "Merged Submission",
+                    outcome = "merged",
+                    targetMarkerId = 88,
+                    targetMarkerName = "Existing Marker",
+                    createdAt = "2026-12-29T18:05:00Z",
+                ),
+            ),
+        )
+
+        repo.syncAuthoredSubmissions(response)
+
+        // Both resolved markers are pruned from local saved list so no dead rows remain beside outcome cards
+        assertNull(repo.findById(70))
+        assertNull(repo.findById(71))
+        assertEquals("Approved Live Marker", repo.findById(72)?.name)
+        assertEquals(mapOf(72 to true), repo.authoredApprovalStatus.value)
+        assertEquals(2, repo.submissionOutcomes.value.size)
+
+        // Outcomes persist across reloads
+        val reloaded = SavedMarkersRepository(store)
+        assertEquals(2, reloaded.submissionOutcomes.value.size)
+        assertEquals("Duplicate of an existing marker", reloaded.submissionOutcomes.value.first().moderatorNote)
+
+        // Dismissing removes locally and persists
+        repo.removeLocalOutcome(1001L)
+        assertEquals(listOf(1002L), repo.submissionOutcomes.value.map { it.id })
+        val afterDismiss = SavedMarkersRepository(store)
+        assertEquals(listOf(1002L), afterDismiss.submissionOutcomes.value.map { it.id })
     }
 }

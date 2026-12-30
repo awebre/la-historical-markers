@@ -400,13 +400,14 @@ private fun PendingMarkersTab(
     var isLoading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var markers by remember { mutableStateOf<List<MarkerDto>>(emptyList()) }
+    var pendingMarkerToDeleteWithReason by remember { mutableStateOf<MarkerDto?>(null) }
 
-    fun deletePendingMarker(marker: MarkerDto) {
+    fun deletePendingMarker(marker: MarkerDto, reason: String? = null) {
         val originalIndex = markers.indexOfFirst { it.id == marker.id }
         markers = markers.filterNot { it.id == marker.id }
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         scope.launch {
-            runCatching { container.moderationApi.deleteMarker(marker.id) }
+            runCatching { container.moderationApi.deleteMarker(marker.id, reason = reason) }
                 .onSuccess {
                     val label = marker.name.trim().ifBlank { "Marker #${marker.id}" }
                     onToast("Deleted \"$label\".")
@@ -461,8 +462,13 @@ private fun PendingMarkersTab(
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = { value ->
                         if (value == SwipeToDismissBoxValue.EndToStart) {
-                            deletePendingMarker(marker)
-                            true
+                            if (marker.hasSubmitter) {
+                                pendingMarkerToDeleteWithReason = marker
+                                false
+                            } else {
+                                deletePendingMarker(marker, null)
+                                true
+                            }
                         } else {
                             false
                         }
@@ -614,6 +620,19 @@ private fun PendingMarkersTab(
                 }
             }
         }
+    }
+
+    pendingMarkerToDeleteWithReason?.let { target ->
+        DeleteMarkerReasonDialog(
+            markerId = target.id,
+            markerName = target.name.ifBlank { "Untitled Marker #${target.id}" },
+            submitterDisplayName = target.submittedByDisplayName,
+            onConfirmDelete = { reason ->
+                pendingMarkerToDeleteWithReason = null
+                deletePendingMarker(target, reason)
+            },
+            onDismiss = { pendingMarkerToDeleteWithReason = null },
+        )
     }
 }
 
@@ -2164,23 +2183,46 @@ private fun DuplicatesTab(
     }
 
     markerToDelete?.let { target ->
-        ConfirmDialog(
-            message = "Delete \"${target.name.ifBlank { "Marker #${target.id}" }}\" (#${target.id})? This action cannot be undone.",
-            onConfirm = {
-                scope.launch {
-                    runCatching { container.moderationApi.deleteMarker(target.id) }
-                        .onSuccess {
-                            onToast("Deleted \"${target.name.ifBlank { "Marker #${target.id}" }}\".")
-                            onRequestRefresh()
-                            localRefresh++
-                        }
-                        .onFailure { t ->
-                            onToast(t.message ?: "Failed to delete marker.")
-                        }
-                }
-            },
-            onDismiss = { markerToDelete = null },
-        )
+        if (target.hasSubmitter) {
+            DeleteMarkerReasonDialog(
+                markerId = target.id,
+                markerName = target.name.ifBlank { "Marker #${target.id}" },
+                submitterDisplayName = target.submittedByDisplayName,
+                onConfirmDelete = { reason ->
+                    markerToDelete = null
+                    scope.launch {
+                        runCatching { container.moderationApi.deleteMarker(target.id, reason = reason) }
+                            .onSuccess {
+                                onToast("Deleted \"${target.name.ifBlank { "Marker #${target.id}" }}\".")
+                                onRequestRefresh()
+                                localRefresh++
+                            }
+                            .onFailure { t ->
+                                onToast(t.message ?: "Failed to delete marker.")
+                            }
+                    }
+                },
+                onDismiss = { markerToDelete = null },
+            )
+        } else {
+            ConfirmDialog(
+                message = "Delete \"${target.name.ifBlank { "Marker #${target.id}" }}\" (#${target.id})? This action cannot be undone.",
+                onConfirm = {
+                    scope.launch {
+                        runCatching { container.moderationApi.deleteMarker(target.id, reason = null) }
+                            .onSuccess {
+                                onToast("Deleted \"${target.name.ifBlank { "Marker #${target.id}" }}\".")
+                                onRequestRefresh()
+                                localRefresh++
+                            }
+                            .onFailure { t ->
+                                onToast(t.message ?: "Failed to delete marker.")
+                            }
+                    }
+                },
+                onDismiss = { markerToDelete = null },
+            )
+        }
     }
 }
 

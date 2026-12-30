@@ -45,6 +45,7 @@ public sealed class PushTokenService : BaseSqlService
         var notifyPending = request.NotifyPendingMarkers ?? true;
         var notifyReports = request.NotifyReports ?? true;
         var notifyFeedback = request.NotifyFeedback ?? true;
+        var notifySubmissionUpdates = request.NotifySubmissionUpdates ?? true;
 
         await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
@@ -61,6 +62,7 @@ public sealed class PushTokenService : BaseSqlService
                     [NotifyPendingMarkers] = @notifyPending,
                     [NotifyReports] = @notifyReports,
                     [NotifyFeedback] = @notifyFeedback,
+                    [NotifySubmissionUpdates] = @notifySubmissionUpdates,
                     [UpdatedAt] = SYSUTCDATETIME()
                 WHERE [Token] = @token",
                 new
@@ -71,7 +73,8 @@ public sealed class PushTokenService : BaseSqlService
                     deviceLabel,
                     notifyPending,
                     notifyReports,
-                    notifyFeedback
+                    notifyFeedback,
+                    notifySubmissionUpdates
                 },
                 transaction);
 
@@ -80,9 +83,9 @@ public sealed class PushTokenService : BaseSqlService
                 await connection.ExecuteAsync(
                     @"
                     INSERT INTO [dbo].[DevicePushTokens]
-                        ([Token], [UserId], [Platform], [DeviceLabel], [NotifyPendingMarkers], [NotifyReports], [NotifyFeedback])
+                        ([Token], [UserId], [Platform], [DeviceLabel], [NotifyPendingMarkers], [NotifyReports], [NotifyFeedback], [NotifySubmissionUpdates])
                     VALUES
-                        (@token, @userId, @platform, @deviceLabel, @notifyPending, @notifyReports, @notifyFeedback)",
+                        (@token, @userId, @platform, @deviceLabel, @notifyPending, @notifyReports, @notifyFeedback, @notifySubmissionUpdates)",
                     new
                     {
                         token,
@@ -91,7 +94,8 @@ public sealed class PushTokenService : BaseSqlService
                         deviceLabel,
                         notifyPending,
                         notifyReports,
-                        notifyFeedback
+                        notifyFeedback,
+                        notifySubmissionUpdates
                     },
                     transaction);
             }
@@ -109,7 +113,8 @@ public sealed class PushTokenService : BaseSqlService
             Registered = true,
             NotifyPendingMarkers = notifyPending,
             NotifyReports = notifyReports,
-            NotifyFeedback = notifyFeedback
+            NotifyFeedback = notifyFeedback,
+            NotifySubmissionUpdates = notifySubmissionUpdates
         };
     }
 
@@ -128,7 +133,7 @@ public sealed class PushTokenService : BaseSqlService
         await connection.OpenAsync(cancellationToken);
         var row = await connection.QuerySingleOrDefaultAsync<PushTokenRow>(
             @"
-            SELECT [NotifyPendingMarkers], [NotifyReports], [NotifyFeedback]
+            SELECT [NotifyPendingMarkers], [NotifyReports], [NotifyFeedback], [NotifySubmissionUpdates]
             FROM [dbo].[DevicePushTokens]
             WHERE [Token] = @token AND [UserId] = @userId",
             new { token = clean, userId });
@@ -143,7 +148,8 @@ public sealed class PushTokenService : BaseSqlService
             Registered = true,
             NotifyPendingMarkers = row.NotifyPendingMarkers,
             NotifyReports = row.NotifyReports,
-            NotifyFeedback = row.NotifyFeedback
+            NotifyFeedback = row.NotifyFeedback,
+            NotifySubmissionUpdates = row.NotifySubmissionUpdates
         };
     }
 
@@ -240,10 +246,31 @@ public sealed class PushTokenService : BaseSqlService
         return tokens.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
     }
 
+    public async Task<List<string>> GetActiveUserSubmissionTokensAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = GetConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        var tokens = await connection.QueryAsync<string>(
+            @"
+            SELECT DISTINCT t.[Token]
+            FROM [dbo].[DevicePushTokens] t
+            INNER JOIN [dbo].[Users] u ON u.[Id] = t.[UserId]
+            WHERE t.[UserId] = @userId
+              AND u.[IsActive] = 1
+              AND t.[NotifySubmissionUpdates] = 1",
+            new { userId });
+
+        return tokens.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+    }
+
     internal sealed class PushTokenRow
     {
         public bool NotifyPendingMarkers { get; set; }
         public bool NotifyReports { get; set; }
         public bool NotifyFeedback { get; set; }
+        public bool NotifySubmissionUpdates { get; set; }
     }
 }

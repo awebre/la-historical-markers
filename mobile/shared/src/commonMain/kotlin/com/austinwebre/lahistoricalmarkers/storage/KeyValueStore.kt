@@ -1,8 +1,10 @@
 package com.austinwebre.lahistoricalmarkers.storage
 
+import com.austinwebre.lahistoricalmarkers.model.AuthoredSubmissionsResponse
 import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.model.SavedMarker
 import com.austinwebre.lahistoricalmarkers.model.SavedMarkerCategory
+import com.austinwebre.lahistoricalmarkers.model.SubmissionOutcomeDto
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +59,7 @@ class SavedMarkersRepository(
 ) {
     companion object {
         const val KEY_SAVED_MARKERS = "SAVED_MARKERS"
+        const val KEY_SUBMISSION_OUTCOMES = "SUBMISSION_OUTCOMES"
     }
 
     private val _savedMarkers = MutableStateFlow(loadFromStore())
@@ -64,6 +67,29 @@ class SavedMarkersRepository(
 
     private val _authoredApprovalStatus = MutableStateFlow<Map<Int, Boolean>>(emptyMap())
     val authoredApprovalStatus: StateFlow<Map<Int, Boolean>> = _authoredApprovalStatus.asStateFlow()
+
+    private val _submissionOutcomes = MutableStateFlow(loadOutcomesFromStore())
+    val submissionOutcomes: StateFlow<List<SubmissionOutcomeDto>> = _submissionOutcomes.asStateFlow()
+
+    private fun loadOutcomesFromStore(): List<SubmissionOutcomeDto> {
+        val raw = store.getString(KEY_SUBMISSION_OUTCOMES) ?: return emptyList()
+        return runCatching {
+            val array = json.parseToJsonElement(raw) as? JsonArray ?: return emptyList()
+            array.mapNotNull { element ->
+                if (element !is JsonObject) return@mapNotNull null
+                runCatching { json.decodeFromJsonElement<SubmissionOutcomeDto>(element) }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistOutcomes(outcomes: List<SubmissionOutcomeDto>) {
+        _submissionOutcomes.value = outcomes
+        if (outcomes.isEmpty()) {
+            store.remove(KEY_SUBMISSION_OUTCOMES)
+        } else {
+            store.putString(KEY_SUBMISSION_OUTCOMES, json.encodeToString(outcomes))
+        }
+    }
 
     private fun loadFromStore(): List<SavedMarker> {
         val raw = store.getString(KEY_SAVED_MARKERS) ?: return emptyList()
@@ -153,7 +179,27 @@ class SavedMarkersRepository(
         persist(newlyAdded + updatedExisting)
     }
 
+    fun syncAuthoredSubmissions(response: AuthoredSubmissionsResponse) {
+        persistOutcomes(response.outcomes)
+        syncAuthoredMarkers(response.markers)
+
+        // Prune stale local saved entries for markers that were merged or removed on the server
+        // so the user doesn't see a dead marker next to the Merged/Removed outcome card.
+        val removedOrMergedIds = response.outcomes.map { it.originalMarkerId }.toSet()
+        if (removedOrMergedIds.isNotEmpty()) {
+            val pruned = _savedMarkers.value.filterNot { it.id in removedOrMergedIds }
+            if (pruned.size != _savedMarkers.value.size) {
+                persist(pruned)
+            }
+        }
+    }
+
+    fun removeLocalOutcome(outcomeId: Long) {
+        persistOutcomes(_submissionOutcomes.value.filterNot { it.id == outcomeId })
+    }
+
     fun clearAuthoredApprovalStatus() {
         _authoredApprovalStatus.value = emptyMap()
+        persistOutcomes(emptyList())
     }
 }

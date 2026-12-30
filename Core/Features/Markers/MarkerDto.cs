@@ -25,6 +25,10 @@ public class MarkerDto
 
     public MarkerType Type { get; set; }
 
+    public bool HasSubmitter { get; set; }
+
+    public string? SubmittedByDisplayName { get; set; }
+
     public List<MarkerPhotoDto> Photos { get; set; } = new();
 }
 

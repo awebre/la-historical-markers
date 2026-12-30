@@ -76,6 +76,7 @@ final class PushNotificationManager: ObservableObject {
     static let shared = PushNotificationManager()
 
     @Published private(set) var isEnabled: Bool = false
+    @Published private(set) var submissionUpdatesEnabled: Bool = false
     @Published private(set) var isUpdating: Bool = false
 
     var isFirebaseAvailable: Bool { AppDelegate.isFirebaseConfigured }
@@ -89,6 +90,7 @@ final class PushNotificationManager: ObservableObject {
     func attach(appState: AppState) {
         self.appState = appState
         self.isEnabled = appState.container.pushPreferencesRepository.currentEnabled
+        self.submissionUpdatesEnabled = appState.container.pushPreferencesRepository.currentSubmissionUpdatesEnabled
         self.latestToken = appState.container.pushPreferencesRepository.getLastRegisteredToken()
 
         flushPendingTapIfPossible()
@@ -98,11 +100,15 @@ final class PushNotificationManager: ObservableObject {
         }
     }
 
-    func syncIfEligible() async {
-        guard let appState else { return }
+    private func isAnyEnabled(for appState: AppState) -> Bool {
         let user = appState.authSession.user
         let isModerator = appState.authSession.isSignedIn && (user?.isModerator == true || user?.isAdmin == true)
-        guard isModerator, isEnabled, isFirebaseAvailable else { return }
+        return (isModerator && isEnabled) || (appState.authSession.isSignedIn && submissionUpdatesEnabled)
+    }
+
+    func syncIfEligible() async {
+        guard let appState else { return }
+        guard appState.authSession.isSignedIn, isAnyEnabled(for: appState), isFirebaseAvailable else { return }
 
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
@@ -117,16 +123,49 @@ final class PushNotificationManager: ObservableObject {
     }
 
     func setModeratorAlertsEnabled(_ enabled: Bool) async {
+        await updatePreference(
+            appState: appState,
+            newModeratorEnabled: enabled,
+            newSubmissionEnabled: submissionUpdatesEnabled,
+            enabledToast: "Moderation alerts enabled.",
+            disabledToast: "Moderation alerts turned off."
+        )
+    }
+
+    func setSubmissionUpdatesEnabled(_ enabled: Bool) async {
+        await updatePreference(
+            appState: appState,
+            newModeratorEnabled: isEnabled,
+            newSubmissionEnabled: enabled,
+            enabledToast: "Submission update alerts enabled.",
+            disabledToast: "Submission update alerts turned off."
+        )
+    }
+
+    private func updatePreference(
+        appState: AppState?,
+        newModeratorEnabled: Bool,
+        newSubmissionEnabled: Bool,
+        enabledToast: String,
+        disabledToast: String
+    ) async {
         guard let appState else { return }
         guard !isUpdating else { return }
 
         isUpdating = true
         defer { isUpdating = false }
 
-        if enabled {
+        let user = appState.authSession.user
+        let isModerator = appState.authSession.isSignedIn && (user?.isModerator == true || user?.isAdmin == true)
+        let effectiveMod = isModerator && newModeratorEnabled
+        let wantsAny = effectiveMod || newSubmissionEnabled
+
+        if wantsAny {
             guard isFirebaseAvailable else {
                 isEnabled = false
+                submissionUpdatesEnabled = false
                 appState.container.pushPreferencesRepository.setEnabled(enabled: false)
+                appState.container.pushPreferencesRepository.setSubmissionUpdatesEnabled(enabled: false)
                 appState.showToast("Push notifications aren't configured in this build yet.")
                 return
             }
@@ -137,32 +176,34 @@ final class PushNotificationManager: ObservableObject {
                 )
                 guard granted else {
                     isEnabled = false
+                    submissionUpdatesEnabled = false
                     appState.container.pushPreferencesRepository.setEnabled(enabled: false)
+                    appState.container.pushPreferencesRepository.setSubmissionUpdatesEnabled(enabled: false)
                     appState.showToast("Enable notifications for LAHM in iOS Settings.")
                     return
                 }
             } catch {
-                isEnabled = false
-                appState.container.pushPreferencesRepository.setEnabled(enabled: false)
                 appState.showToast("Could not request notification permission.")
                 return
             }
 
-            isEnabled = true
-            appState.container.pushPreferencesRepository.setEnabled(enabled: true)
+            let turningOn = (newModeratorEnabled && !isEnabled) || (newSubmissionEnabled && !submissionUpdatesEnabled)
+            isEnabled = newModeratorEnabled
+            submissionUpdatesEnabled = newSubmissionEnabled
+            appState.container.pushPreferencesRepository.setEnabled(enabled: newModeratorEnabled)
+            appState.container.pushPreferencesRepository.setSubmissionUpdatesEnabled(enabled: newSubmissionEnabled)
             Messaging.messaging().isAutoInitEnabled = true
             UIApplication.shared.registerForRemoteNotifications()
 
             if let token = try? await Messaging.messaging().token(), !token.isEmpty {
                 let ok = await registerTokenWithBackend(token, appState: appState)
                 if ok {
-                    appState.showToast("Moderation alerts enabled.")
+                    appState.showToast(turningOn ? enabledToast : disabledToast)
                 } else {
-                    appState.showToast("Enabled locally — will finish syncing shortly.")
+                    appState.showToast("Saved locally — will finish syncing shortly.")
                 }
             } else {
-                // APNs token may still be arriving; didReceiveRegistrationToken will complete sync.
-                appState.showToast("Moderation alerts enabled.")
+                appState.showToast(turningOn ? enabledToast : disabledToast)
             }
         } else {
             let tokenToRemove = latestToken ?? appState.container.pushPreferencesRepository.getLastRegisteredToken()
@@ -176,7 +217,8 @@ final class PushNotificationManager: ObservableObject {
             latestToken = nil
             appState.container.pushPreferencesRepository.clearRegistration()
             isEnabled = false
-            appState.showToast("Moderation alerts turned off.")
+            submissionUpdatesEnabled = false
+            appState.showToast(disabledToast)
         }
     }
 
@@ -193,19 +235,17 @@ final class PushNotificationManager: ObservableObject {
         latestToken = nil
         appState.container.pushPreferencesRepository.clearRegistration()
         isEnabled = false
+        submissionUpdatesEnabled = false
     }
 
     func handleRefreshedToken(_ token: String) async {
         latestToken = token
         guard let appState else { return }
-        let user = appState.authSession.user
-        let isModerator = appState.authSession.isSignedIn && (user?.isModerator == true || user?.isAdmin == true)
-        guard isModerator, isEnabled else { return }
+        guard isAnyEnabled(for: appState) else { return }
         _ = await registerTokenWithBackend(token, appState: appState)
     }
 
     func handleRemoteRegistrationError(_ error: Error) {
-        // Simulator and restricted profiles do not issue APNs tokens; keep silent unless debugging.
         #if DEBUG
         print("APNs remote notification registration failed: \(error.localizedDescription)")
         #endif
@@ -223,7 +263,7 @@ final class PushNotificationManager: ObservableObject {
             }
         }
 
-        guard let appState, appState.showModerationTab else {
+        guard let appState, appState.authSession.isSignedIn else {
             pendingTapPayload = payload
             return
         }
@@ -231,7 +271,7 @@ final class PushNotificationManager: ObservableObject {
     }
 
     func flushPendingTapIfPossible() {
-        guard let appState, appState.showModerationTab, let pending = pendingTapPayload else {
+        guard let appState, appState.authSession.isSignedIn, let pending = pendingTapPayload else {
             return
         }
         pendingTapPayload = nil
@@ -241,6 +281,22 @@ final class PushNotificationManager: ObservableObject {
     private func routeNotificationPayload(_ payload: [String: String], in appState: AppState) {
         let type = (payload["type"] ?? "").lowercased()
         let tab = (payload["tab"] ?? "").lowercased()
+
+        if type == "submission_approved" || type == "submission_merged" {
+            Task { await appState.syncAuthoredMarkers() }
+            if let rawId = payload["markerId"], let markerId = Int32(rawId) {
+                appState.openMarkerInExplore(markerId: markerId)
+            } else {
+                appState.openAuthoredInMyMarkers()
+            }
+            return
+        }
+
+        if type == "submission_removed" || tab == "authored" {
+            Task { await appState.syncAuthoredMarkers() }
+            appState.openAuthoredInMyMarkers()
+            return
+        }
 
         if type == "pending_marker",
            let rawId = payload["markerId"],
@@ -260,13 +316,17 @@ final class PushNotificationManager: ObservableObject {
     @discardableResult
     private func registerTokenWithBackend(_ token: String, appState: AppState) async -> Bool {
         latestToken = token
+        let user = appState.authSession.user
+        let isModerator = appState.authSession.isSignedIn && (user?.isModerator == true || user?.isAdmin == true)
+        let modAlerts = isModerator && isEnabled
         let request = RegisterPushTokenRequestDto(
             token: token,
             platform: "ios",
             deviceLabel: IosPasskeyProvider.defaultDeviceLabel,
-            notifyPendingMarkers: true,
-            notifyReports: true,
-            notifyFeedback: true
+            notifyPendingMarkers: modAlerts,
+            notifyReports: modAlerts,
+            notifyFeedback: modAlerts,
+            notifySubmissionUpdates: submissionUpdatesEnabled
         )
         do {
             _ = try await appState.container.moderationApi.registerPushToken(request: request)

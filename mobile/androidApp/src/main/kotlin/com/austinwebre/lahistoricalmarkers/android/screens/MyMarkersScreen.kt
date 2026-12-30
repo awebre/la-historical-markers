@@ -35,8 +35,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.WhereToVote
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EditNote
@@ -98,6 +102,7 @@ import com.austinwebre.lahistoricalmarkers.android.components.LahmDivider
 import com.austinwebre.lahistoricalmarkers.android.components.LahmMapView
 import com.austinwebre.lahistoricalmarkers.android.components.MapPin
 import com.austinwebre.lahistoricalmarkers.android.components.MarkerIconPlaque
+import com.austinwebre.lahistoricalmarkers.android.components.ToastBanner
 import com.austinwebre.lahistoricalmarkers.android.theme.lahmPalette
 import com.austinwebre.lahistoricalmarkers.domain.FuzzyMatcher
 import com.austinwebre.lahistoricalmarkers.domain.Locations
@@ -108,8 +113,12 @@ import com.austinwebre.lahistoricalmarkers.model.DraftMarker
 import com.austinwebre.lahistoricalmarkers.model.RegionDto
 import com.austinwebre.lahistoricalmarkers.model.SavedMarker
 import com.austinwebre.lahistoricalmarkers.model.SavedMarkerCategory
+import com.austinwebre.lahistoricalmarkers.model.SubmissionOutcomeDto
 import com.austinwebre.lahistoricalmarkers.storage.SavedMarkersRepository
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 const val DRAFTS_CATEGORY_TYPE = "Drafts"
@@ -248,7 +257,12 @@ fun PassportStampMedallion(
 fun MyMarkersScreen(
     container: AppContainer,
     openDraftsTrigger: Int = 0,
+    onDraftsTriggerConsumed: () -> Unit = {},
+    openAuthoredTrigger: Int = 0,
+    onAuthoredTriggerConsumed: () -> Unit = {},
     onResumeDraft: (DraftMarker) -> Unit = {},
+    onDraftDeleted: (String) -> Unit = {},
+    onOpenTargetMarker: (Int) -> Unit = {},
 ) {
     val palette = lahmPalette
     val context = LocalContext.current
@@ -257,13 +271,27 @@ fun MyMarkersScreen(
     val savedMarkers by container.savedMarkersRepository.savedMarkers.collectAsState()
     val draftMarkers by container.draftMarkersRepository.drafts.collectAsState()
     val authoredApprovalStatus by container.savedMarkersRepository.authoredApprovalStatus.collectAsState()
+    val submissionOutcomes by container.savedMarkersRepository.submissionOutcomes.collectAsState()
     var selectedMarker by remember { mutableStateOf<SavedMarker?>(null) }
     var draftToDelete by remember { mutableStateOf<DraftMarker?>(null) }
+    var toastMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(authState.isSignedIn, authState.user?.id) {
+    LaunchedEffect(toastMessage) {
+        if (toastMessage != null) {
+            delay(2500)
+            toastMessage = null
+        }
+    }
+
+    LaunchedEffect(authState.isSignedIn, authState.user?.id, openAuthoredTrigger) {
         if (authState.isSignedIn) {
-            runCatching { container.authSession.getAuthoredMarkers() }
-                .onSuccess { container.savedMarkersRepository.syncAuthoredMarkers(it) }
+            val response = runCatching { container.authSession.getAuthoredSubmissions() }.getOrNull()
+            if (response != null) {
+                container.savedMarkersRepository.syncAuthoredSubmissions(response)
+            } else {
+                runCatching { container.authSession.getAuthoredMarkers() }
+                    .onSuccess { container.savedMarkersRepository.syncAuthoredMarkers(it) }
+            }
         } else {
             container.savedMarkersRepository.clearAuthoredApprovalStatus()
         }
@@ -283,8 +311,25 @@ fun MyMarkersScreen(
     }
     var mapRegionVersion by remember { mutableIntStateOf(0) }
 
-    val stats = remember(savedMarkers, draftMarkers) {
-        val base = SavedMarkerStatsCalculator.computeStats(savedMarkers)
+    val stats = remember(savedMarkers, draftMarkers, submissionOutcomes) {
+        val base = SavedMarkerStatsCalculator.computeStats(savedMarkers).toMutableList()
+        if (submissionOutcomes.isNotEmpty()) {
+            val idx = base.indexOfFirst { it.type == SavedMarkerCategory.TYPE_AUTHORED }
+            if (idx >= 0) {
+                val existing = base[idx]
+                base[idx] = existing.copy(markerCount = existing.markerCount + submissionOutcomes.size)
+            } else {
+                base.add(
+                    CategoryStat(
+                        key = SavedMarkerCategory.TYPE_AUTHORED,
+                        type = SavedMarkerCategory.TYPE_AUTHORED,
+                        label = SavedMarkerCategory.TYPE_AUTHORED,
+                        markerCount = submissionOutcomes.size,
+                        isCustom = false,
+                    ),
+                )
+            }
+        }
         if (draftMarkers.isNotEmpty()) {
             listOf(
                 CategoryStat(
@@ -307,9 +352,20 @@ fun MyMarkersScreen(
     }
 
     LaunchedEffect(openDraftsTrigger) {
-        if (openDraftsTrigger > 0 && draftMarkers.isNotEmpty()) {
-            selectedCategoryKey = DRAFTS_FILTER_KEY
+        if (openDraftsTrigger > 0) {
+            if (draftMarkers.isNotEmpty()) {
+                selectedCategoryKey = DRAFTS_FILTER_KEY
+                sheetDetent = SheetDetent.EXPANDED
+            }
+            onDraftsTriggerConsumed()
+        }
+    }
+
+    LaunchedEffect(openAuthoredTrigger) {
+        if (openAuthoredTrigger > 0) {
+            selectedCategoryKey = SavedMarkerCategory.TYPE_AUTHORED
             sheetDetent = SheetDetent.EXPANDED
+            onAuthoredTriggerConsumed()
         }
     }
 
@@ -342,6 +398,14 @@ fun MyMarkersScreen(
         if (selectedCategoryKey == null || isDraftsOnly) draftMarkers else emptyList()
     }
 
+    val displayedOutcomes = remember(submissionOutcomes, selectedCategoryKey) {
+        if (selectedCategoryKey == null || selectedCategoryKey == SavedMarkerCategory.TYPE_AUTHORED) {
+            submissionOutcomes
+        } else {
+            emptyList()
+        }
+    }
+
     val draftPinIdMap = remember(displayedDrafts) {
         displayedDrafts
             .filter { it.hasLocation }
@@ -366,6 +430,7 @@ fun MyMarkersScreen(
                 latitude = draft.latitude!!,
                 longitude = draft.longitude!!,
                 type = draft.type,
+                isDraft = true,
             )
         }
         savedPins + draftPins
@@ -414,6 +479,7 @@ fun MyMarkersScreen(
             totalDraftCount = draftMarkers.size,
             displayedMarkers = displayedMarkers,
             displayedDrafts = displayedDrafts,
+            displayedOutcomes = displayedOutcomes,
             stats = stats,
             selectedCategoryKey = selectedCategoryKey,
             selectedStatLabel = selectedStat?.label,
@@ -435,7 +501,21 @@ fun MyMarkersScreen(
             },
             onResumeDraft = onResumeDraft,
             onDeleteDraft = { draftToDelete = it },
+            onOpenTargetMarker = onOpenTargetMarker,
+            onDismissOutcome = { outcome ->
+                container.savedMarkersRepository.removeLocalOutcome(outcome.id)
+                scope.launch {
+                    runCatching { container.authSession.dismissSubmissionOutcome(outcome.id) }
+                }
+            },
             modifier = Modifier.fillMaxSize(),
+        )
+
+        ToastBanner(
+            message = toastMessage,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = dockClearance),
         )
     }
 
@@ -462,9 +542,12 @@ fun MyMarkersScreen(
                         draftToDelete = null
                         val removed = container.draftMarkersRepository.removeDraft(pendingDelete.id)
                         if (removed != null) {
-                            scope.launch(Dispatchers.IO) {
+                            onDraftDeleted(removed.id)
+                            toastMessage = "Draft deleted"
+                            val appContext = context.applicationContext
+                            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                                 DraftPhotoStorage.deleteFiles(
-                                    context,
+                                    appContext,
                                     removed.photos.map { it.localFileName },
                                 )
                                 removed.photos
@@ -506,6 +589,7 @@ private fun MyMarkersBottomOverlay(
     totalDraftCount: Int,
     displayedMarkers: List<SavedMarker>,
     displayedDrafts: List<DraftMarker>,
+    displayedOutcomes: List<SubmissionOutcomeDto>,
     stats: List<CategoryStat>,
     selectedCategoryKey: String?,
     selectedStatLabel: String?,
@@ -514,6 +598,8 @@ private fun MyMarkersBottomOverlay(
     onSelectMarker: (SavedMarker) -> Unit,
     onResumeDraft: (DraftMarker) -> Unit,
     onDeleteDraft: (DraftMarker) -> Unit,
+    onOpenTargetMarker: (Int) -> Unit,
+    onDismissOutcome: (SubmissionOutcomeDto) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = lahmPalette
@@ -659,6 +745,7 @@ private fun MyMarkersBottomOverlay(
                 totalDraftCount = totalDraftCount,
                 displayedMarkers = displayedMarkers,
                 displayedDrafts = displayedDrafts,
+                displayedOutcomes = displayedOutcomes,
                 stats = stats,
                 selectedCategoryKey = selectedCategoryKey,
                 selectedStatLabel = selectedStatLabel,
@@ -681,6 +768,8 @@ private fun MyMarkersBottomOverlay(
                 onSelectMarker = onSelectMarker,
                 onResumeDraft = onResumeDraft,
                 onDeleteDraft = onDeleteDraft,
+                onOpenTargetMarker = onOpenTargetMarker,
+                onDismissOutcome = onDismissOutcome,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -693,6 +782,7 @@ fun SavedMarkerStats(
     totalDraftCount: Int = 0,
     displayedMarkers: List<SavedMarker>,
     displayedDrafts: List<DraftMarker> = emptyList(),
+    displayedOutcomes: List<SubmissionOutcomeDto> = emptyList(),
     stats: List<CategoryStat>,
     selectedCategoryKey: String? = null,
     selectedStatLabel: String? = null,
@@ -704,6 +794,8 @@ fun SavedMarkerStats(
     onSelectMarker: (SavedMarker) -> Unit = {},
     onResumeDraft: (DraftMarker) -> Unit = {},
     onDeleteDraft: (DraftMarker) -> Unit = {},
+    onOpenTargetMarker: (Int) -> Unit = {},
+    onDismissOutcome: (SubmissionOutcomeDto) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = lahmPalette
@@ -770,7 +862,7 @@ fun SavedMarkerStats(
                 .verticalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = bottomClearance),
         ) {
-            if (stats.isEmpty() && displayedDrafts.isEmpty()) {
+            if (stats.isEmpty() && displayedDrafts.isEmpty() && displayedOutcomes.isEmpty()) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
@@ -874,6 +966,39 @@ fun SavedMarkerStats(
                                 draft = draft,
                                 onResume = { onResumeDraft(draft) },
                                 onDelete = { onDeleteDraft(draft) },
+                            )
+                        }
+                    }
+                }
+
+                // Submission outcomes (Merged / Removed) inside Authored lifecycle
+                if (displayedOutcomes.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        EditorialKicker(text = "SUBMISSION UPDATES")
+                        if (selectedCategoryKey == SavedMarkerCategory.TYPE_AUTHORED && displayedMarkers.isEmpty()) {
+                            Text(
+                                text = "Show All",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.primary,
+                                modifier = Modifier.clickable { onToggleCategoryKey(null) },
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        displayedOutcomes.forEach { outcome ->
+                            SubmissionOutcomeRowCard(
+                                outcome = outcome,
+                                onOpenTarget = {
+                                    outcome.targetMarkerId?.let { onOpenTargetMarker(it) }
+                                },
+                                onDismiss = { onDismissOutcome(outcome) },
                             )
                         }
                     }
@@ -1055,21 +1180,23 @@ private fun DraftMarkerRowCard(
                 }
             }
 
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = draft.displayTitle,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = draft.displayTitle,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
                     Surface(
                         shape = CircleShape,
                         color = accent.copy(alpha = 0.16f),
@@ -1082,15 +1209,15 @@ private fun DraftMarkerRowCard(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
-                }
-                if (subtitle.isNotEmpty()) {
-                    Text(
-                        text = subtitle,
-                        fontSize = 12.sp,
-                        color = palette.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (subtitle.isNotEmpty()) {
+                        Text(
+                            text = subtitle,
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
@@ -1105,7 +1232,9 @@ private fun DraftMarkerRowCard(
                     color = palette.onPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                 )
             }
 
@@ -1123,6 +1252,131 @@ private fun DraftMarkerRowCard(
                     contentDescription = "Delete draft",
                     tint = palette.alert,
                     modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubmissionOutcomeRowCard(
+    outcome: SubmissionOutcomeDto,
+    onOpenTarget: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = lahmPalette
+    val accent = if (outcome.isMerged) palette.primary else palette.alert
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = palette.surfaceSecondary,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (outcome.isMerged) Icons.Filled.MergeType else Icons.Filled.Cancel,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = outcome.markerName,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = accent.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            text = if (outcome.isMerged) "Merged" else "Removed",
+                            color = accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+
+                if (outcome.isMerged) {
+                    val targetName = outcome.targetMarkerName?.trim().orEmpty()
+                    Text(
+                        text = if (targetName.isEmpty()) "Combined into an existing marker." else "Merged into \"$targetName\"",
+                        fontSize = 12.5.sp,
+                        color = palette.textSecondary,
+                    )
+                    if (outcome.targetMarkerId != null) {
+                        Row(
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .clickable(onClick = onOpenTarget),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "View live marker",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.primary,
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = null,
+                                tint = palette.primary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
+                } else {
+                    val note = outcome.moderatorNote?.trim().orEmpty()
+                    Text(
+                        text = note.ifEmpty { "Removed by a moderator." },
+                        fontSize = 12.5.sp,
+                        color = palette.textSecondary,
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(palette.surface)
+                    .border(1.dp, palette.borderSubtle, CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Dismiss update",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(14.dp),
                 )
             }
         }

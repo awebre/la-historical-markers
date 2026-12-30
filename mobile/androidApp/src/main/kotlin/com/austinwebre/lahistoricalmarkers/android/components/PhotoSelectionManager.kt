@@ -70,16 +70,24 @@ import com.austinwebre.lahistoricalmarkers.network.MarkersApiClient
 import com.austinwebre.lahistoricalmarkers.photos.PhotoUploadManager
 import com.austinwebre.lahistoricalmarkers.photos.PhotoUploadStatus
 import com.austinwebre.lahistoricalmarkers.photos.UploadPhotoItem
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 
 const val MAX_UPLOAD_PHOTOS = PhotoUploadManager.MAX_PHOTOS
 
+data class DraftPhotoSnapshot(
+    val photos: List<DraftPhoto>,
+    val failedCount: Int,
+)
+
 @Stable
 class PhotoSelectionManager(
     private val context: Context,
-    api: MarkersApiClient,
+    private val api: MarkersApiClient,
 ) {
     private val sharedManager = PhotoUploadManager(
         api = api,
@@ -88,6 +96,9 @@ class PhotoSelectionManager(
 
     private val localUris = mutableStateMapOf<String, Uri>()
     private val persistedFileNames = mutableMapOf<String, String>()
+    private val draftPreservedGuids = mutableSetOf<String>()
+    private val deferredDeleteGuids = mutableListOf<String>()
+    var preserveSessionOnClose: Boolean = false
 
     val photosFlow = sharedManager.photos
 
@@ -139,22 +150,68 @@ class PhotoSelectionManager(
     }
 
     fun deletePhoto(photo: UploadPhotoItem) {
+        val guid = photo.guid?.trim()
         localUris.remove(photo.id)
         persistedFileNames.remove(photo.id)
-        sharedManager.deletePhoto(photo.id)
+        if (!guid.isNullOrEmpty() && guid in draftPreservedGuids) {
+            // Defer remote deletion until Save Draft or Submit so Discard never breaks
+            // a photo still referenced by the saved draft.
+            if (guid !in deferredDeleteGuids) {
+                deferredDeleteGuids.add(guid)
+            }
+            sharedManager.deletePhoto(photo.id, deleteRemote = false)
+        } else {
+            sharedManager.deletePhoto(photo.id, deleteRemote = true)
+        }
     }
 
-    fun snapshotDraftPhotos(): List<DraftPhoto> {
+    fun flushDeferredRemoteDeletes() {
+        val remaining = uploadedGuids.toSet()
+        val toDelete = deferredDeleteGuids.filter { it.isNotBlank() && it !in remaining }
+        deferredDeleteGuids.clear()
+        draftPreservedGuids.clear()
+        draftPreservedGuids.addAll(remaining)
+        if (toDelete.isEmpty()) return
+        val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        cleanupScope.launch {
+            toDelete.forEach { guid -> runCatching { api.deletePhoto(guid) } }
+        }
+    }
+
+    fun discardSession() {
+        preserveSessionOnClose = true
+        deferredDeleteGuids.clear()
+        val orphanGuids = uploadedGuids.filter { it !in draftPreservedGuids }
+        sharedManager.clear()
+        localUris.clear()
+        persistedFileNames.clear()
+        if (orphanGuids.isEmpty()) return
+        val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        cleanupScope.launch {
+            orphanGuids.forEach { guid -> runCatching { api.deletePhoto(guid) } }
+        }
+    }
+
+    fun snapshotDraftPhotos(): DraftPhotoSnapshot {
         val result = mutableListOf<DraftPhoto>()
+        var failedCount = 0
         for (item in photosFlow.value) {
             val existingFile = persistedFileNames[item.id]
             val fileName = if (!existingFile.isNullOrBlank()) {
                 existingFile
             } else {
-                val uri = uriFor(item) ?: continue
-                DraftPhotoStorage.copyFromUri(context, uri, item.id)?.also {
-                    persistedFileNames[item.id] = it
-                } ?: continue
+                val uri = uriFor(item)
+                if (uri == null) {
+                    failedCount++
+                    continue
+                }
+                val copied = DraftPhotoStorage.copyFromUri(context, uri, item.id)
+                if (copied == null) {
+                    failedCount++
+                    continue
+                }
+                persistedFileNames[item.id] = copied
+                copied
             }
             result.add(
                 DraftPhoto(
@@ -164,13 +221,19 @@ class PhotoSelectionManager(
                 ),
             )
         }
-        return result
+        return DraftPhotoSnapshot(photos = result, failedCount = failedCount)
     }
 
     fun restoreFromDraft(draft: DraftMarker) {
         sharedManager.clear()
         localUris.clear()
         persistedFileNames.clear()
+        deferredDeleteGuids.clear()
+        draftPreservedGuids.clear()
+        draft.photos
+            .mapNotNull { it.uploadedGuid?.trim() }
+            .filter { it.isNotEmpty() }
+            .forEach { draftPreservedGuids.add(it) }
         val appContext = context.applicationContext
 
         for (draftPhoto in draft.photos) {
@@ -199,6 +262,15 @@ class PhotoSelectionManager(
     }
 
     fun close() {
+        if (!preserveSessionOnClose) {
+            val orphanGuids = uploadedGuids.filter { it !in draftPreservedGuids }
+            if (orphanGuids.isNotEmpty()) {
+                val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                cleanupScope.launch {
+                    orphanGuids.forEach { guid -> runCatching { api.deletePhoto(guid) } }
+                }
+            }
+        }
         sharedManager.close()
     }
 }

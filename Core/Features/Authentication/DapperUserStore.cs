@@ -82,6 +82,32 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
         return IdentityResult.Success;
     }
 
+    public async Task<AppUser?> UpdateDisplayNameAsync(Guid userId, string? displayName, CancellationToken cancellationToken = default)
+    {
+        var clean = string.IsNullOrWhiteSpace(displayName) ? null : displayName.Trim();
+        if (clean is not null && clean.Length > 128)
+        {
+            clean = clean[..128];
+        }
+
+        await using var connection = GetConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        var affected = await connection.ExecuteAsync(
+            @"
+                UPDATE [dbo].[Users]
+                SET [DisplayName] = @DisplayName
+                WHERE [Id] = @Id AND [IsActive] = 1",
+            new { Id = userId, DisplayName = clean, cancellationToken });
+
+        if (affected == 0)
+        {
+            return null;
+        }
+
+        return await FindByGuidAsync(userId, cancellationToken);
+    }
+
     public async Task<IdentityResult> DeleteAsync(AppUser user, CancellationToken cancellationToken)
     {
         await using var connection = GetConnection();

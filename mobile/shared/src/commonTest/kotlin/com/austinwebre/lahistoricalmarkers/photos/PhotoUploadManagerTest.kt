@@ -161,4 +161,58 @@ class PhotoUploadManagerTest {
             manager.close()
         }
     }
+
+    @Test
+    fun deferredDeleteAndDiscardPreserveDraftGuids() = runBlocking {
+        val deletedGuids = mutableListOf<String>()
+        var uploadCounter = 0
+
+        val engine = MockEngine { request ->
+            when {
+                request.method == HttpMethod.Post && request.url.encodedPath == "/api/marker-photos" -> {
+                    uploadCounter++
+                    respond(
+                        content = """{"photoGuid":"new-guid-$uploadCounter"}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                request.method == HttpMethod.Delete && request.url.encodedPath.startsWith("/api/marker-photos/") -> {
+                    deletedGuids.add(request.url.encodedPath.removePrefix("/api/marker-photos/"))
+                    respond(content = "", status = HttpStatusCode.OK)
+                }
+                else -> respond(content = "", status = HttpStatusCode.NotFound)
+            }
+        }
+
+        val api = MarkersApiClient(config, engine, getRetryDelayMillis = 0L)
+        val manager = PhotoUploadManager(
+            api = api,
+            normalizer = { it },
+            workerDispatcher = Dispatchers.Default,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        )
+
+        try {
+            manager.addPreUploadedPhoto(id = "draft-1", localIdentifier = "draft-1.img", guid = "draft-guid-1")
+            manager.addPreUploadedPhoto(id = "draft-2", localIdentifier = "draft-2.img", guid = "draft-guid-2")
+            manager.addPhoto(id = "fresh-1", localIdentifier = "uri://fresh") { byteArrayOf(7, 8, 9) }
+            awaitCondition { manager.uploadedGuids.contains("new-guid-1") }
+
+            // Removing draft-1 with deleteRemote = false must NOT delete its remote blob
+            manager.deletePhoto("draft-1", deleteRemote = false)
+            delay(50)
+            assertTrue(deletedGuids.isEmpty())
+            assertEquals(listOf("draft-guid-2", "new-guid-1"), manager.uploadedGuids)
+
+            // Discarding the session while preserving draft GUIDs deletes ONLY newly uploaded blobs
+            manager.discardSession(preserveGuids = setOf("draft-guid-1", "draft-guid-2"))
+            awaitCondition { deletedGuids.contains("new-guid-1") }
+            delay(50)
+            assertEquals(listOf("new-guid-1"), deletedGuids)
+            assertTrue(manager.photos.value.isEmpty())
+        } finally {
+            manager.close()
+        }
+    }
 }

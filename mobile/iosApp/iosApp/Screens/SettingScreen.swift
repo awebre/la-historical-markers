@@ -12,6 +12,9 @@ struct SettingScreen: View {
     @State private var isSubmitting = false
     @State private var isSigningOut = false
     @State private var moderationInitialTab: ModerationTab? = nil
+    @State private var showEditNameAlert = false
+    @State private var editedDisplayName = ""
+    @State private var isSavingDisplayName = false
 
     private var config: AppConfig { appState.container.config }
 
@@ -158,6 +161,15 @@ struct SettingScreen: View {
             }
             .environmentObject(appState)
         }
+        .alert("Display Name", isPresented: $showEditNameAlert) {
+            TextField("Optional nickname", text: $editedDisplayName)
+            Button("Save") {
+                Task { await saveDisplayName() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Set an optional display name for your account. Leave blank to stay unnamed.")
+        }
     }
 
     private var accountSection: some View {
@@ -176,7 +188,8 @@ struct SettingScreen: View {
 
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 8) {
-                                Text(user.displayName)
+                                let shownName = user.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                                Text(shownName.isEmpty ? "Anonymous Explorer" : shownName)
                                     .font(LahmTypography.serifRowTitle(16.5, weight: .bold))
                                     .foregroundColor(LahmColors.textPrimary)
 
@@ -196,6 +209,21 @@ struct SettingScreen: View {
                         }
 
                         Spacer()
+
+                        Button {
+                            editedDisplayName = user.displayName
+                            showEditNameAlert = true
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(LahmColors.primary)
+                                .frame(width: 32, height: 32)
+                                .background(LahmColors.surfaceSecondary, in: Circle())
+                                .overlay(Circle().strokeBorder(LahmColors.separator, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isSavingDisplayName)
+                        .accessibilityLabel("Edit display name")
                     }
                     .padding(14)
 
@@ -232,6 +260,45 @@ struct SettingScreen: View {
                     ) {
                         moderationInitialTab = .passkeys
                     }
+
+                    Rectangle()
+                        .fill(LahmColors.separator)
+                        .frame(height: 0.5)
+                        .padding(.leading, 56)
+
+                    HStack(spacing: 12) {
+                        Image(systemName: "bell.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(LahmColors.secondaryPin)
+                            .frame(width: 32, height: 32)
+                            .background(LahmColors.secondaryPin.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Submission Updates")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundColor(LahmColors.textPrimary)
+                            Text("Approved, merged, or removed markers")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(LahmColors.textSecondary)
+                        }
+
+                        Spacer()
+
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { pushManager.submissionUpdatesEnabled },
+                                set: { newValue in
+                                    Task { await pushManager.setSubmissionUpdatesEnabled(newValue) }
+                                }
+                            )
+                        )
+                        .labelsHidden()
+                        .tint(LahmColors.primary)
+                        .disabled(pushManager.isUpdating)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
 
                     if user.isModerator || user.isAdmin {
                         Rectangle()
@@ -317,6 +384,20 @@ struct SettingScreen: View {
                         .strokeBorder(LahmColors.separator, lineWidth: 1)
                 )
             }
+        }
+    }
+
+    private func saveDisplayName() async {
+        isSavingDisplayName = true
+        defer { isSavingDisplayName = false }
+        let trimmed = editedDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            _ = try await appState.container.authSession.updateDisplayName(
+                displayName: trimmed.isEmpty ? nil : trimmed
+            )
+            appState.showToast(trimmed.isEmpty ? "Display name cleared." : "Display name updated.")
+        } catch {
+            appState.showToast("Could not update display name.")
         }
     }
 

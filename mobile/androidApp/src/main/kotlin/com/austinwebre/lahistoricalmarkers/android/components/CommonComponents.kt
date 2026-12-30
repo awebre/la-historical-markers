@@ -330,9 +330,9 @@ fun LahmButton(
             ButtonDefaults.buttonElevation()
         },
         contentPadding = if (elevated) {
-            PaddingValues(horizontal = 24.dp, vertical = 12.dp)
+            PaddingValues(horizontal = 20.dp, vertical = 12.dp)
         } else {
-            PaddingValues(horizontal = 18.dp, vertical = 9.dp)
+            PaddingValues(horizontal = 16.dp, vertical = 9.dp)
         },
     ) {
         Text(
@@ -340,6 +340,9 @@ fun LahmButton(
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.2.sp,
+            maxLines = 1,
+            softWrap = false,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
     }
 }

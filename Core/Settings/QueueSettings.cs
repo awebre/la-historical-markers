@@ -15,4 +15,6 @@ public class QueueSettings
     public string UserFeedbackEmailQueue { get; set; }
 
     public string InviteEmailQueue { get; set; } = "la-hm-invites";
+
+    public string SubmissionUpdateQueue { get; set; } = "la-hm-submission-updates";
 }

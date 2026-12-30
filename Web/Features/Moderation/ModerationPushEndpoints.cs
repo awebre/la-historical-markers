@@ -15,8 +15,8 @@ public sealed class RegisterPushTokenEndpoint : Endpoint<RegisterPushTokenReques
 
     public override void Configure()
     {
-        Put("moderation/push-tokens");
-        Policies(ModerationPolicies.ModerateMarkers);
+        Put("push-tokens", "moderation/push-tokens");
+        Policies(AuthPolicies.AuthenticatedUser);
     }
 
     public override async Task HandleAsync(RegisterPushTokenRequest req, CancellationToken ct)
@@ -25,6 +25,13 @@ public sealed class RegisterPushTokenEndpoint : Endpoint<RegisterPushTokenReques
         {
             await Send.UnauthorizedAsync(ct);
             return;
+        }
+
+        if (!User.IsModeratorOrAdmin())
+        {
+            req.NotifyPendingMarkers = false;
+            req.NotifyReports = false;
+            req.NotifyFeedback = false;
         }
 
         try
@@ -56,8 +63,8 @@ public sealed class GetPushTokenStatusEndpoint : Endpoint<PushTokenQueryRequest,
 
     public override void Configure()
     {
-        Get("moderation/push-tokens/status");
-        Policies(ModerationPolicies.ModerateMarkers);
+        Get("push-tokens/status", "moderation/push-tokens/status");
+        Policies(AuthPolicies.AuthenticatedUser);
     }
 
     public override async Task HandleAsync(PushTokenQueryRequest req, CancellationToken ct)
@@ -84,7 +91,7 @@ public sealed class UnregisterPushTokenEndpoint : Endpoint<PushTokenQueryRequest
 
     public override void Configure()
     {
-        Delete("moderation/push-tokens");
+        Delete("push-tokens", "moderation/push-tokens");
         Policies(AuthPolicies.AuthenticatedUser);
     }
 

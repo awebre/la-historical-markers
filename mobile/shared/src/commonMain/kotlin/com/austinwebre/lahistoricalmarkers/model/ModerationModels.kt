@@ -132,6 +132,7 @@ data class RegisterPushTokenRequestDto(
     val notifyPendingMarkers: Boolean = true,
     val notifyReports: Boolean = true,
     val notifyFeedback: Boolean = true,
+    val notifySubmissionUpdates: Boolean = true,
 )
 
 @Serializable
@@ -140,4 +141,5 @@ data class PushTokenStatusDto(
     val notifyPendingMarkers: Boolean = true,
     val notifyReports: Boolean = true,
     val notifyFeedback: Boolean = true,
+    val notifySubmissionUpdates: Boolean = true,
 )

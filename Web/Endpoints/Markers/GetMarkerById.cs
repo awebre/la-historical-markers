@@ -1,6 +1,7 @@
 using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Features.Markers;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
+using LAHistoricalMarkers.Web.Features.Auth;
 
 namespace LAHistoricalMarkers.Web.Endpoints.Markers;
 
@@ -21,6 +22,7 @@ public class GetMarkerById : PublicApiEndpoint<GetMarkerByIdRequest, MarkerDto>
 
     public override async Task<MarkerDto> ExecuteAsync(GetMarkerByIdRequest req, CancellationToken ct)
     {
+        req.IncludeSubmitterInfo = User.IsModeratorOrAdmin();
         return await handler.Send(req, ct);
     }
 }

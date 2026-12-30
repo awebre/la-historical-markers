@@ -98,6 +98,7 @@ var host = Host.CreateDefaultBuilder(args)
         services.AddHostedService<UserReportQueueWorker>();
         services.AddHostedService<UserFeedbackQueueWorker>();
         services.AddHostedService<InviteEmailQueueWorker>();
+        services.AddHostedService<SubmissionUpdateQueueWorker>();
     })
     .Build();
 

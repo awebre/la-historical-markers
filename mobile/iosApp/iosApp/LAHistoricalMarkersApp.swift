@@ -114,6 +114,11 @@ private struct MainShellView: View {
         .onChange(of: appState.authSheetRequest) { _, _ in
             syncPresentedAuthSheet()
         }
+        .onChange(of: appState.authSession.isSignedIn) { _, isSignedIn in
+            if isSignedIn {
+                PushNotificationManager.shared.flushPendingTapIfPossible()
+            }
+        }
         .onChange(of: appState.showModerationTab) { _, canModerate in
             if canModerate {
                 PushNotificationManager.shared.flushPendingTapIfPossible()

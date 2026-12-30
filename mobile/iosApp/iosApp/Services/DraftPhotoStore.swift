@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import UIKit
 
 /// Stores local photo copies for unsent offline marker drafts inside Application Support
@@ -8,8 +9,10 @@ final class DraftPhotoStore {
 
     private let fileManager = FileManager.default
     private let directoryURL: URL
+    private let thumbnailCache = NSCache<NSString, UIImage>()
 
     private init() {
+        thumbnailCache.countLimit = 64
         let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileManager.temporaryDirectory
         var dir = base.appendingPathComponent("draft-photos", isDirectory: true)
@@ -36,6 +39,7 @@ final class DraftPhotoStore {
         let url = fileURL(for: name)
         do {
             try data.write(to: url, options: [.atomic])
+            thumbnailCache.removeObject(forKey: name as NSString)
             return name
         } catch {
             return nil
@@ -52,14 +56,44 @@ final class DraftPhotoStore {
         return UIImage(data: data)
     }
 
+    /// Loads a downsampled, cached thumbnail suitable for list cards so SwiftUI redraws
+    /// never re-decode full-resolution camera photos on the main thread.
+    func loadThumbnail(fileName: String, maxPixelSize: CGFloat = 144) -> UIImage? {
+        let key = "\(fileName)#\(Int(maxPixelSize))" as NSString
+        if let cached = thumbnailCache.object(forKey: key) {
+            return cached
+        }
+        let url = fileURL(for: fileName)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        let image = UIImage(cgImage: cgImage)
+        thumbnailCache.setObject(image, forKey: key)
+        return image
+    }
+
     func deletePhoto(fileName: String) {
         let url = fileURL(for: fileName)
         try? fileManager.removeItem(at: url)
+        thumbnailCache.removeAllObjects()
     }
 
     func deletePhotos(fileNames: [String]) {
         for fileName in fileNames where !fileName.isEmpty {
-            deletePhoto(fileName: fileName)
+            let url = fileURL(for: fileName)
+            try? fileManager.removeItem(at: url)
+        }
+        if !fileNames.isEmpty {
+            thumbnailCache.removeAllObjects()
         }
     }
 }

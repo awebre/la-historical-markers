@@ -3,6 +3,7 @@ package com.austinwebre.lahistoricalmarkers.auth
 import com.austinwebre.lahistoricalmarkers.model.AuthSessionSnapshot
 import com.austinwebre.lahistoricalmarkers.model.AuthTokenResponse
 import com.austinwebre.lahistoricalmarkers.model.AuthUserDto
+import com.austinwebre.lahistoricalmarkers.model.AuthoredSubmissionsResponse
 import com.austinwebre.lahistoricalmarkers.model.DeviceLinkCodeResponse
 import com.austinwebre.lahistoricalmarkers.model.InviteSummaryDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerDto
@@ -314,6 +315,26 @@ class AuthSessionManager(
     @Throws(Throwable::class)
     suspend fun getAuthoredMarkers(): List<MarkerDto> =
         withValidToken { authApi.getAuthoredMarkers(it) }
+
+    @Throws(Throwable::class)
+    suspend fun getAuthoredSubmissions(): AuthoredSubmissionsResponse =
+        withValidToken { authApi.getAuthoredSubmissions(it) }
+
+    @Throws(Throwable::class)
+    suspend fun dismissSubmissionOutcome(outcomeId: Long) {
+        withValidToken { authApi.dismissSubmissionOutcome(it, outcomeId) }
+    }
+
+    @Throws(Throwable::class)
+    suspend fun updateDisplayName(displayName: String?): AuthUserDto {
+        val user = withValidToken { authApi.updateDisplayName(it, displayName) }
+        mutex.withLock {
+            currentUser = user
+            storage.write(KEY_CACHED_USER, sharedApiJson.encodeToString(user))
+            _state.value = _state.value.copy(user = user)
+        }
+        return user
+    }
 
     @Throws(Throwable::class)
     suspend fun getPasskeys(): List<PasskeySummaryDto> =

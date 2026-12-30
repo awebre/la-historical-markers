@@ -88,7 +88,9 @@ private const val ML_USER_LAYER = "lahm-user-layer"
 private const val ICON_OFFICIAL = "pin-official"
 private const val ICON_OTHER = "pin-other"
 private const val ICON_SINGLE = "pin-single"
+private const val ICON_DRAFT = "pin-draft"
 private const val ICON_USER = "user-location-dot"
+private const val DRAFT_PIN_COLOR_INT = 0xFFC66A20.toInt()
 
 data class MapPin(
     val id: Int,
@@ -97,6 +99,7 @@ data class MapPin(
     val latitude: Double,
     val longitude: Double,
     val type: MarkerType = MarkerType.OFFICIAL,
+    val isDraft: Boolean = false,
 )
 
 fun hasGoogleMapsApiKey(context: Context): Boolean {
@@ -466,6 +469,7 @@ private fun GoogleMapsImpl(
     ) {
         val officialIcon = remember { createColoredPinBitmapDescriptor(LahmColors.PinOfficial.toArgb()) }
         val otherIcon = remember { createColoredPinBitmapDescriptor(LahmColors.PinOther.toArgb()) }
+        val draftIcon = remember { createColoredPinBitmapDescriptor(DRAFT_PIN_COLOR_INT) }
         val singleIcon = remember { createColoredPinBitmapDescriptor(LahmColors.PinAlert.toArgb()) }
 
         pins.forEach { pin ->
@@ -474,7 +478,11 @@ private fun GoogleMapsImpl(
                 state = state,
                 title = pin.title,
                 snippet = pin.snippet.ifBlank { null },
-                icon = if (pin.type == MarkerType.OFFICIAL) officialIcon else otherIcon,
+                icon = when {
+                    pin.isDraft -> draftIcon
+                    pin.type == MarkerType.OFFICIAL -> officialIcon
+                    else -> otherIcon
+                },
                 anchor = Offset(0.5f, 1.0f),
                 onInfoWindowClick = { onPinCalloutClick?.invoke(pin) },
             )
@@ -586,6 +594,7 @@ private fun MapLibreMapImpl(
             map.setStyle(Style.Builder().fromUri(OPENFREEMAP_STYLE_URL)) { style ->
                 style.addImage(ICON_OFFICIAL, createPlaquePinBitmap(LahmColors.PinOfficial.toArgb()))
                 style.addImage(ICON_OTHER, createPlaquePinBitmap(LahmColors.PinOther.toArgb()))
+                style.addImage(ICON_DRAFT, createPlaquePinBitmap(DRAFT_PIN_COLOR_INT))
                 style.addImage(ICON_SINGLE, createPlaquePinBitmap(LahmColors.PinAlert.toArgb()))
                 style.addImage(ICON_USER, createUserDotBitmap())
 
@@ -710,7 +719,11 @@ private fun MapLibreMapImpl(
                 feature.addNumberProperty("id", pin.id)
                 feature.addStringProperty(
                     "icon",
-                    if (pin.type == MarkerType.OFFICIAL) ICON_OFFICIAL else ICON_OTHER,
+                    when {
+                        pin.isDraft -> ICON_DRAFT
+                        pin.type == MarkerType.OFFICIAL -> ICON_OFFICIAL
+                        else -> ICON_OTHER
+                    },
                 )
                 add(feature)
             }

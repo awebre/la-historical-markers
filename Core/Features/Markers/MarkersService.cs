@@ -160,6 +160,14 @@ public class MarkersService : BaseSqlService
     [Obsolete("This should only be used by the legacy Azure Functions")]
     public async Task<EditMarkerResult> EditMarker(EditMarkerDto markerDto, string otp)
     {
+        var (result, _) = await EditMarkerWithTransitionAsync(markerDto, otp);
+        return result;
+    }
+
+    public async Task<(EditMarkerResult Result, LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? Notification)> EditMarkerWithTransitionAsync(
+        EditMarkerDto markerDto,
+        string otp)
+    {
         using var connection = GetConnection();
         connection.Open();
         using var transaction = connection.BeginTransaction();
@@ -168,8 +176,13 @@ public class MarkersService : BaseSqlService
         if (authResult == AuthResult.Denied)
         {
             transaction.Commit();
-            return EditMarkerResult.Unauthenticated;
+            return (EditMarkerResult.Unauthenticated, null);
         }
+
+        var prior = await connection.QuerySingleOrDefaultAsync<MarkerApprovalStateRow>(
+            "SELECT [IsApproved], [SubmittedByUserId], COALESCE([Name], '') AS [Name] FROM [dbo].[Marker] WHERE [Id] = @id",
+            new { id = markerDto.Id },
+            transaction);
 
         connection.Execute(@"
             UPDATE [dbo].[Marker]
@@ -191,14 +204,34 @@ public class MarkersService : BaseSqlService
                 isApproved = markerDto.IsApproved
             }, transaction);
         transaction.Commit();
-        return EditMarkerResult.Succes;
+
+        LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? notification = null;
+        if (prior is not null && !prior.IsApproved && markerDto.IsApproved && prior.SubmittedByUserId.HasValue)
+        {
+            notification = new LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage
+            {
+                RecipientUserId = prior.SubmittedByUserId.Value,
+                Kind = LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage.KindApproved,
+                MarkerId = markerDto.Id,
+                MarkerName = string.IsNullOrWhiteSpace(markerDto.Name) ? prior.Name : markerDto.Name
+            };
+        }
+
+        return (EditMarkerResult.Succes, notification);
     }
 
-    public async Task<bool> EditMarkerAsModeratorAsync(EditMarkerDto markerDto)
+    public async Task<(bool Updated, LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? Notification)> EditMarkerAsModeratorAsync(
+        EditMarkerDto markerDto,
+        Guid? actorUserId = null)
     {
         using var connection = GetConnection();
         connection.Open();
         using var transaction = connection.BeginTransaction();
+
+        var prior = await connection.QuerySingleOrDefaultAsync<MarkerApprovalStateRow>(
+            "SELECT [IsApproved], [SubmittedByUserId], COALESCE([Name], '') AS [Name] FROM [dbo].[Marker] WHERE [Id] = @id",
+            new { id = markerDto.Id },
+            transaction);
 
         var affected = await connection.ExecuteAsync(@"
             UPDATE [dbo].[Marker]
@@ -226,7 +259,28 @@ public class MarkersService : BaseSqlService
         }
 
         transaction.Commit();
-        return affected > 0;
+
+        LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? notification = null;
+        if (affected > 0 && prior is not null && !prior.IsApproved && markerDto.IsApproved &&
+            prior.SubmittedByUserId.HasValue && prior.SubmittedByUserId != actorUserId)
+        {
+            notification = new LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage
+            {
+                RecipientUserId = prior.SubmittedByUserId.Value,
+                Kind = LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage.KindApproved,
+                MarkerId = markerDto.Id,
+                MarkerName = string.IsNullOrWhiteSpace(markerDto.Name) ? prior.Name : markerDto.Name
+            };
+        }
+
+        return (affected > 0, notification);
+    }
+
+    internal sealed class MarkerApprovalStateRow
+    {
+        public bool IsApproved { get; set; }
+        public Guid? SubmittedByUserId { get; set; }
+        public string Name { get; set; } = string.Empty;
     }
 
     [Obsolete("This should only be used by the legacy Azure Functions")]

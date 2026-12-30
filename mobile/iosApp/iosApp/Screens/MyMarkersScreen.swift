@@ -145,6 +145,29 @@ struct MyMarkersScreen: View {
 
     private var stats: [CategoryStat] {
         var list = SavedMarkerStatsCalculator.shared.computeStats(savedMarkers: appState.savedMarkers)
+        let outcomeCount = appState.submissionOutcomes.count
+        if outcomeCount > 0 {
+            if let idx = list.firstIndex(where: { $0.type == SavedMarkerCategory.companion.TYPE_AUTHORED }) {
+                let existing = list[idx]
+                list[idx] = CategoryStat(
+                    key: existing.key,
+                    type: existing.type,
+                    label: existing.label,
+                    markerCount: existing.markerCount + Int32(outcomeCount),
+                    isCustom: false
+                )
+            } else {
+                list.append(
+                    CategoryStat(
+                        key: SavedMarkerCategory.companion.TYPE_AUTHORED,
+                        type: SavedMarkerCategory.companion.TYPE_AUTHORED,
+                        label: SavedMarkerCategory.companion.TYPE_AUTHORED,
+                        markerCount: Int32(outcomeCount),
+                        isCustom: false
+                    )
+                )
+            }
+        }
         if !appState.draftMarkers.isEmpty {
             let draftsStat = CategoryStat(
                 key: draftsFilterKey,
@@ -156,6 +179,13 @@ struct MyMarkersScreen: View {
             list.insert(draftsStat, at: 0)
         }
         return list
+    }
+
+    private var displayedOutcomes: [SubmissionOutcomeDto] {
+        if selectedCategoryKey == nil || selectedCategoryKey == SavedMarkerCategory.companion.TYPE_AUTHORED {
+            return appState.submissionOutcomes
+        }
+        return []
     }
 
     private var isDraftsOnlyFilter: Bool {
@@ -234,6 +264,7 @@ struct MyMarkersScreen: View {
                 totalDraftCount: appState.draftMarkers.count,
                 displayedMarkers: displayedMarkers,
                 displayedDrafts: displayedDrafts,
+                displayedOutcomes: displayedOutcomes,
                 selectedStatLabel: selectedStat?.label,
                 stats: stats,
                 authoredApprovalStatus: appState.authoredApprovalStatus,
@@ -257,6 +288,12 @@ struct MyMarkersScreen: View {
                 },
                 onDeleteDraft: { draft in
                     draftToDelete = draft
+                },
+                onOpenTargetMarker: { targetId in
+                    appState.openMarkerInExplore(markerId: targetId)
+                },
+                onDismissOutcome: { outcome in
+                    Task { await appState.dismissSubmissionOutcome(id: outcome.id) }
                 }
             )
         }
@@ -270,10 +307,21 @@ struct MyMarkersScreen: View {
                 selectedCategoryKey = nil
             }
         }
+        .onChange(of: appState.submissionOutcomes.count) { _, _ in
+            if let key = selectedCategoryKey, !stats.contains(where: { $0.key == key }) {
+                selectedCategoryKey = nil
+            }
+        }
         .onChange(of: appState.openMyMarkersDraftsTrigger) { _, newValue in
             guard newValue > 0, !appState.draftMarkers.isEmpty else { return }
             selectedCategoryKey = draftsFilterKey
             sheetDetent = .expanded
+        }
+        .onChange(of: appState.openMyMarkersAuthoredTrigger) { _, newValue in
+            guard newValue > 0 else { return }
+            selectedCategoryKey = SavedMarkerCategory.companion.TYPE_AUTHORED
+            sheetDetent = .expanded
+            Task { await appState.syncAuthoredMarkers() }
         }
         .task(id: appState.selectedTab) {
             if appState.selectedTab == .myMarkers && appState.authSession.isSignedIn {
@@ -351,12 +399,15 @@ private struct MyMarkersBottomOverlay: View {
     let totalDraftCount: Int
     let displayedMarkers: [SavedMarker]
     let displayedDrafts: [DraftMarker]
+    let displayedOutcomes: [SubmissionOutcomeDto]
     let selectedStatLabel: String?
     let stats: [CategoryStat]
     let authoredApprovalStatus: [Int32: Bool]
     let onSelectMarker: (SavedMarker) -> Void
     let onResumeDraft: (DraftMarker) -> Void
     let onDeleteDraft: (DraftMarker) -> Void
+    let onOpenTargetMarker: (Int32) -> Void
+    let onDismissOutcome: (SubmissionOutcomeDto) -> Void
 
     private var headerBadgeText: String {
         if totalDraftCount > 0 && totalSavedCount > 0 {
@@ -514,6 +565,7 @@ private struct MyMarkersBottomOverlay: View {
                     SavedMarkerStatsView(
                         displayedMarkers: displayedMarkers,
                         displayedDrafts: displayedDrafts,
+                        displayedOutcomes: displayedOutcomes,
                         selectedCategoryKey: $selectedCategoryKey,
                         selectedStatLabel: selectedStatLabel,
                         stats: stats,
@@ -521,7 +573,9 @@ private struct MyMarkersBottomOverlay: View {
                         bottomClearance: dockClearance,
                         onSelectMarker: onSelectMarker,
                         onResumeDraft: onResumeDraft,
-                        onDeleteDraft: onDeleteDraft
+                        onDeleteDraft: onDeleteDraft,
+                        onOpenTargetMarker: onOpenTargetMarker,
+                        onDismissOutcome: onDismissOutcome
                     )
                 }
                 .frame(maxWidth: .infinity)
@@ -567,6 +621,7 @@ private struct MyMarkersBottomOverlay: View {
 private struct SavedMarkerStatsView: View {
     let displayedMarkers: [SavedMarker]
     let displayedDrafts: [DraftMarker]
+    let displayedOutcomes: [SubmissionOutcomeDto]
     @Binding var selectedCategoryKey: String?
     let selectedStatLabel: String?
     let stats: [CategoryStat]
@@ -575,6 +630,8 @@ private struct SavedMarkerStatsView: View {
     let onSelectMarker: (SavedMarker) -> Void
     let onResumeDraft: (DraftMarker) -> Void
     let onDeleteDraft: (DraftMarker) -> Void
+    let onOpenTargetMarker: (Int32) -> Void
+    let onDismissOutcome: (SubmissionOutcomeDto) -> Void
 
     private static let draftTimestampFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
@@ -612,7 +669,7 @@ private struct SavedMarkerStatsView: View {
 
     var body: some View {
         ScrollView {
-            if stats.isEmpty && displayedDrafts.isEmpty {
+            if stats.isEmpty && displayedDrafts.isEmpty && displayedOutcomes.isEmpty {
                 VStack(spacing: 8) {
                     MarkerIconPlaque(type: .official, size: 32)
                         .opacity(0.75)
@@ -709,6 +766,45 @@ private struct SavedMarkerStatsView: View {
                                         subtitle: formattedDraftMeta(draft),
                                         onResume: { onResumeDraft(draft) },
                                         onDelete: { onDeleteDraft(draft) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Submission outcomes (Merged / Removed) inside Authored lifecycle
+                    if !displayedOutcomes.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                BrassKicker(text: "SUBMISSION UPDATES")
+                                Spacer()
+                                if selectedCategoryKey == SavedMarkerCategory.companion.TYPE_AUTHORED && displayedMarkers.isEmpty {
+                                    Button {
+                                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                            selectedCategoryKey = nil
+                                        }
+                                    } label: {
+                                        Text("Show All")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(LahmColors.primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 2)
+
+                            VStack(spacing: 10) {
+                                ForEach(displayedOutcomes, id: \.id) { outcome in
+                                    SubmissionOutcomeCard(
+                                        outcome: outcome,
+                                        onOpenTarget: {
+                                            if let targetId = outcome.targetMarkerId?.int32Value {
+                                                onOpenTargetMarker(targetId)
+                                            }
+                                        },
+                                        onDismiss: {
+                                            onDismissOutcome(outcome)
+                                        }
                                     )
                                 }
                             }
@@ -821,7 +917,7 @@ private struct DraftMarkerRowCard: View {
 
     private var thumbnail: UIImage? {
         guard let first = draft.photos.first else { return nil }
-        return DraftPhotoStore.shared.loadImage(fileName: first.localFileName)
+        return DraftPhotoStore.shared.loadThumbnail(fileName: first.localFileName, maxPixelSize: 144)
     }
 
     private let accent = SavedCategoryIcon.inkColor(forCategoryType: SavedCategoryIcon.draftsCategoryType)
@@ -903,5 +999,88 @@ private struct DraftMarkerRowCard: View {
         )
         .contentShape(Rectangle())
         .onTapGesture(perform: onResume)
+    }
+}
+
+private struct SubmissionOutcomeCard: View {
+    let outcome: SubmissionOutcomeDto
+    let onOpenTarget: () -> Void
+    let onDismiss: () -> Void
+
+    private var accent: Color {
+        outcome.isMerged ? LahmColors.primary : LahmColors.alert
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(accent.opacity(0.14))
+                Image(systemName: outcome.isMerged ? "arrow.triangle.merge" : "xmark.circle.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(accent)
+            }
+            .frame(width: 40, height: 40)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(outcome.markerName)
+                        .font(LahmTypography.serifRowTitle(15, weight: .semibold))
+                        .foregroundColor(LahmColors.textPrimary)
+                        .lineLimit(2)
+
+                    Text(outcome.isMerged ? "Merged" : "Removed")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(accent.opacity(0.16), in: Capsule())
+                }
+
+                if outcome.isMerged {
+                    let targetName = (outcome.targetMarkerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    Text(targetName.isEmpty ? "Combined into an existing marker." : "Merged into \"\(targetName)\"")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(LahmColors.textSecondary)
+                    if outcome.targetMarkerId != nil {
+                        Button(action: onOpenTarget) {
+                            HStack(spacing: 4) {
+                                Text("View live marker")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Image(systemName: "arrow.right")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .foregroundColor(LahmColors.primary)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 2)
+                    }
+                } else {
+                    let note = (outcome.moderatorNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    Text(note.isEmpty ? "Removed by a moderator." : note)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(LahmColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(LahmColors.textSecondary)
+                    .frame(width: 28, height: 28)
+                    .background(LahmColors.lightBackground, in: Circle())
+                    .overlay(Circle().strokeBorder(LahmColors.separator, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss update")
+        }
+        .padding(12)
+        .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(accent.opacity(0.35), lineWidth: 1)
+        )
     }
 }

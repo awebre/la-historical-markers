@@ -135,6 +135,10 @@ fun ExploreScreen(
     container: AppContainer,
     pendingResumeDraft: DraftMarker? = null,
     onResumeDraftConsumed: () -> Unit = {},
+    deletedDraftId: String? = null,
+    deletedDraftNonce: Int = 0,
+    pendingOpenMarkerId: Int? = null,
+    onOpenMarkerConsumed: () -> Unit = {},
     onOpenDraftsList: () -> Unit = {},
     onContextualActionChange: (ExploreContextualAction) -> Unit = {},
 ) {
@@ -160,6 +164,7 @@ fun ExploreScreen(
     var selectedMarker by remember { mutableStateOf<MarkerDto?>(null) }
     var isAdding by remember { mutableStateOf(false) }
     var activeDraft by remember { mutableStateOf<DraftMarker?>(null) }
+    var confirmReplaceDraft by remember { mutableStateOf<DraftMarker?>(null) }
     var submitSessionKey by remember { mutableIntStateOf(0) }
     var newMarkerLocation by remember { mutableStateOf<UserLocationDto?>(null) }
     var submitSheetCompact by remember { mutableStateOf(true) }
@@ -356,7 +361,39 @@ fun ExploreScreen(
     LaunchedEffect(pendingResumeDraft?.id) {
         val draft = pendingResumeDraft ?: return@LaunchedEffect
         onResumeDraftConsumed()
-        startResumeDraft(draft)
+        if (isAdding && activeDraft?.id != draft.id) {
+            confirmReplaceDraft = draft
+        } else {
+            startResumeDraft(draft)
+        }
+    }
+
+    LaunchedEffect(deletedDraftNonce) {
+        if (deletedDraftNonce > 0 && isAdding && activeDraft?.id != null && activeDraft?.id == deletedDraftId) {
+            isAdding = false
+            activeDraft = null
+            newMarkerLocation = null
+            submitSheetCompact = true
+            isManualLocationStep = false
+            showNewMarkerPin = false
+            sheetDetent = SheetDetent.MEDIUM
+        }
+    }
+
+    LaunchedEffect(pendingOpenMarkerId) {
+        val markerId = pendingOpenMarkerId ?: return@LaunchedEffect
+        onOpenMarkerConsumed()
+        val fetched = runCatching { container.api.getMarkerById(markerId) }.getOrNull() ?: return@LaunchedEffect
+        isAdding = false
+        selectedMarker = fetched
+        sheetDetent = SheetDetent.MEDIUM
+        navigateToLocation(
+            loc = UserLocationDto(fetched.latitude, fetched.longitude),
+            zoomDelta = Locations.MARKER_ZOOM_DELTA,
+            compactOverride = false,
+            detentOverride = SheetDetent.MEDIUM,
+            saveLastRegion = false,
+        )
     }
 
     fun visiblePinTargetYDp(
@@ -752,6 +789,43 @@ fun ExploreScreen(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = dockClearance + 4.dp)
                 .zIndex(35f),
+        )
+    }
+
+    val pendingReplace = confirmReplaceDraft
+    if (pendingReplace != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmReplaceDraft = null },
+            containerColor = palette.surface,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = {
+                Text(
+                    text = "Replace Current Submission?",
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    "You have an active submission open. Resuming \"${pendingReplace.displayTitle}\" will discard your unsaved changes.",
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        confirmReplaceDraft = null
+                        startResumeDraft(pendingReplace)
+                    },
+                ) {
+                    Text("Replace", color = palette.alert, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmReplaceDraft = null }) {
+                    Text("Keep Current", color = palette.textSecondary)
+                }
+            },
         )
     }
 }

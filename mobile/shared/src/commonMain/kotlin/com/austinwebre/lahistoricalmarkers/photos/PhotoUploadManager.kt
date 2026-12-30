@@ -165,7 +165,7 @@ class PhotoUploadManager(
         startUploadJob(id, provider)
     }
 
-    fun deletePhoto(id: String) {
+    fun deletePhoto(id: String, deleteRemote: Boolean = true) {
         var removedEntry: InternalEntry? = null
         entries.update { current ->
             removedEntry = current.firstOrNull { it.item.id == id }
@@ -175,9 +175,34 @@ class PhotoUploadManager(
         removed.job?.cancel()
         publishPhotos()
         val guid = removed.item.guid
-        if (!guid.isNullOrBlank()) {
+        if (deleteRemote && !guid.isNullOrBlank()) {
             scope.launch(workerDispatcher) {
                 runCatching { api.deletePhoto(guid) }
+            }
+        }
+    }
+
+    /**
+     * Cancels all in-flight uploads, clears the photo list, and deletes remote blobs
+     * uploaded during this session EXCEPT any GUIDs in [preserveGuids] (e.g. photos still
+     * referenced by an existing saved draft when the user discards edits).
+     */
+    fun discardSession(preserveGuids: Set<String> = emptySet()) {
+        var oldEntries: List<InternalEntry> = emptyList()
+        entries.update { current ->
+            oldEntries = current
+            emptyList()
+        }
+        oldEntries.forEach { it.job?.cancel() }
+        publishPhotos()
+        val guidsToDelete = oldEntries
+            .mapNotNull { it.item.guid?.trim() }
+            .filter { it.isNotEmpty() && it !in preserveGuids }
+        if (guidsToDelete.isNotEmpty()) {
+            scope.launch(workerDispatcher) {
+                guidsToDelete.forEach { guid ->
+                    runCatching { api.deletePhoto(guid) }
+                }
             }
         }
     }

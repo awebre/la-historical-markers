@@ -1,5 +1,6 @@
 using FastEndpoints;
 using LaHistoricalMarkers.Core.Features.Markers;
+using LaHistoricalMarkers.Core.Features.Notifications;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
 using LAHistoricalMarkers.Web.Features.Auth;
 
@@ -8,10 +9,14 @@ namespace LAHistoricalMarkers.Web.Endpoints.Markers;
 public class EditMarker : OtpAuthenticedEndpoint<EditMarkerRequest, EmptyResponse>
 {
     private readonly MarkersService markersService;
+    private readonly SubmissionOutcomeService submissionOutcomeService;
 
-    public EditMarker(MarkersService markersService)
+    public EditMarker(
+        MarkersService markersService,
+        SubmissionOutcomeService submissionOutcomeService)
     {
         this.markersService = markersService;
+        this.submissionOutcomeService = submissionOutcomeService;
     }
 
     public override void Configure()
@@ -33,23 +38,32 @@ public class EditMarker : OtpAuthenticedEndpoint<EditMarkerRequest, EmptyRespons
             Type = req.Type,
         };
 
+        SubmissionStatusUpdateQueueMessage? notification = null;
         if (User.IsModeratorOrAdmin())
         {
-            var updated = await markersService.EditMarkerAsModeratorAsync(markerDto);
+            Guid? actorUserId = User.TryGetUserId(out var parsedUserId) ? parsedUserId : null;
+            var (updated, pendingNotification) = await markersService.EditMarkerAsModeratorAsync(markerDto, actorUserId);
             if (!updated)
             {
                 await Send.NotFoundAsync(ct);
                 return;
             }
+            notification = pendingNotification;
         }
         else
         {
-            var result = await markersService.EditMarker(markerDto, req.Otp ?? string.Empty);
+            var (result, pendingNotification) = await markersService.EditMarkerWithTransitionAsync(markerDto, req.Otp ?? string.Empty);
             if (result == EditMarkerResult.Unauthenticated)
             {
                 await Send.UnauthorizedAsync(ct);
                 return;
             }
+            notification = pendingNotification;
+        }
+
+        if (notification is not null)
+        {
+            await submissionOutcomeService.EnqueueSubmissionUpdateBestEffortAsync(notification);
         }
 
         await Send.OkAsync(ct);

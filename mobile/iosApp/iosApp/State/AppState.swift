@@ -42,8 +42,13 @@ final class AppState: ObservableObject {
     @Published var savedMarkers: [SavedMarker]
     @Published var draftMarkers: [DraftMarker]
     @Published var pendingResumeDraft: DraftMarker? = nil
+    @Published var lastDeletedDraftId: String? = nil
+    @Published var deletedDraftNonce: Int = 0
     @Published var openMyMarkersDraftsTrigger: Int = 0
+    @Published var openMyMarkersAuthoredTrigger: Int = 0
+    @Published var pendingOpenMarkerId: Int32? = nil
     @Published var authoredApprovalStatus: [Int32: Bool] = [:]
+    @Published var submissionOutcomes: [SubmissionOutcomeDto] = []
     @Published var toastMessage: String? = nil
 
     // Shared Explore contextual dock orb state
@@ -114,6 +119,7 @@ final class AppState: ObservableObject {
                 } else if !snapshot.isSignedIn && wasSignedIn {
                     self?.container.savedMarkersRepository.clearAuthoredApprovalStatus()
                     self?.authoredApprovalStatus = [:]
+                    self?.submissionOutcomes = []
                 }
                 wasSignedIn = snapshot.isSignedIn
                 await PushNotificationManager.shared.syncIfEligible()
@@ -186,6 +192,10 @@ final class AppState: ObservableObject {
             return
         }
         refreshDraftMarkers()
+        if deleteRemoteUploads {
+            lastDeletedDraftId = id
+            deletedDraftNonce += 1
+        }
         DraftPhotoStore.shared.deletePhotos(fileNames: removed.photos.map { $0.localFileName })
         if deleteRemoteUploads {
             let guids = removed.photos.compactMap { $0.uploadedGuid }.filter { !$0.isEmpty }
@@ -210,10 +220,38 @@ final class AppState: ObservableObject {
         selectedTab = .myMarkers
     }
 
+    func openAuthoredInMyMarkers() {
+        openMyMarkersAuthoredTrigger += 1
+        selectedTab = .myMarkers
+    }
+
+    func openMarkerInExplore(markerId: Int32) {
+        pendingOpenMarkerId = markerId
+        selectedTab = .explore
+    }
+
+    func dismissSubmissionOutcome(id: Int64) async {
+        container.savedMarkersRepository.removeLocalOutcome(outcomeId: id)
+        submissionOutcomes.removeAll { $0.id == id }
+        try? await container.authSession.dismissSubmissionOutcome(outcomeId: id)
+    }
+
     func syncAuthoredMarkers() async {
         guard authSession.isSignedIn else {
             container.savedMarkersRepository.clearAuthoredApprovalStatus()
             authoredApprovalStatus = [:]
+            submissionOutcomes = []
+            return
+        }
+        if let response = try? await container.authSession.getAuthoredSubmissions() {
+            container.savedMarkersRepository.syncAuthoredSubmissions(response: response)
+            refreshSavedMarkers()
+            var map: [Int32: Bool] = [:]
+            for marker in response.markers {
+                map[marker.id] = marker.isApproved
+            }
+            authoredApprovalStatus = map
+            submissionOutcomes = response.outcomes
             return
         }
         guard let serverMarkers = try? await container.authSession.getAuthoredMarkers() else {

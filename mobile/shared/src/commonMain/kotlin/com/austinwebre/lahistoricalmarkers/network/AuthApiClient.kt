@@ -4,6 +4,7 @@ import com.austinwebre.lahistoricalmarkers.config.AppConfig
 import com.austinwebre.lahistoricalmarkers.model.AnonymousPasskeyRegisterOptionsRequest
 import com.austinwebre.lahistoricalmarkers.model.AuthTokenResponse
 import com.austinwebre.lahistoricalmarkers.model.AuthUserDto
+import com.austinwebre.lahistoricalmarkers.model.AuthoredSubmissionsResponse
 import com.austinwebre.lahistoricalmarkers.model.CreateInviteRequest
 import com.austinwebre.lahistoricalmarkers.model.DevLoginRequest
 import com.austinwebre.lahistoricalmarkers.model.DeviceLinkCodeResponse
@@ -16,12 +17,14 @@ import com.austinwebre.lahistoricalmarkers.model.PasskeyRegisterOptionsRequest
 import com.austinwebre.lahistoricalmarkers.model.PasskeySummaryDto
 import com.austinwebre.lahistoricalmarkers.model.PasskeyVerifyRequest
 import com.austinwebre.lahistoricalmarkers.model.RefreshSessionRequest
+import com.austinwebre.lahistoricalmarkers.model.UpdateCurrentUserRequest
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
@@ -151,6 +154,49 @@ class AuthApiClient internal constructor(
             throw ApiException(
                 response.status.value,
                 extractApiErrorMessage(response, "Failed to load authored markers"),
+            )
+        }
+        return response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun getAuthoredSubmissions(accessToken: String): AuthoredSubmissionsResponse {
+        val response = client.get("$apiBaseUrl/auth/submissions") {
+            bearerAuth(accessToken)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to load authored submissions"),
+            )
+        }
+        return response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun dismissSubmissionOutcome(accessToken: String, outcomeId: Long) {
+        val response = client.post("$apiBaseUrl/auth/submissions/outcomes/$outcomeId/dismiss") {
+            bearerAuth(accessToken)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to dismiss submission update"),
+            )
+        }
+    }
+
+    @Throws(Throwable::class)
+    suspend fun updateDisplayName(accessToken: String, displayName: String?): AuthUserDto {
+        val response = client.patch("$apiBaseUrl/auth/me") {
+            bearerAuth(accessToken)
+            contentType(ContentType.Application.Json)
+            setBody(UpdateCurrentUserRequest(displayName = displayName))
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to update display name"),
             )
         }
         return response.body()

@@ -77,11 +77,16 @@ object PushNotificationManager {
         }
     }
 
-    suspend fun syncIfEligible(context: Context, container: AppContainer) {
+    private fun isAnyEnabled(container: AppContainer): Boolean {
         val snapshot = container.authSession.currentSnapshot
-        val isModerator = snapshot.isSignedIn &&
-            (snapshot.user?.isModerator == true || snapshot.user?.isAdmin == true)
-        if (!isModerator || !container.pushPreferencesRepository.currentEnabled) return
+        if (!snapshot.isSignedIn) return false
+        val isModerator = snapshot.user?.isModerator == true || snapshot.user?.isAdmin == true
+        val prefs = container.pushPreferencesRepository
+        return (isModerator && prefs.currentEnabled) || prefs.currentSubmissionUpdatesEnabled
+    }
+
+    suspend fun syncIfEligible(context: Context, container: AppContainer) {
+        if (!isAnyEnabled(container)) return
         if (!hasNotificationPermission(context) || !isFirebaseConfigured(context)) return
 
         runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = true }
@@ -93,34 +98,74 @@ object PushNotificationManager {
         context: Context,
         container: AppContainer,
         enabled: Boolean,
+    ): String = updatePreferences(
+        context = context,
+        container = container,
+        newModeratorEnabled = enabled,
+        newSubmissionEnabled = container.pushPreferencesRepository.currentSubmissionUpdatesEnabled,
+        enabledToast = "Moderation alerts enabled.",
+        disabledToast = "Moderation alerts turned off.",
+    )
+
+    suspend fun setSubmissionUpdatesEnabled(
+        context: Context,
+        container: AppContainer,
+        enabled: Boolean,
+    ): String = updatePreferences(
+        context = context,
+        container = container,
+        newModeratorEnabled = container.pushPreferencesRepository.currentEnabled,
+        newSubmissionEnabled = enabled,
+        enabledToast = "Submission update alerts enabled.",
+        disabledToast = "Submission update alerts turned off.",
+    )
+
+    private suspend fun updatePreferences(
+        context: Context,
+        container: AppContainer,
+        newModeratorEnabled: Boolean,
+        newSubmissionEnabled: Boolean,
+        enabledToast: String,
+        disabledToast: String,
     ): String {
-        if (enabled) {
+        val prefs = container.pushPreferencesRepository
+        val snapshot = container.authSession.currentSnapshot
+        val isModerator = snapshot.isSignedIn &&
+            (snapshot.user?.isModerator == true || snapshot.user?.isAdmin == true)
+        val wantsAny = (isModerator && newModeratorEnabled) || newSubmissionEnabled
+
+        if (wantsAny) {
             if (!isFirebaseConfigured(context)) {
-                container.pushPreferencesRepository.setEnabled(false)
+                prefs.setEnabled(false)
+                prefs.setSubmissionUpdatesEnabled(false)
                 return "Push notifications aren't configured in this build yet."
             }
             if (!hasNotificationPermission(context)) {
-                container.pushPreferencesRepository.setEnabled(false)
+                prefs.setEnabled(false)
+                prefs.setSubmissionUpdatesEnabled(false)
                 return "Enable notifications for LAHM in Android Settings."
             }
 
+            val turningOn = (newModeratorEnabled && !prefs.currentEnabled) ||
+                (newSubmissionEnabled && !prefs.currentSubmissionUpdatesEnabled)
             ensureNotificationChannel(context)
-            container.pushPreferencesRepository.setEnabled(true)
+            prefs.setEnabled(newModeratorEnabled)
+            prefs.setSubmissionUpdatesEnabled(newSubmissionEnabled)
             runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = true }
             val token = fetchFcmToken()
             return if (!token.isNullOrBlank() && registerTokenWithBackend(container, token)) {
-                "Moderation alerts enabled."
+                if (turningOn) enabledToast else disabledToast
             } else {
-                "Enabled locally — will finish syncing shortly."
+                "Saved locally — will finish syncing shortly."
             }
         } else {
-            val token = container.pushPreferencesRepository.getLastRegisteredToken()
-            if (!token.isNullOrBlank() && container.authSession.currentSnapshot.isSignedIn) {
+            val token = prefs.getLastRegisteredToken()
+            if (!token.isNullOrBlank() && snapshot.isSignedIn) {
                 runCatching { container.moderationApi.unregisterPushToken(token) }
             }
             disableAndDeleteFcmToken(context)
-            container.pushPreferencesRepository.clearRegistration()
-            return "Moderation alerts turned off."
+            prefs.clearRegistration()
+            return disabledToast
         }
     }
 
@@ -147,18 +192,25 @@ object PushNotificationManager {
     suspend fun registerTokenWithBackend(container: AppContainer, token: String): Boolean {
         val clean = token.trim()
         if (clean.isEmpty()) return false
+        val snapshot = container.authSession.currentSnapshot
+        val isModerator = snapshot.isSignedIn &&
+            (snapshot.user?.isModerator == true || snapshot.user?.isAdmin == true)
+        val prefs = container.pushPreferencesRepository
+        val modAlerts = isModerator && prefs.currentEnabled
+        val submissionAlerts = prefs.currentSubmissionUpdatesEnabled
         return runCatching {
             container.moderationApi.registerPushToken(
                 RegisterPushTokenRequestDto(
                     token = clean,
                     platform = "android",
                     deviceLabel = defaultDeviceLabel(),
-                    notifyPendingMarkers = true,
-                    notifyReports = true,
-                    notifyFeedback = true,
+                    notifyPendingMarkers = modAlerts,
+                    notifyReports = modAlerts,
+                    notifyFeedback = modAlerts,
+                    notifySubmissionUpdates = submissionAlerts,
                 ),
             )
-            container.pushPreferencesRepository.setLastRegisteredToken(clean)
+            prefs.setLastRegisteredToken(clean)
             true
         }.getOrDefault(false)
     }
@@ -199,9 +251,10 @@ class LahmFirebaseMessagingService : FirebaseMessagingService() {
         val app = application as? LahmApplication ?: return
         val container = app.appContainer
         val snapshot = container.authSession.currentSnapshot
+        val prefs = container.pushPreferencesRepository
         val isModerator = snapshot.isSignedIn &&
             (snapshot.user?.isModerator == true || snapshot.user?.isAdmin == true)
-        if (!isModerator || !container.pushPreferencesRepository.currentEnabled) return
+        if (!snapshot.isSignedIn || (!(isModerator && prefs.currentEnabled) && !prefs.currentSubmissionUpdatesEnabled)) return
 
         serviceScope.launch {
             PushNotificationManager.registerTokenWithBackend(container, token)

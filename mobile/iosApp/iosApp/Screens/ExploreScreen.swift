@@ -34,6 +34,7 @@ struct ExploreScreen: View {
     @State private var submitSheetCompact = true
     @State private var isManualLocationStep = false
     @State private var showNewMarkerPin = false
+    @State private var confirmReplaceDraft: DraftMarker? = nil
 
     @State private var sheetDetent: SheetDetent = .medium
     @State private var mapScreenSize: CGSize = UIScreen.main.bounds.size
@@ -369,8 +370,45 @@ struct ExploreScreen: View {
         .onChange(of: appState.pendingResumeDraft?.id) { _, _ in
             consumePendingResumeDraftIfNeeded()
         }
+        .onChange(of: appState.deletedDraftNonce) { _, _ in
+            if isAdding, let activeId = activeDraft?.id, activeId == appState.lastDeletedDraftId {
+                dismissActiveKeyboard()
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                    isAdding = false
+                    activeDraft = nil
+                    submitSheetCompact = true
+                    isManualLocationStep = false
+                    showNewMarkerPin = false
+                    sheetDetent = .medium
+                }
+                newMarkerLocation = nil
+            }
+        }
+        .onChange(of: appState.pendingOpenMarkerId) { _, _ in
+            consumePendingOpenMarkerIfNeeded()
+        }
+        .alert(
+            "Replace Current Submission?",
+            isPresented: Binding(
+                get: { confirmReplaceDraft != nil },
+                set: { if !$0 { confirmReplaceDraft = nil } }
+            )
+        ) {
+            Button("Replace", role: .destructive) {
+                if let draft = confirmReplaceDraft {
+                    confirmReplaceDraft = nil
+                    resumeDraftSubmission(draft)
+                }
+            }
+            Button("Keep Current", role: .cancel) {
+                confirmReplaceDraft = nil
+            }
+        } message: {
+            Text("You have an active submission open. Resuming \"\(confirmReplaceDraft?.displayTitle ?? "this draft")\" will discard your unsaved changes.")
+        }
         .onAppear {
             consumePendingResumeDraftIfNeeded()
+            consumePendingOpenMarkerIfNeeded()
         }
         .onChange(of: locationManager.currentLocation) { _, newLoc in
             scheduleLocationDebounce(newLoc)
@@ -457,7 +495,21 @@ struct ExploreScreen: View {
     private func consumePendingResumeDraftIfNeeded() {
         guard let draft = appState.pendingResumeDraft else { return }
         appState.pendingResumeDraft = nil
+        if isAdding && activeDraft?.id != draft.id {
+            confirmReplaceDraft = draft
+            return
+        }
         resumeDraftSubmission(draft)
+    }
+
+    private func consumePendingOpenMarkerIfNeeded() {
+        guard let markerId = appState.pendingOpenMarkerId else { return }
+        appState.pendingOpenMarkerId = nil
+        Task {
+            if let marker = try? await appState.container.api.getMarkerById(id: markerId) {
+                selectMarkerAndNavigate(marker)
+            }
+        }
     }
 
     private func resumeDraftSubmission(_ draft: DraftMarker) {

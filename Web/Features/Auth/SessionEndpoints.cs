@@ -98,6 +98,46 @@ public sealed class GetCurrentUserEndpoint : EndpointWithoutRequest<AuthUserDto>
     }
 }
 
+public sealed class UpdateCurrentUserRequest
+{
+    public string? DisplayName { get; set; }
+}
+
+public sealed class UpdateCurrentUserEndpoint : Endpoint<UpdateCurrentUserRequest, AuthUserDto>
+{
+    private readonly DapperUserStore userStore;
+
+    public UpdateCurrentUserEndpoint(DapperUserStore userStore)
+    {
+        this.userStore = userStore;
+    }
+
+    public override void Configure()
+    {
+        Patch("auth/me");
+        Policies(AuthPolicies.AuthenticatedUser);
+    }
+
+    public override async Task HandleAsync(UpdateCurrentUserRequest req, CancellationToken ct)
+    {
+        if (!User.TryGetUserId(out var userId))
+        {
+            await Send.UnauthorizedAsync(ct);
+            return;
+        }
+
+        var updated = await userStore.UpdateDisplayNameAsync(userId, req.DisplayName, ct);
+        if (updated is null)
+        {
+            await Send.UnauthorizedAsync(ct);
+            return;
+        }
+
+        var roles = await userStore.GetRolesAsync(updated.Id, ct);
+        await Send.OkAsync(new AuthUserDto(updated.Id, updated.UserName, updated.DisplayName ?? string.Empty, roles), ct);
+    }
+}
+
 public sealed class ListMySessionsEndpoint : EndpointWithoutRequest<IReadOnlyList<SessionSummaryDto>>
 {
     private readonly SessionService sessionService;

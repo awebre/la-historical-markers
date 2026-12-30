@@ -12,6 +12,7 @@ namespace LaHistoricalMarkers.Core.Infrastructure;
 
 // Queue messages use the original PascalCase JSON inside a base64 envelope.
 [JsonSerializable(typeof(InviteEmailQueueMessage))]
+[JsonSerializable(typeof(SubmissionStatusUpdateQueueMessage))]
 [JsonSerializable(typeof(PendingSubmissionDto))]
 [JsonSerializable(typeof(UserReportDto))]
 [JsonSerializable(typeof(UserFeedbackDto))]

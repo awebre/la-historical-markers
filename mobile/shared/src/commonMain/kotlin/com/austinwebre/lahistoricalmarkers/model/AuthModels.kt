@@ -122,6 +122,35 @@ internal data class CreateInviteRequest(
 )
 
 @Serializable
+data class SubmissionOutcomeDto(
+    val id: Long,
+    val originalMarkerId: Int,
+    val markerName: String,
+    val outcome: String,
+    val targetMarkerId: Int? = null,
+    val targetMarkerName: String? = null,
+    val moderatorNote: String? = null,
+    val createdAt: String = "",
+) {
+    val isMerged: Boolean
+        get() = outcome.equals("merged", ignoreCase = true)
+
+    val isRemoved: Boolean
+        get() = outcome.equals("removed", ignoreCase = true)
+}
+
+@Serializable
+data class AuthoredSubmissionsResponse(
+    val markers: List<MarkerDto> = emptyList(),
+    val outcomes: List<SubmissionOutcomeDto> = emptyList(),
+)
+
+@Serializable
+internal data class UpdateCurrentUserRequest(
+    val displayName: String? = null,
+)
+
+@Serializable
 internal data class DevLoginRequest(
     val userName: String? = null,
     val displayName: String? = null,

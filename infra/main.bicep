@@ -121,6 +121,8 @@ var queueNames = [
   'la-hm-user-feedback-2-poison'
   'la-hm-invites'
   'la-hm-invites-poison'
+  'la-hm-submission-updates'
+  'la-hm-submission-updates-poison'
 ]
 
 resource managedEnvironment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
@@ -453,6 +455,15 @@ resource workersApp 'Microsoft.App/containerApps@2025-01-01' = if (!migrationOnl
               accountName: queuesStorageAccount.name
               identity: 'system'
               queueName: 'la-hm-invites'
+              queueLength: 1
+            }
+          }
+          {
+            name: 'submission-updates'
+            azureQueue: {
+              accountName: queuesStorageAccount.name
+              identity: 'system'
+              queueName: 'la-hm-submission-updates'
               queueLength: 1
             }
           }

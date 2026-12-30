@@ -17,16 +17,36 @@ struct UploadedPhotoEntry: Identifiable {
 @MainActor
 final class PhotoUploadStore: ObservableObject {
     @Published var photos: [UploadedPhotoEntry] = []
+    @Published var isLoadingLocalPhotos: Bool = false
     static let maxPhotos = Int(PhotoUploadManager.companion.MAX_PHOTOS)
 
     private var sharedManager: PhotoUploadManager?
+    private var apiClient: MarkersApiClient?
     private var thumbnails: [String: UIImage] = [:]
     private var localRawData: [String: Data] = [:]
     private var persistedFileNames: [String: String] = [:]
+    private var draftPreservedGuids: Set<String> = []
+    private var deferredDeleteGuids: [String] = []
+    private var inFlightLoadTasks: [UUID: Task<Void, Never>] = [:]
     private var observationTask: Task<Void, Never>?
+    var preserveSessionOnDeinit: Bool = false
 
     deinit {
         observationTask?.cancel()
+        for task in inFlightLoadTasks.values {
+            task.cancel()
+        }
+        if !preserveSessionOnDeinit, let api = apiClient, let manager = sharedManager {
+            let preserve = draftPreservedGuids
+            let orphanGuids = manager.uploadedGuids.filter { !preserve.contains($0) }
+            if !orphanGuids.isEmpty {
+                Task.detached(priority: .utility) {
+                    for guid in orphanGuids {
+                        _ = try? await api.deletePhoto(photoGuid: guid)
+                    }
+                }
+            }
+        }
         sharedManager?.close()
     }
 
@@ -53,6 +73,7 @@ final class PhotoUploadStore: ObservableObject {
     }
 
     private func ensureManager(api: MarkersApiClient) -> PhotoUploadManager {
+        apiClient = api
         if let existing = sharedManager {
             return existing
         }
@@ -110,16 +131,39 @@ final class PhotoUploadStore: ObservableObject {
         )
     }
 
+    func trackLocalPhotoLoad(_ work: @escaping @MainActor () async -> Void) {
+        let token = UUID()
+        isLoadingLocalPhotos = true
+        let task = Task { @MainActor [weak self] in
+            defer {
+                self?.inFlightLoadTasks.removeValue(forKey: token)
+                self?.isLoadingLocalPhotos = !(self?.inFlightLoadTasks.isEmpty ?? true)
+            }
+            await work()
+        }
+        inFlightLoadTasks[token] = task
+    }
+
+    func waitForPendingPhotoLoads() async {
+        while !inFlightLoadTasks.isEmpty {
+            let tasks = Array(inFlightLoadTasks.values)
+            for task in tasks {
+                await task.value
+            }
+        }
+    }
+
     func addCameraImage(_ image: UIImage, api: MarkersApiClient) {
         let manager = ensureManager(api: api)
         guard remainingSlots > 0 else { return }
         let id = UUID().uuidString.lowercased()
         thumbnails[id] = image
-        Task.detached(priority: .userInitiated) { [weak self] in
-            guard let data = image.jpegData(compressionQuality: 0.92) else { return }
-            await MainActor.run {
-                self?.localRawData[id] = data
-            }
+        trackLocalPhotoLoad { [weak self] in
+            let data = await Task.detached(priority: .userInitiated) {
+                image.jpegData(compressionQuality: 0.92)
+            }.value
+            guard let self, let data else { return }
+            self.localRawData[id] = data
             IosPhotoBridge.shared.addPhotoData(
                 manager: manager,
                 id: id,
@@ -142,14 +186,55 @@ final class PhotoUploadStore: ObservableObject {
     }
 
     func deletePhoto(id: String, api: MarkersApiClient) {
+        let existingGuid = photos.first(where: { $0.id == id })?.guid
         thumbnails.removeValue(forKey: id)
         localRawData.removeValue(forKey: id)
         persistedFileNames.removeValue(forKey: id)
-        sharedManager?.deletePhoto(id: id)
+        if let guid = existingGuid, draftPreservedGuids.contains(guid) {
+            // Defer remote deletion until the draft is saved or submitted so Discard
+            // never destroys a photo still referenced by the saved draft.
+            if !deferredDeleteGuids.contains(guid) {
+                deferredDeleteGuids.append(guid)
+            }
+            sharedManager?.deletePhoto(id: id, deleteRemote: false)
+        } else {
+            sharedManager?.deletePhoto(id: id, deleteRemote: true)
+        }
     }
 
-    func snapshotDraftPhotos() -> [DraftPhoto] {
+    func flushDeferredRemoteDeletes(api: MarkersApiClient) {
+        let remainingGuids = Set(uploadedGuids)
+        let toDelete = deferredDeleteGuids.filter { !$0.isEmpty && !remainingGuids.contains($0) }
+        deferredDeleteGuids.removeAll()
+        draftPreservedGuids = remainingGuids
+        guard !toDelete.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for guid in toDelete {
+                _ = try? await api.deletePhoto(photoGuid: guid)
+            }
+        }
+    }
+
+    func discardSession(api: MarkersApiClient) {
+        preserveSessionOnDeinit = true
+        deferredDeleteGuids.removeAll()
+        let preserve = draftPreservedGuids
+        let orphanGuids = uploadedGuids.filter { !preserve.contains($0) }
+        sharedManager?.clear()
+        thumbnails.removeAll()
+        localRawData.removeAll()
+        persistedFileNames.removeAll()
+        guard !orphanGuids.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for guid in orphanGuids {
+                _ = try? await api.deletePhoto(photoGuid: guid)
+            }
+        }
+    }
+
+    func snapshotDraftPhotos() -> (photos: [DraftPhoto], failedCount: Int) {
         var result: [DraftPhoto] = []
+        var failedCount = 0
         for entry in photos {
             let fileName: String
             if let existingFile = persistedFileNames[entry.id] {
@@ -159,6 +244,7 @@ final class PhotoUploadStore: ObservableObject {
                 persistedFileNames[entry.id] = saved
                 fileName = saved
             } else {
+                failedCount += 1
                 continue
             }
             result.append(
@@ -169,7 +255,7 @@ final class PhotoUploadStore: ObservableObject {
                 )
             )
         }
-        return result
+        return (result, failedCount)
     }
 
     func restoreFromDraft(_ draft: DraftMarker, api: MarkersApiClient) {
@@ -178,6 +264,12 @@ final class PhotoUploadStore: ObservableObject {
         thumbnails.removeAll()
         localRawData.removeAll()
         persistedFileNames.removeAll()
+        deferredDeleteGuids.removeAll()
+        draftPreservedGuids = Set(
+            draft.photos
+                .compactMap { $0.uploadedGuid?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
 
         for draftPhoto in draft.photos {
             let data = DraftPhotoStore.shared.loadData(fileName: draftPhoto.localFileName)
@@ -328,7 +420,7 @@ struct ImagePreviewPickerView: View {
             guard !newItems.isEmpty else { return }
             let itemsToLoad = newItems
             pickerItems = []
-            Task {
+            photoStore.trackLocalPhotoLoad {
                 for item in itemsToLoad {
                     if let data = try? await item.loadTransferable(type: Data.self) {
                         photoStore.addPhotoData(data, api: appState.container.api)
@@ -539,6 +631,7 @@ private enum SubmitStep: Equatable {
 struct SubmitMarkerView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var locationManager: LocationManager
+    @ObservedObject private var pushManager = PushNotificationManager.shared
 
     @Binding var location: UserLocationDto?
     var initialDraft: DraftMarker? = nil
@@ -564,7 +657,9 @@ struct SubmitMarkerView: View {
     @State private var useDeviceLocation = true
     @State private var coordinatesValid = true
     @State private var isSubmitting = false
+    @State private var isSavingDraft = false
     @State private var isCreatingAccount = false
+    @State private var locationRequestToken = UUID()
     @State private var error = ""
     @State private var name = ""
     @State private var descriptionText = ""
@@ -663,6 +758,7 @@ struct SubmitMarkerView: View {
             guard !didInitialize else { return }
             didInitialize = true
             if let draft = initialDraft {
+                locationRequestToken = UUID()
                 draftId = draft.id
                 draftCreatedAtEpochMs = draft.createdAtEpochMs
                 name = draft.name
@@ -671,6 +767,8 @@ struct SubmitMarkerView: View {
                 useDeviceLocation = false
                 if let lat = draft.latitude?.doubleValue, let lng = draft.longitude?.doubleValue {
                     location = UserLocationDto(latitude: lat, longitude: lng)
+                } else {
+                    location = nil
                 }
                 if !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                     !draft.description_.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -695,6 +793,7 @@ struct SubmitMarkerView: View {
             }
         }
         .onChange(of: useDeviceLocation) { _, isDevice in
+            guard draftId == nil && step != .review else { return }
             if isDevice {
                 requestDeviceLocation(focusAfterFetch: step != .start)
             } else if location == nil {
@@ -729,12 +828,12 @@ struct SubmitMarkerView: View {
             }
         }
         .onDisappear {
+            locationRequestToken = UUID()
             photoScanTask?.cancel()
         }
-        .confirmationDialog(
+        .alert(
             hasDraftableProgress ? "Save this marker as a draft?" : "Cancel submission?",
-            isPresented: $showCancelConfirm,
-            titleVisibility: .visible
+            isPresented: $showCancelConfirm
         ) {
             if hasDraftableProgress {
                 Button("Save Draft") {
@@ -743,6 +842,8 @@ struct SubmitMarkerView: View {
             }
             Button(hasDraftableProgress ? "Discard" : "Yes, Cancel", role: .destructive) {
                 dismissActiveKeyboard()
+                locationRequestToken = UUID()
+                photoStore.discardSession(api: appState.container.api)
                 onCancel()
             }
             Button("Keep Editing", role: .cancel) {}
@@ -990,6 +1091,8 @@ struct SubmitMarkerView: View {
 
                 if !appState.authSession.isSignedIn {
                     anonymousAccountOptInCard
+                } else if !pushManager.submissionUpdatesEnabled && pushManager.isFirebaseAvailable {
+                    submissionUpdatesPushCard
                 }
             } else {
                 Text("Please update the marker location in order to enter the name and description.")
@@ -1249,7 +1352,7 @@ struct SubmitMarkerView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(isSubmitting)
+                .disabled(isSubmitting || isSavingDraft)
                 .accessibilityIdentifier(TestIds.shared.SUBMIT_SAVE_DRAFT_BUTTON)
             }
 
@@ -1494,8 +1597,15 @@ struct SubmitMarkerView: View {
     }
 
     private func requestDeviceLocation(focusAfterFetch: Bool) {
+        let token = UUID()
+        locationRequestToken = token
         locationManager.requestOneShotLocation { loc in
-            guard useDeviceLocation else { return }
+            guard locationRequestToken == token,
+                  useDeviceLocation,
+                  draftId == nil,
+                  step != .review else {
+                return
+            }
             location = loc
             if focusAfterFetch {
                 let delta = step == .confirmLocation
@@ -1537,6 +1647,46 @@ struct SubmitMarkerView: View {
             }
             .buttonStyle(.plain)
             .disabled(isCreatingAccount || isSubmitting)
+        }
+        .padding(11)
+        .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(LahmColors.separator, lineWidth: 1)
+        )
+    }
+
+    private var submissionUpdatesPushCard: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "bell.badge.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(LahmColors.secondaryPin)
+                .frame(width: 34, height: 34)
+                .background(LahmColors.secondaryPin.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Get notified when reviewed?")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(LahmColors.textPrimary)
+                Text("Know when it's approved, merged, or removed.")
+                    .font(.system(size: 12))
+                    .foregroundColor(LahmColors.textSecondary)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                Task { await pushManager.setSubmissionUpdatesEnabled(true) }
+            } label: {
+                Text(pushManager.isUpdating ? "Saving..." : "Notify Me")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(LahmColors.onPrimary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(LahmColors.secondaryPin, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(pushManager.isUpdating || isSubmitting)
         }
         .padding(11)
         .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1614,6 +1764,8 @@ struct SubmitMarkerView: View {
                     ]
                 )
             )
+            photoStore.preserveSessionOnDeinit = true
+            photoStore.flushDeferredRemoteDeletes(api: appState.container.api)
             if let existingDraftId = draftId {
                 appState.deleteDraft(id: existingDraftId, deleteRemoteUploads: false)
             }
@@ -1631,26 +1783,39 @@ struct SubmitMarkerView: View {
     }
 
     private func saveCurrentDraft() {
+        guard !isSavingDraft else { return }
         dismissActiveKeyboard()
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
-        let id = draftId ?? UUID().uuidString.lowercased()
-        let createdAt = draftCreatedAtEpochMs > 0 ? draftCreatedAtEpochMs : nowMs
-        let draftPhotos = photoStore.snapshotDraftPhotos()
-        let draft = DraftMarker(
-            id: id,
-            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            description: descriptionText.trimmingCharacters(in: .whitespacesAndNewlines),
-            type: markerType,
-            latitude: location.map { KotlinDouble(value: $0.latitude) },
-            longitude: location.map { KotlinDouble(value: $0.longitude) },
-            photos: draftPhotos,
-            createdAtEpochMs: createdAt,
-            updatedAtEpochMs: nowMs
-        )
-        draftId = id
-        draftCreatedAtEpochMs = createdAt
-        appState.saveDraft(draft)
-        onDraftSaved(draft)
+        isSavingDraft = true
+        error = ""
+        Task { @MainActor in
+            defer { isSavingDraft = false }
+            await photoStore.waitForPendingPhotoLoads()
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+            let id = draftId ?? UUID().uuidString.lowercased()
+            let createdAt = draftCreatedAtEpochMs > 0 ? draftCreatedAtEpochMs : nowMs
+            let snapshot = photoStore.snapshotDraftPhotos()
+            if snapshot.failedCount > 0 {
+                error = "Could not save \(snapshot.failedCount) \(snapshot.failedCount == 1 ? "photo" : "photos") locally. Please try again."
+                return
+            }
+            let draft = DraftMarker(
+                id: id,
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                description: descriptionText.trimmingCharacters(in: .whitespacesAndNewlines),
+                type: markerType,
+                latitude: location.map { KotlinDouble(value: $0.latitude) },
+                longitude: location.map { KotlinDouble(value: $0.longitude) },
+                photos: snapshot.photos,
+                createdAtEpochMs: createdAt,
+                updatedAtEpochMs: nowMs
+            )
+            draftId = id
+            draftCreatedAtEpochMs = createdAt
+            photoStore.preserveSessionOnDeinit = true
+            photoStore.flushDeferredRemoteDeletes(api: appState.container.api)
+            appState.saveDraft(draft)
+            onDraftSaved(draft)
+        }
     }
 
     @ViewBuilder
@@ -1680,6 +1845,7 @@ struct SubmitMarkerView: View {
                 Spacer(minLength: 4)
 
                 Button {
+                    locationRequestToken = UUID()
                     if count == 1 {
                         onResumeExistingDraft(latest)
                     } else {

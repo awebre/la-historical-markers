@@ -11,6 +11,9 @@ namespace LaHistoricalMarkers.Core.Features.Markers;
 public class GetMarkerByIdRequest
 {
     public int Id { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IncludeSubmitterInfo { get; set; }
 }
 
 public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest, MarkerDto>
@@ -26,7 +29,30 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
     {
         await using var connection = new SqlConnection(connectionStringProvider.GetConnectionString());
         await connection.OpenAsync(cancellationToken);
-        var marker = await connection.QueryFirstAsync<MarkerDto>(@"
+
+        MarkerDto marker;
+        if (request.IncludeSubmitterInfo)
+        {
+            marker = await connection.QueryFirstAsync<MarkerDto>(@"
+            SELECT TOP (1) m.[Id]
+                ,COALESCE(m.[Name], '') AS [Name]
+                ,COALESCE(m.[Description], '') AS [Description]
+                ,m.[Location].[Lat] AS [Latitude]
+                ,m.[Location].[Long] AS [Longitude]
+                ,m.[ImageFileName]
+                ,m.[IsApproved]
+                ,m.[CreatedTimestamp]
+                ,m.[Type]
+                ,CAST(CASE WHEN m.[SubmittedByUserId] IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS [HasSubmitter]
+                ,u.[DisplayName] AS [SubmittedByDisplayName]
+            FROM [dbo].[Marker] m
+            LEFT JOIN [dbo].[Users] u ON u.[Id] = m.[SubmittedByUserId]
+            WHERE m.[Id] = @id
+            ", new { id = request.Id });
+        }
+        else
+        {
+            marker = await connection.QueryFirstAsync<MarkerDto>(@"
             SELECT TOP (1) [Id]
                 ,COALESCE([Name], '') AS [Name]
                 ,COALESCE([Description], '') AS [Description]
@@ -39,6 +65,7 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
             FROM [Marker]
             WHERE [Id] = @id
             ", new { id = request.Id });
+        }
 
         marker.Photos = (await connection.QueryAsync<MarkerPhotoDto>(@"
 SELECT [FileGuid], [MarkerId] FROM [MarkerPhotos]

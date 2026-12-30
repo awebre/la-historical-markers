@@ -33,17 +33,22 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Laptop
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -247,22 +252,42 @@ fun SettingScreen(
             val signedInUser = authState.user?.takeIf { authState.isSignedIn }
             if (signedInUser != null) {
                 val pushEnabled by container.pushPreferencesRepository.isEnabled.collectAsState()
+                val submissionPushEnabled by container.pushPreferencesRepository.submissionUpdatesEnabled.collectAsState()
                 var isUpdatingPush by remember { mutableStateOf(false) }
+                var pendingPermissionTarget by remember { mutableStateOf<String?>(null) }
+                var showEditNameDialog by remember { mutableStateOf(false) }
+                var editedDisplayName by remember { mutableStateOf(signedInUser.displayName) }
+                var isSavingDisplayName by remember { mutableStateOf(false) }
+
                 val notificationPermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission(),
                 ) { granted ->
+                    val target = pendingPermissionTarget
+                    pendingPermissionTarget = null
                     if (granted) {
                         isUpdatingPush = true
                         scope.launch {
-                            toastMessage = PushNotificationManager.setModeratorAlertsEnabled(
-                                context = context,
-                                container = container,
-                                enabled = true,
-                            )
+                            toastMessage = if (target == "submission") {
+                                PushNotificationManager.setSubmissionUpdatesEnabled(
+                                    context = context,
+                                    container = container,
+                                    enabled = true,
+                                )
+                            } else {
+                                PushNotificationManager.setModeratorAlertsEnabled(
+                                    context = context,
+                                    container = container,
+                                    enabled = true,
+                                )
+                            }
                             isUpdatingPush = false
                         }
                     } else {
-                        container.pushPreferencesRepository.setEnabled(false)
+                        if (target == "submission") {
+                            container.pushPreferencesRepository.setSubmissionUpdatesEnabled(false)
+                        } else {
+                            container.pushPreferencesRepository.setEnabled(false)
+                        }
                         toastMessage = "Enable notifications for LAHM in Android Settings."
                     }
                 }
@@ -271,13 +296,40 @@ fun SettingScreen(
                     user = signedInUser,
                     isSigningOut = isSigningOut,
                     pushEnabled = pushEnabled,
+                    submissionPushEnabled = submissionPushEnabled,
                     isUpdatingPush = isUpdatingPush,
+                    isSavingDisplayName = isSavingDisplayName,
+                    onEditDisplayName = {
+                        editedDisplayName = signedInUser.displayName
+                        showEditNameDialog = true
+                    },
+                    onToggleSubmissionPush = { enable ->
+                        if (isUpdatingPush) return@SignedInAccountCard
+                        if (enable &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !PushNotificationManager.hasNotificationPermission(context)
+                        ) {
+                            pendingPermissionTarget = "submission"
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            isUpdatingPush = true
+                            scope.launch {
+                                toastMessage = PushNotificationManager.setSubmissionUpdatesEnabled(
+                                    context = context,
+                                    container = container,
+                                    enabled = enable,
+                                )
+                                isUpdatingPush = false
+                            }
+                        }
+                    },
                     onTogglePush = { enable ->
                         if (isUpdatingPush) return@SignedInAccountCard
                         if (enable &&
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             !PushNotificationManager.hasNotificationPermission(context)
                         ) {
+                            pendingPermissionTarget = "moderation"
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
                             isUpdatingPush = true
@@ -304,6 +356,64 @@ fun SettingScreen(
                         }
                     },
                 )
+
+                if (showEditNameDialog) {
+                    AlertDialog(
+                        onDismissRequest = { if (!isSavingDisplayName) showEditNameDialog = false },
+                        containerColor = palette.surface,
+                        titleContentColor = palette.textPrimary,
+                        textContentColor = palette.textSecondary,
+                        title = {
+                            Text(
+                                text = "Display Name",
+                                fontFamily = FontFamily.Serif,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Set an optional display name for your account. Leave blank to stay unnamed.")
+                                OutlinedTextField(
+                                    value = editedDisplayName,
+                                    onValueChange = { editedDisplayName = it },
+                                    singleLine = true,
+                                    placeholder = { Text("Optional nickname") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = !isSavingDisplayName,
+                                onClick = {
+                                    isSavingDisplayName = true
+                                    scope.launch {
+                                        val clean = editedDisplayName.trim().ifBlank { null }
+                                        runCatching { container.authSession.updateDisplayName(clean) }
+                                            .onSuccess {
+                                                toastMessage = if (clean == null) "Display name cleared." else "Display name updated."
+                                                showEditNameDialog = false
+                                            }
+                                            .onFailure {
+                                                toastMessage = "Could not update display name."
+                                            }
+                                        isSavingDisplayName = false
+                                    }
+                                },
+                            ) {
+                                Text("Save", color = palette.primary, fontWeight = FontWeight.SemiBold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                enabled = !isSavingDisplayName,
+                                onClick = { showEditNameDialog = false },
+                            ) {
+                                Text("Cancel", color = palette.textSecondary)
+                            }
+                        },
+                    )
+                }
             } else {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -437,7 +547,11 @@ private fun SignedInAccountCard(
     user: AuthUserDto,
     isSigningOut: Boolean,
     pushEnabled: Boolean,
+    submissionPushEnabled: Boolean,
     isUpdatingPush: Boolean,
+    isSavingDisplayName: Boolean,
+    onEditDisplayName: () -> Unit,
+    onToggleSubmissionPush: (Boolean) -> Unit,
     onTogglePush: (Boolean) -> Unit,
     onOpenDashboard: () -> Unit,
     onManagePasskeys: () -> Unit,
@@ -490,7 +604,7 @@ private fun SignedInAccountCard(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = user.displayName.ifBlank { user.userName },
+                        text = user.displayName.ifBlank { "Anonymous Explorer" },
                         fontFamily = FontFamily.Serif,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
@@ -503,6 +617,23 @@ private fun SignedInAccountCard(
                     )
                 }
                 LahmCardBadge(text = roleLabel)
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(palette.surfaceSecondary)
+                        .border(1.dp, palette.borderSubtle, CircleShape)
+                        .clickable(enabled = !isSavingDisplayName, onClick = onEditDisplayName),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = "Edit display name",
+                        tint = palette.primary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
             }
 
             if (user.isModerator) {
@@ -553,6 +684,51 @@ private fun SignedInAccountCard(
                     contentDescription = "Manage Passkeys",
                     tint = palette.textSecondary,
                     modifier = Modifier.size(18.dp),
+                )
+            }
+
+            LahmDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Notifications,
+                        contentDescription = "Submission Updates",
+                        tint = palette.goGreen,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column {
+                        Text(
+                            text = "Submission Updates",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                        )
+                        Text(
+                            text = "Approved, merged, or removed markers",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                        )
+                    }
+                }
+                Switch(
+                    checked = submissionPushEnabled,
+                    onCheckedChange = onToggleSubmissionPush,
+                    enabled = !isUpdatingPush,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = palette.onPrimary,
+                        checkedTrackColor = palette.primary,
+                    ),
                 )
             }
 

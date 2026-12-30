@@ -92,4 +92,25 @@ public sealed class MergeMarkersResult
     public MergeMarkersStatus Status { get; set; }
     public string? ErrorMessage { get; set; }
     public MarkerDto? MergedMarker { get; set; }
+    public List<LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage> Notifications { get; set; } = new();
+}
+
+public sealed class DeleteMarkerResult
+{
+    public bool Deleted { get; set; }
+    public LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? Notification { get; set; }
+}
+
+public sealed class ApprovalActionResult
+{
+    public ApprovalResultType ResultType { get; set; }
+    public LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? Notification { get; set; }
+}
+
+internal sealed class MarkerTransitionRow
+{
+    public bool IsApproved { get; set; }
+    public Guid? SubmittedByUserId { get; set; }
+    public string? Name { get; set; }
+    public string? ImageFileName { get; set; }
 }

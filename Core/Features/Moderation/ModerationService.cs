@@ -9,6 +9,7 @@ using LaHistoricalMarkers.Core.Features.Authentication;
 using LaHistoricalMarkers.Core.Features.Emails;
 using LaHistoricalMarkers.Core.Features.FileStorage;
 using LaHistoricalMarkers.Core.Features.Markers;
+using LaHistoricalMarkers.Core.Features.Notifications;
 using LAHistoricalMarkers.Core.Settings;
 using Microsoft.Data.SqlClient;
 
@@ -56,6 +57,12 @@ public class ModerationService : BaseSqlService
 
     public async Task<ApprovalResultType> ApproveOrReject(bool approved, int markerId, string otp)
     {
+        var result = await ApproveOrRejectWithNotificationAsync(approved, markerId, otp);
+        return result.ResultType;
+    }
+
+    public async Task<ApprovalActionResult> ApproveOrRejectWithNotificationAsync(bool approved, int markerId, string otp)
+    {
         using var connection = GetConnection();
         connection.Open();
         using var transaction = connection.BeginTransaction();
@@ -64,8 +71,12 @@ public class ModerationService : BaseSqlService
         if (authResult == AuthResult.Denied)
         {
             transaction.Commit();
-            return ApprovalResultType.Unauthenticated;
+            return new ApprovalActionResult { ResultType = ApprovalResultType.Unauthenticated };
         }
+
+        var prior = await connection.QuerySingleOrDefaultAsync<MarkerTransitionRow>(
+            "SELECT [IsApproved], [SubmittedByUserId], COALESCE([Name], '') AS [Name], [ImageFileName] FROM [dbo].[Marker] WHERE [Id] = @markerId",
+            new { markerId }, transaction);
 
         connection.Execute(@"
             UPDATE [dbo].[Marker]
@@ -74,17 +85,49 @@ public class ModerationService : BaseSqlService
             new { approved, markerId }, transaction);
 
         transaction.Commit();
-        return approved ? ApprovalResultType.Accepted : ApprovalResultType.Rejected;
+
+        SubmissionStatusUpdateQueueMessage? notification = null;
+        if (approved && prior is not null && !prior.IsApproved && prior.SubmittedByUserId.HasValue)
+        {
+            notification = new SubmissionStatusUpdateQueueMessage
+            {
+                RecipientUserId = prior.SubmittedByUserId.Value,
+                Kind = SubmissionStatusUpdateQueueMessage.KindApproved,
+                MarkerId = markerId,
+                MarkerName = prior.Name ?? string.Empty
+            };
+        }
+
+        return new ApprovalActionResult
+        {
+            ResultType = approved ? ApprovalResultType.Accepted : ApprovalResultType.Rejected,
+            Notification = notification
+        };
     }
 
     public async Task<ApprovalResultType> ApproveOrRejectAsModeratorAsync(bool approved, int markerId, CancellationToken cancellationToken = default)
+    {
+        var result = await ApproveOrRejectAsModeratorWithNotificationAsync(approved, markerId, null, cancellationToken);
+        return result.ResultType;
+    }
+
+    public async Task<ApprovalActionResult> ApproveOrRejectAsModeratorWithNotificationAsync(
+        bool approved,
+        int markerId,
+        Guid? actorUserId = null,
+        CancellationToken cancellationToken = default)
     {
         await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
+        MarkerTransitionRow? prior;
         try
         {
+            prior = await connection.QuerySingleOrDefaultAsync<MarkerTransitionRow>(
+                "SELECT [IsApproved], [SubmittedByUserId], COALESCE([Name], '') AS [Name], [ImageFileName] FROM [dbo].[Marker] WHERE [Id] = @markerId",
+                new { markerId, cancellationToken }, transaction);
+
             await connection.ExecuteAsync(
                 @"
                     UPDATE [dbo].[Marker]
@@ -101,7 +144,24 @@ public class ModerationService : BaseSqlService
             throw;
         }
 
-        return approved ? ApprovalResultType.Accepted : ApprovalResultType.Rejected;
+        SubmissionStatusUpdateQueueMessage? notification = null;
+        if (approved && prior is not null && !prior.IsApproved &&
+            prior.SubmittedByUserId.HasValue && prior.SubmittedByUserId != actorUserId)
+        {
+            notification = new SubmissionStatusUpdateQueueMessage
+            {
+                RecipientUserId = prior.SubmittedByUserId.Value,
+                Kind = SubmissionStatusUpdateQueueMessage.KindApproved,
+                MarkerId = markerId,
+                MarkerName = prior.Name ?? string.Empty
+            };
+        }
+
+        return new ApprovalActionResult
+        {
+            ResultType = approved ? ApprovalResultType.Accepted : ApprovalResultType.Rejected,
+            Notification = notification
+        };
     }
 
     public async Task<bool> SendUserReportEmail(UserReportDto reportDto)
@@ -159,18 +219,21 @@ public class ModerationService : BaseSqlService
 
         var markers = (await connection.QueryAsync<MarkerDto>(
             @"
-                SELECT [Id]
-                    ,COALESCE([Name], '') AS [Name]
-                    ,COALESCE([Description], '') AS [Description]
-                    ,[Location].[Lat] AS [Latitude]
-                    ,[Location].[Long] AS [Longitude]
-                    ,[ImageFileName]
-                    ,[IsApproved]
-                    ,[CreatedTimestamp]
-                    ,[Type]
-                FROM [dbo].[Marker]
-                WHERE [IsApproved] = 0
-                ORDER BY [CreatedTimestamp] DESC",
+                SELECT m.[Id]
+                    ,COALESCE(m.[Name], '') AS [Name]
+                    ,COALESCE(m.[Description], '') AS [Description]
+                    ,m.[Location].[Lat] AS [Latitude]
+                    ,m.[Location].[Long] AS [Longitude]
+                    ,m.[ImageFileName]
+                    ,m.[IsApproved]
+                    ,m.[CreatedTimestamp]
+                    ,m.[Type]
+                    ,CAST(CASE WHEN m.[SubmittedByUserId] IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS [HasSubmitter]
+                    ,u.[DisplayName] AS [SubmittedByDisplayName]
+                FROM [dbo].[Marker] m
+                LEFT JOIN [dbo].[Users] u ON u.[Id] = m.[SubmittedByUserId]
+                WHERE m.[IsApproved] = 0
+                ORDER BY m.[CreatedTimestamp] DESC",
             new { cancellationToken })).ToList();
 
         if (markers.Count == 0)
@@ -199,7 +262,20 @@ public class ModerationService : BaseSqlService
         ImageStorageService? imageStorageService,
         CancellationToken cancellationToken = default)
     {
+        var result = await DeleteMarkerWithOutcomeAsync(markerId, imageStorageService, null, null, cancellationToken);
+        return result.Deleted;
+    }
+
+    public async Task<DeleteMarkerResult> DeleteMarkerWithOutcomeAsync(
+        int markerId,
+        ImageStorageService? imageStorageService,
+        string? moderatorNote = null,
+        Guid? actorUserId = null,
+        CancellationToken cancellationToken = default)
+    {
         var candidateGuids = new HashSet<Guid>();
+        var cleanNote = SubmissionOutcomeService.NormalizeModeratorNote(moderatorNote);
+        SubmissionStatusUpdateQueueMessage? notification = null;
 
         await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
@@ -207,19 +283,17 @@ public class ModerationService : BaseSqlService
 
         try
         {
-            var legacyImageFileName = await connection.QuerySingleOrDefaultAsync<string?>(
-                "SELECT [ImageFileName] FROM [dbo].[Marker] WHERE [Id] = @MarkerId",
+            var markerRow = await connection.QuerySingleOrDefaultAsync<MarkerTransitionRow>(
+                "SELECT [IsApproved], [SubmittedByUserId], COALESCE([Name], '') AS [Name], [ImageFileName] FROM [dbo].[Marker] WHERE [Id] = @MarkerId",
                 new { MarkerId = markerId, cancellationToken }, transaction);
 
-            var exists = await connection.ExecuteScalarAsync<int>(
-                "SELECT COUNT(1) FROM [dbo].[Marker] WHERE [Id] = @MarkerId",
-                new { MarkerId = markerId, cancellationToken }, transaction);
-
-            if (exists == 0)
+            if (markerRow is null)
             {
                 await transaction.RollbackAsync(cancellationToken);
-                return false;
+                return new DeleteMarkerResult { Deleted = false };
             }
+
+            var legacyImageFileName = markerRow.ImageFileName;
 
             var photoGuids = (await connection.QueryAsync<string>(
                 "SELECT [FileGuid] FROM [dbo].[MarkerPhotos] WHERE [MarkerId] = @MarkerId",
@@ -236,6 +310,30 @@ public class ModerationService : BaseSqlService
                 if (Guid.TryParse(trimmed, out var parsed))
                 {
                     candidateGuids.Add(parsed);
+                }
+            }
+
+            if (markerRow.SubmittedByUserId.HasValue)
+            {
+                await SubmissionOutcomeService.RecordOutcomeInTransactionAsync(
+                    connection,
+                    transaction,
+                    userId: markerRow.SubmittedByUserId.Value,
+                    originalMarkerId: markerId,
+                    markerName: markerRow.Name ?? string.Empty,
+                    outcome: "removed",
+                    moderatorNote: cleanNote);
+
+                if (markerRow.SubmittedByUserId != actorUserId)
+                {
+                    notification = new SubmissionStatusUpdateQueueMessage
+                    {
+                        RecipientUserId = markerRow.SubmittedByUserId.Value,
+                        Kind = SubmissionStatusUpdateQueueMessage.KindRemoved,
+                        MarkerId = markerId,
+                        MarkerName = markerRow.Name ?? string.Empty,
+                        ModeratorNote = cleanNote
+                    };
                 }
             }
 
@@ -296,7 +394,11 @@ public class ModerationService : BaseSqlService
             throw;
         }
 
-        return true;
+        return new DeleteMarkerResult
+        {
+            Deleted = true,
+            Notification = notification
+        };
     }
 
     public async Task<List<MarkerReportDto>> GetMarkerReportsAsync(bool includeResolved, CancellationToken cancellationToken = default)
@@ -373,18 +475,21 @@ public class ModerationService : BaseSqlService
 
         var approved = (await connection.QueryAsync<MarkerDto>(
             @"
-                SELECT [Id]
-                    ,COALESCE([Name], '') AS [Name]
-                    ,COALESCE([Description], '') AS [Description]
-                    ,[Location].[Lat] AS [Latitude]
-                    ,[Location].[Long] AS [Longitude]
-                    ,[ImageFileName]
-                    ,[IsApproved]
-                    ,[CreatedTimestamp]
-                    ,[Type]
-                FROM [dbo].[Marker]
-                WHERE [IsApproved] = 1
-                ORDER BY [Id]",
+                SELECT m.[Id]
+                    ,COALESCE(m.[Name], '') AS [Name]
+                    ,COALESCE(m.[Description], '') AS [Description]
+                    ,m.[Location].[Lat] AS [Latitude]
+                    ,m.[Location].[Long] AS [Longitude]
+                    ,m.[ImageFileName]
+                    ,m.[IsApproved]
+                    ,m.[CreatedTimestamp]
+                    ,m.[Type]
+                    ,CAST(CASE WHEN m.[SubmittedByUserId] IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS [HasSubmitter]
+                    ,u.[DisplayName] AS [SubmittedByDisplayName]
+                FROM [dbo].[Marker] m
+                LEFT JOIN [dbo].[Users] u ON u.[Id] = m.[SubmittedByUserId]
+                WHERE m.[IsApproved] = 1
+                ORDER BY m.[Id]",
             new { cancellationToken })).ToList();
 
         var dismissedRows = (await connection.QueryAsync<DismissedPairRow>(
@@ -673,7 +778,8 @@ public class ModerationService : BaseSqlService
     public async Task<MergeMarkersResult> MergeMarkersAsync(
         MergeMarkersCommand cmd,
         ImageStorageService? imageStorageService,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? actorUserId = null)
     {
         if (cmd.TargetMarkerId <= 0 || cmd.SourceMarkerId <= 0 || cmd.TargetMarkerId == cmd.SourceMarkerId)
         {
@@ -715,6 +821,7 @@ public class ModerationService : BaseSqlService
         }
 
         var safeToDeleteBlobs = new List<Guid>();
+        var notifications = new List<SubmissionStatusUpdateQueueMessage>();
         MarkerDto? mergedMarker = null;
 
         await using var connection = GetConnection();
@@ -838,6 +945,51 @@ public class ModerationService : BaseSqlService
                 "SELECT [SubmittedByUserId] FROM [dbo].[Marker] WHERE [Id] = @SourceId",
                 new { SourceId = cmd.SourceMarkerId, cancellationToken },
                 transaction);
+
+            var targetSubmittedByUserId = await connection.QuerySingleOrDefaultAsync<Guid?>(
+                "SELECT [SubmittedByUserId] FROM [dbo].[Marker] WHERE [Id] = @TargetId",
+                new { TargetId = cmd.TargetMarkerId, cancellationToken },
+                transaction);
+
+            if (sourceSubmittedByUserId.HasValue)
+            {
+                await SubmissionOutcomeService.RecordOutcomeInTransactionAsync(
+                    connection,
+                    transaction,
+                    userId: sourceSubmittedByUserId.Value,
+                    originalMarkerId: cmd.SourceMarkerId,
+                    markerName: source.Name,
+                    outcome: "merged",
+                    targetMarkerId: cmd.TargetMarkerId,
+                    targetMarkerName: trimmedName);
+
+                if (sourceSubmittedByUserId != actorUserId)
+                {
+                    notifications.Add(new SubmissionStatusUpdateQueueMessage
+                    {
+                        RecipientUserId = sourceSubmittedByUserId.Value,
+                        Kind = SubmissionStatusUpdateQueueMessage.KindMerged,
+                        MarkerId = cmd.SourceMarkerId,
+                        MarkerName = source.Name,
+                        TargetMarkerId = cmd.TargetMarkerId,
+                        TargetMarkerName = trimmedName
+                    });
+                }
+            }
+
+            if (!target.IsApproved && cmd.IsApproved &&
+                targetSubmittedByUserId.HasValue &&
+                targetSubmittedByUserId != actorUserId &&
+                targetSubmittedByUserId != sourceSubmittedByUserId)
+            {
+                notifications.Add(new SubmissionStatusUpdateQueueMessage
+                {
+                    RecipientUserId = targetSubmittedByUserId.Value,
+                    Kind = SubmissionStatusUpdateQueueMessage.KindApproved,
+                    MarkerId = cmd.TargetMarkerId,
+                    MarkerName = trimmedName
+                });
+            }
 
             // Update surviving target marker
             await connection.ExecuteAsync(
@@ -985,6 +1137,7 @@ public class ModerationService : BaseSqlService
         {
             Status = MergeMarkersStatus.Success,
             MergedMarker = mergedMarker,
+            Notifications = notifications,
         };
     }
 

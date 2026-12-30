@@ -191,41 +191,65 @@ private fun LahmAppRoot(
     var moderationRefreshKey by remember { mutableIntStateOf(0) }
     var authModalLaunch by remember { mutableStateOf<AuthModalLaunch?>(null) }
     var pendingResumeDraft by remember { mutableStateOf<DraftMarker?>(null) }
+    var lastDeletedDraftId by remember { mutableStateOf<String?>(null) }
+    var deletedDraftNonce by remember { mutableIntStateOf(0) }
+    var pendingOpenMarkerId by remember { mutableStateOf<Int?>(null) }
     var openDraftsInMyMarkersTrigger by remember { mutableIntStateOf(0) }
+    var openAuthoredInMyMarkersTrigger by remember { mutableIntStateOf(0) }
     var exploreContextualAction by remember {
         mutableStateOf<ExploreContextualAction>(ExploreContextualAction.None)
     }
 
-    LaunchedEffect(showModerationTab) {
+    LaunchedEffect(showModerationTab, authState.isSignedIn) {
         if (!showModerationTab && selectedTab == MainTab.MODERATE) {
             selectedTab = MainTab.EXPLORE
         }
-        if (showModerationTab) {
+        if (authState.isSignedIn) {
             PushNotificationManager.syncIfEligible(context, container)
         }
     }
 
-    LaunchedEffect(incomingPushRoute, showModerationTab) {
+    LaunchedEffect(incomingPushRoute, showModerationTab, authState.isSignedIn, authState.isRestoring) {
         val route = incomingPushRoute ?: return@LaunchedEffect
         if (authState.isRestoring) return@LaunchedEffect
-        if (showModerationTab) {
-            if (route.type == "pending_marker" && route.markerId != null) {
-                showModerationDashboard = false
-                selectedTab = MainTab.MODERATE
-                activeAdminRoute = AdminRoute(markerId = route.markerId, otp = null)
-            } else {
+
+        when {
+            route.type == "submission_approved" || route.type == "submission_merged" -> {
                 activeAdminRoute = null
                 showModerationDashboard = false
-                moderationInitialTab = when (route.tab) {
-                    "reports" -> ModerationTab.REPORTS
-                    "feedback" -> ModerationTab.FEEDBACK
-                    "duplicates" -> ModerationTab.DUPLICATES
-                    "invites" -> ModerationTab.INVITES
-                    "passkeys" -> ModerationTab.PASSKEYS
-                    else -> ModerationTab.PENDING
+                if (route.markerId != null) {
+                    pendingOpenMarkerId = route.markerId
+                    selectedTab = MainTab.EXPLORE
+                } else {
+                    openAuthoredInMyMarkersTrigger++
+                    selectedTab = MainTab.MY_MARKERS
                 }
-                selectedTab = MainTab.MODERATE
-                moderationRefreshKey++
+            }
+            route.type == "submission_removed" || route.tab == "authored" -> {
+                activeAdminRoute = null
+                showModerationDashboard = false
+                openAuthoredInMyMarkersTrigger++
+                selectedTab = MainTab.MY_MARKERS
+            }
+            showModerationTab -> {
+                if (route.type == "pending_marker" && route.markerId != null) {
+                    showModerationDashboard = false
+                    selectedTab = MainTab.MODERATE
+                    activeAdminRoute = AdminRoute(markerId = route.markerId, otp = null)
+                } else {
+                    activeAdminRoute = null
+                    showModerationDashboard = false
+                    moderationInitialTab = when (route.tab) {
+                        "reports" -> ModerationTab.REPORTS
+                        "feedback" -> ModerationTab.FEEDBACK
+                        "duplicates" -> ModerationTab.DUPLICATES
+                        "invites" -> ModerationTab.INVITES
+                        "passkeys" -> ModerationTab.PASSKEYS
+                        else -> ModerationTab.PENDING
+                    }
+                    selectedTab = MainTab.MODERATE
+                    moderationRefreshKey++
+                }
             }
         }
         onPushRouteConsumed()
@@ -370,6 +394,10 @@ private fun LahmAppRoot(
                         container = container,
                         pendingResumeDraft = pendingResumeDraft,
                         onResumeDraftConsumed = { pendingResumeDraft = null },
+                        deletedDraftId = lastDeletedDraftId,
+                        deletedDraftNonce = deletedDraftNonce,
+                        pendingOpenMarkerId = pendingOpenMarkerId,
+                        onOpenMarkerConsumed = { pendingOpenMarkerId = null },
                         onOpenDraftsList = {
                             openDraftsInMyMarkersTrigger++
                             selectedTab = MainTab.MY_MARKERS
@@ -379,8 +407,19 @@ private fun LahmAppRoot(
                     MainTab.MY_MARKERS -> MyMarkersScreen(
                         container = container,
                         openDraftsTrigger = openDraftsInMyMarkersTrigger,
+                        onDraftsTriggerConsumed = { openDraftsInMyMarkersTrigger = 0 },
+                        openAuthoredTrigger = openAuthoredInMyMarkersTrigger,
+                        onAuthoredTriggerConsumed = { openAuthoredInMyMarkersTrigger = 0 },
                         onResumeDraft = { draft ->
                             pendingResumeDraft = draft
+                            selectedTab = MainTab.EXPLORE
+                        },
+                        onDraftDeleted = { deletedId ->
+                            lastDeletedDraftId = deletedId
+                            deletedDraftNonce++
+                        },
+                        onOpenTargetMarker = { markerId ->
+                            pendingOpenMarkerId = markerId
                             selectedTab = MainTab.EXPLORE
                         },
                     )

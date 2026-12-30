@@ -101,6 +101,7 @@ fun AuthModal(
     var inviteCode by remember { mutableStateOf(normalizeInviteCodeBody(initialInviteCode.orEmpty())) }
     var userName by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
+    var anonymousDisplayName by remember { mutableStateOf("") }
     var isBusy by remember { mutableStateOf(false) }
     var busyLabel by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -156,7 +157,9 @@ fun AuthModal(
             isBusy = true
             busyLabel = "Creating account..."
             try {
-                val options = container.authApi.requestAnonymousPasskeyRegisterOptions()
+                val options = container.authApi.requestAnonymousPasskeyRegisterOptions(
+                    displayName = anonymousDisplayName.trim().ifBlank { null },
+                )
                 val credentialJson = passkeyProvider.register(
                     activityContext = context,
                     optionsJson = options.optionsJson,
@@ -361,6 +364,16 @@ fun AuthModal(
                                     )
 
                                     Spacer(modifier = Modifier.height(10.dp))
+
+                                    FormGroup(
+                                        label = "Display Name (optional):",
+                                        value = anonymousDisplayName,
+                                        onValueChange = { anonymousDisplayName = it },
+                                        placeholder = "e.g. BayouExplorer (optional)",
+                                        enabled = !isBusy,
+                                    )
+
+                                    Spacer(modifier = Modifier.height(8.dp))
 
                                     LahmButton(
                                         text = if (isBusy) (busyLabel ?: "Working...") else "Create Anonymous Account",

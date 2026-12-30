@@ -2,6 +2,7 @@ using FastEndpoints;
 using LaHistoricalMarkers.Core.Features.FileStorage;
 using LaHistoricalMarkers.Core.Features.Markers;
 using LaHistoricalMarkers.Core.Features.Moderation;
+using LaHistoricalMarkers.Core.Features.Notifications;
 using LAHistoricalMarkers.Web.Features.Auth;
 
 namespace LAHistoricalMarkers.Web.Features.Moderation;
@@ -180,13 +181,16 @@ public sealed class MergeMarkersEndpoint : Endpoint<MergeMarkersEndpointRequest,
 {
     private readonly ModerationService moderationService;
     private readonly ImageStorageService imageStorageService;
+    private readonly SubmissionOutcomeService submissionOutcomeService;
 
     public MergeMarkersEndpoint(
         ModerationService moderationService,
-        ImageStorageService imageStorageService)
+        ImageStorageService imageStorageService,
+        SubmissionOutcomeService submissionOutcomeService)
     {
         this.moderationService = moderationService;
         this.imageStorageService = imageStorageService;
+        this.submissionOutcomeService = submissionOutcomeService;
     }
 
     public override void Configure()
@@ -197,6 +201,7 @@ public sealed class MergeMarkersEndpoint : Endpoint<MergeMarkersEndpointRequest,
 
     public override async Task HandleAsync(MergeMarkersEndpointRequest req, CancellationToken ct)
     {
+        Guid? actorUserId = User.TryGetUserId(out var parsedUserId) ? parsedUserId : null;
         var result = await moderationService.MergeMarkersAsync(
             new MergeMarkersCommand
             {
@@ -212,7 +217,8 @@ public sealed class MergeMarkersEndpoint : Endpoint<MergeMarkersEndpointRequest,
                 PrimaryPhotoGuid = req.PrimaryPhotoGuid,
             },
             imageStorageService,
-            ct);
+            ct,
+            actorUserId);
 
         switch (result.Status)
         {
@@ -224,6 +230,10 @@ public sealed class MergeMarkersEndpoint : Endpoint<MergeMarkersEndpointRequest,
                 await Send.NotFoundAsync(ct);
                 return;
             case MergeMarkersStatus.Success:
+                foreach (var notification in result.Notifications)
+                {
+                    await submissionOutcomeService.EnqueueSubmissionUpdateBestEffortAsync(notification);
+                }
                 await Send.OkAsync(result.MergedMarker!, ct);
                 return;
         }
