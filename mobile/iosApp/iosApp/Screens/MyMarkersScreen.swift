@@ -127,6 +127,8 @@ struct PassportStampMedallion: View {
 
 // MARK: - My Markers Screen
 
+private let draftsFilterKey = "__DRAFTS__"
+
 struct MyMarkersScreen: View {
     @EnvironmentObject private var appState: AppState
     // Offset slightly south of central Louisiana so the full state sits cleanly above the bottom drawer
@@ -139,9 +141,25 @@ struct MyMarkersScreen: View {
     @State private var sheetDetent: MyMarkersDetent = .medium
     @State private var selectedCategoryKey: String? = nil
     @State private var editingMarker: IdentifiableSavedMarker? = nil
+    @State private var draftToDelete: DraftMarker? = nil
 
     private var stats: [CategoryStat] {
-        SavedMarkerStatsCalculator.shared.computeStats(savedMarkers: appState.savedMarkers)
+        var list = SavedMarkerStatsCalculator.shared.computeStats(savedMarkers: appState.savedMarkers)
+        if !appState.draftMarkers.isEmpty {
+            let draftsStat = CategoryStat(
+                key: draftsFilterKey,
+                type: SavedCategoryIcon.draftsCategoryType,
+                label: "Drafts",
+                markerCount: Int32(appState.draftMarkers.count),
+                isCustom: false
+            )
+            list.insert(draftsStat, at: 0)
+        }
+        return list
+    }
+
+    private var isDraftsOnlyFilter: Bool {
+        selectedCategoryKey == draftsFilterKey
     }
 
     private var selectedStat: CategoryStat? {
@@ -150,6 +168,7 @@ struct MyMarkersScreen: View {
     }
 
     private var displayedMarkers: [SavedMarker] {
+        if isDraftsOnlyFilter { return [] }
         guard let active = selectedStat else { return appState.savedMarkers }
         return appState.savedMarkers.filter { marker in
             marker.categories.contains { cat in
@@ -160,6 +179,13 @@ struct MyMarkersScreen: View {
                 return cat.type == active.type
             }
         }
+    }
+
+    private var displayedDrafts: [DraftMarker] {
+        if selectedCategoryKey == nil || isDraftsOnlyFilter {
+            return appState.draftMarkers
+        }
+        return []
     }
 
     var body: some View {
@@ -177,6 +203,23 @@ struct MyMarkersScreen: View {
                     }
                     .annotationTitles(.hidden)
                 }
+                ForEach(displayedDrafts.filter { $0.hasLocation }, id: \.id) { draft in
+                    if let lat = draft.latitude?.doubleValue, let lng = draft.longitude?.doubleValue {
+                        Annotation(
+                            draft.displayTitle,
+                            coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lng),
+                            anchor: .bottom
+                        ) {
+                            DraftMapPin()
+                                .onTapGesture {
+                                    appState.resumeDraft(draft)
+                                }
+                                .accessibilityLabel("Draft: \(draft.displayTitle)")
+                                .accessibilityAddTraits(.isButton)
+                        }
+                        .annotationTitles(.hidden)
+                    }
+                }
             }
             .mapStyle(.standard(elevation: .realistic))
             .ignoresSafeArea()
@@ -188,7 +231,9 @@ struct MyMarkersScreen: View {
                 sheetDetent: $sheetDetent,
                 selectedCategoryKey: $selectedCategoryKey,
                 totalSavedCount: appState.savedMarkers.count,
+                totalDraftCount: appState.draftMarkers.count,
                 displayedMarkers: displayedMarkers,
+                displayedDrafts: displayedDrafts,
                 selectedStatLabel: selectedStat?.label,
                 stats: stats,
                 authoredApprovalStatus: appState.authoredApprovalStatus,
@@ -206,6 +251,12 @@ struct MyMarkersScreen: View {
                         )
                     }
                     editingMarker = IdentifiableSavedMarker(marker)
+                },
+                onResumeDraft: { draft in
+                    appState.resumeDraft(draft)
+                },
+                onDeleteDraft: { draft in
+                    draftToDelete = draft
                 }
             )
         }
@@ -214,10 +265,39 @@ struct MyMarkersScreen: View {
                 selectedCategoryKey = nil
             }
         }
+        .onChange(of: appState.draftMarkers.count) { _, _ in
+            if let key = selectedCategoryKey, !stats.contains(where: { $0.key == key }) {
+                selectedCategoryKey = nil
+            }
+        }
+        .onChange(of: appState.openMyMarkersDraftsTrigger) { _, newValue in
+            guard newValue > 0, !appState.draftMarkers.isEmpty else { return }
+            selectedCategoryKey = draftsFilterKey
+            sheetDetent = .expanded
+        }
         .task(id: appState.selectedTab) {
             if appState.selectedTab == .myMarkers && appState.authSession.isSignedIn {
                 await appState.syncAuthoredMarkers()
             }
+        }
+        .alert(
+            "Delete Draft?",
+            isPresented: Binding(
+                get: { draftToDelete != nil },
+                set: { if !$0 { draftToDelete = nil } }
+            ),
+            presenting: draftToDelete
+        ) { draft in
+            Button("Cancel", role: .cancel) {
+                draftToDelete = nil
+            }
+            Button("Delete", role: .destructive) {
+                appState.deleteDraft(id: draft.id, deleteRemoteUploads: true)
+                draftToDelete = nil
+                appState.showToast("Draft deleted")
+            }
+        } message: { draft in
+            Text("Delete \"\(draft.displayTitle)\"? Any unsent photos stored with this draft will be removed.")
         }
         .fullScreenCover(item: $editingMarker) { item in
             SavedMarkerModal(marker: item.marker) {
@@ -228,15 +308,65 @@ struct MyMarkersScreen: View {
     }
 }
 
+private struct DraftMapPin: View {
+    private let accent = SavedCategoryIcon.inkColor(forCategoryType: SavedCategoryIcon.draftsCategoryType)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Circle()
+                    .fill(accent)
+                    .frame(width: 30, height: 30)
+                    .overlay(
+                        Circle().strokeBorder(LahmColors.lightBackground, lineWidth: 2)
+                    )
+                    .shadow(color: Color.black.opacity(0.28), radius: 3, y: 2)
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(LahmColors.lightText)
+            }
+            TrianglePointer()
+                .fill(accent)
+                .frame(width: 10, height: 6)
+                .offset(y: -1)
+        }
+    }
+}
+
+private struct TrianglePointer: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        path.closeSubpath()
+        return path
+    }
+}
+
 private struct MyMarkersBottomOverlay: View {
     @Binding var sheetDetent: MyMarkersDetent
     @Binding var selectedCategoryKey: String?
     let totalSavedCount: Int
+    let totalDraftCount: Int
     let displayedMarkers: [SavedMarker]
+    let displayedDrafts: [DraftMarker]
     let selectedStatLabel: String?
     let stats: [CategoryStat]
     let authoredApprovalStatus: [Int32: Bool]
     let onSelectMarker: (SavedMarker) -> Void
+    let onResumeDraft: (DraftMarker) -> Void
+    let onDeleteDraft: (DraftMarker) -> Void
+
+    private var headerBadgeText: String {
+        if totalDraftCount > 0 && totalSavedCount > 0 {
+            return "\(totalDraftCount) \(totalDraftCount == 1 ? "draft" : "drafts") · \(totalSavedCount) saved"
+        } else if totalDraftCount > 0 {
+            return "\(totalDraftCount) \(totalDraftCount == 1 ? "draft" : "drafts")"
+        } else {
+            return "\(totalSavedCount) saved"
+        }
+    }
 
     @State private var dragOffset: CGFloat = 0
 
@@ -367,7 +497,7 @@ private struct MyMarkersBottomOverlay: View {
                             }
                             Spacer()
                             LahmCardBadge(
-                                text: "\(totalSavedCount) saved"
+                                text: headerBadgeText
                             )
                         }
                         .padding(.horizontal, 18)
@@ -383,12 +513,15 @@ private struct MyMarkersBottomOverlay: View {
 
                     SavedMarkerStatsView(
                         displayedMarkers: displayedMarkers,
+                        displayedDrafts: displayedDrafts,
                         selectedCategoryKey: $selectedCategoryKey,
                         selectedStatLabel: selectedStatLabel,
                         stats: stats,
                         authoredApprovalStatus: authoredApprovalStatus,
                         bottomClearance: dockClearance,
-                        onSelectMarker: onSelectMarker
+                        onSelectMarker: onSelectMarker,
+                        onResumeDraft: onResumeDraft,
+                        onDeleteDraft: onDeleteDraft
                     )
                 }
                 .frame(maxWidth: .infinity)
@@ -433,12 +566,21 @@ private struct MyMarkersBottomOverlay: View {
 
 private struct SavedMarkerStatsView: View {
     let displayedMarkers: [SavedMarker]
+    let displayedDrafts: [DraftMarker]
     @Binding var selectedCategoryKey: String?
     let selectedStatLabel: String?
     let stats: [CategoryStat]
     let authoredApprovalStatus: [Int32: Bool]
     let bottomClearance: CGFloat
     let onSelectMarker: (SavedMarker) -> Void
+    let onResumeDraft: (DraftMarker) -> Void
+    let onDeleteDraft: (DraftMarker) -> Void
+
+    private static let draftTimestampFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
 
     private func toggleFilter(_ stat: CategoryStat) {
         let generator = UIImpactFeedbackGenerator(style: .light)
@@ -452,9 +594,25 @@ private struct SavedMarkerStatsView: View {
         }
     }
 
+    private func formattedDraftMeta(_ draft: DraftMarker) -> String {
+        var parts: [String] = []
+        let photoCount = draft.photos.count
+        if photoCount > 0 {
+            parts.append(photoCount == 1 ? "1 photo" : "\(photoCount) photos")
+        }
+        if !draft.hasLocation {
+            parts.append("No location")
+        }
+        if draft.updatedAtEpochMs > 0 {
+            let date = Date(timeIntervalSince1970: Double(draft.updatedAtEpochMs) / 1000.0)
+            parts.append("Saved \(Self.draftTimestampFormatter.localizedString(for: date, relativeTo: Date()))")
+        }
+        return parts.joined(separator: " • ")
+    }
+
     var body: some View {
         ScrollView {
-            if stats.isEmpty {
+            if stats.isEmpty && displayedDrafts.isEmpty {
                 VStack(spacing: 8) {
                     MarkerIconPlaque(type: .official, size: 32)
                         .opacity(0.75)
@@ -462,7 +620,7 @@ private struct SavedMarkerStatsView: View {
                         .font(LahmTypography.serifRowTitle(16, weight: .semibold))
                         .foregroundColor(LahmColors.textPrimary)
                         .accessibilityIdentifier(TestIds.shared.MY_MARKERS_EMPTY)
-                    Text("Save markers while exploring to track visits and collections.")
+                    Text("Save markers while exploring, or save a draft when you're offline.")
                         .font(.system(size: 13))
                         .foregroundColor(LahmColors.textSecondary)
                         .multilineTextAlignment(.center)
@@ -489,6 +647,9 @@ private struct SavedMarkerStatsView: View {
                                 ) {
                                     toggleFilter(stat)
                                 }
+                                .accessibilityIdentifier(
+                                    stat.key == draftsFilterKey ? TestIds.shared.SAVED_CATEGORY_DRAFTS : stat.key
+                                )
                                 .frame(maxWidth: .infinity)
                             }
                         }
@@ -509,11 +670,48 @@ private struct SavedMarkerStatsView: View {
                                     ) {
                                         toggleFilter(stat)
                                     }
+                                    .accessibilityIdentifier(
+                                        stat.key == draftsFilterKey ? TestIds.shared.SAVED_CATEGORY_DRAFTS : stat.key
+                                    )
                                     .frame(width: 72)
                                 }
                             }
                             .padding(.horizontal, 4)
                             .padding(.top, 4)
+                        }
+                    }
+
+                    // Prominent Unsent Drafts section
+                    if !displayedDrafts.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                BrassKicker(text: "UNSENT DRAFTS")
+                                Spacer()
+                                if selectedCategoryKey == draftsFilterKey && stats.count > 1 {
+                                    Button {
+                                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                            selectedCategoryKey = nil
+                                        }
+                                    } label: {
+                                        Text("Show All")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(LahmColors.primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 2)
+
+                            VStack(spacing: 10) {
+                                ForEach(displayedDrafts, id: \.id) { draft in
+                                    DraftMarkerRowCard(
+                                        draft: draft,
+                                        subtitle: formattedDraftMeta(draft),
+                                        onResume: { onResumeDraft(draft) },
+                                        onDelete: { onDeleteDraft(draft) }
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -612,5 +810,98 @@ private struct SavedMarkerStatsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct DraftMarkerRowCard: View {
+    let draft: DraftMarker
+    let subtitle: String
+    let onResume: () -> Void
+    let onDelete: () -> Void
+
+    private var thumbnail: UIImage? {
+        guard let first = draft.photos.first else { return nil }
+        return DraftPhotoStore.shared.loadImage(fileName: first.localFileName)
+    }
+
+    private let accent = SavedCategoryIcon.inkColor(forCategoryType: SavedCategoryIcon.draftsCategoryType)
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let image = thumbnail {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 48, height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(LahmColors.separator, lineWidth: 1)
+                    )
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(accent.opacity(0.14))
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(accent)
+                }
+                .frame(width: 48, height: 48)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(draft.displayTitle)
+                        .font(LahmTypography.serifRowTitle(15, weight: .semibold))
+                        .foregroundColor(LahmColors.textPrimary)
+                        .lineLimit(1)
+
+                    Text("Draft")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(accent.opacity(0.16), in: Capsule())
+                }
+
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(LahmColors.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button(action: onResume) {
+                Text("Resume")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(LahmColors.onPrimary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(LahmColors.primary, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(TestIds.shared.DRAFT_CARD_RESUME_BUTTON)
+
+            Button(action: onDelete) {
+                Image(systemName: "trash")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(LahmColors.alert)
+                    .frame(width: 32, height: 32)
+                    .background(LahmColors.alert.opacity(0.10), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Delete draft")
+            .accessibilityIdentifier(TestIds.shared.DRAFT_CARD_DELETE_BUTTON)
+        }
+        .padding(12)
+        .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(accent.opacity(0.45), lineWidth: 1.2)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onResume)
     }
 }

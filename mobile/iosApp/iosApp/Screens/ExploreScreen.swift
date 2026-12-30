@@ -28,6 +28,8 @@ struct ExploreScreen: View {
 
     @State private var selectedMarker: MarkerDto? = nil
     @State private var isAdding = false
+    @State private var activeDraft: DraftMarker? = nil
+    @State private var submitSessionId = UUID()
     @State private var newMarkerLocation: UserLocationDto? = nil
     @State private var submitSheetCompact = true
     @State private var isManualLocationStep = false
@@ -169,6 +171,7 @@ struct ExploreScreen: View {
                 if isAdding {
                     SubmitMarkerView(
                         location: $newMarkerLocation,
+                        initialDraft: activeDraft,
                         bottomClearance: dockClearance,
                         keyboardHeight: keyboardHeight,
                         headerDragGesture: dragGesture,
@@ -176,6 +179,7 @@ struct ExploreScreen: View {
                             dismissActiveKeyboard()
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                 isAdding = false
+                                activeDraft = nil
                                 submitSheetCompact = true
                                 isManualLocationStep = false
                                 showNewMarkerPin = false
@@ -184,10 +188,41 @@ struct ExploreScreen: View {
                             newMarkerLocation = nil
                             navigateToLocation(nil, saveLastRegion: false)
                         },
+                        onDraftSaved: { savedDraft in
+                            dismissActiveKeyboard()
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                isAdding = false
+                                activeDraft = nil
+                                submitSheetCompact = true
+                                isManualLocationStep = false
+                                showNewMarkerPin = false
+                                sheetDetent = .medium
+                            }
+                            newMarkerLocation = nil
+                            navigateToLocation(nil, saveLastRegion: false)
+                            appState.showToast("Draft saved: \(savedDraft.displayTitle)", durationSeconds: 3.0)
+                        },
+                        onResumeExistingDraft: { draft in
+                            resumeDraftSubmission(draft)
+                        },
+                        onOpenDraftsList: {
+                            dismissActiveKeyboard()
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                isAdding = false
+                                activeDraft = nil
+                                submitSheetCompact = true
+                                isManualLocationStep = false
+                                showNewMarkerPin = false
+                                sheetDetent = .medium
+                            }
+                            newMarkerLocation = nil
+                            appState.openDraftsInMyMarkers()
+                        },
                         onSuccess: { submittedName in
                             dismissActiveKeyboard()
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                 isAdding = false
+                                activeDraft = nil
                                 submitSheetCompact = true
                                 isManualLocationStep = false
                                 showNewMarkerPin = false
@@ -237,6 +272,7 @@ struct ExploreScreen: View {
                             )
                         }
                     )
+                    .id(submitSessionId)
                 } else if let marker = selectedMarker {
                     ViewMarkerCard(
                         marker: marker,
@@ -330,6 +366,12 @@ struct ExploreScreen: View {
             guard newValue > 0 else { return }
             startAddMarker()
         }
+        .onChange(of: appState.pendingResumeDraft?.id) { _, _ in
+            consumePendingResumeDraftIfNeeded()
+        }
+        .onAppear {
+            consumePendingResumeDraftIfNeeded()
+        }
         .onChange(of: locationManager.currentLocation) { _, newLoc in
             scheduleLocationDebounce(newLoc)
         }
@@ -394,6 +436,8 @@ struct ExploreScreen: View {
             showFilterPopover = false
             selectedMarker = nil
             lastRegion = currentRegion
+            activeDraft = nil
+            submitSessionId = UUID()
             submitSheetCompact = true
             isManualLocationStep = false
             showNewMarkerPin = false
@@ -405,6 +449,43 @@ struct ExploreScreen: View {
                 userLoc,
                 zoomDelta: Locations.shared.USER_ZOOM_DELTA,
                 compactOverride: true,
+                saveLastRegion: false
+            )
+        }
+    }
+
+    private func consumePendingResumeDraftIfNeeded() {
+        guard let draft = appState.pendingResumeDraft else { return }
+        appState.pendingResumeDraft = nil
+        resumeDraftSubmission(draft)
+    }
+
+    private func resumeDraftSubmission(_ draft: DraftMarker) {
+        let draftLoc: UserLocationDto? = {
+            if let lat = draft.latitude?.doubleValue, let lng = draft.longitude?.doubleValue {
+                return UserLocationDto(latitude: lat, longitude: lng)
+            }
+            return nil
+        }()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            showFilterPopover = false
+            selectedMarker = nil
+            lastRegion = currentRegion
+            activeDraft = draft
+            submitSessionId = UUID()
+            newMarkerLocation = draftLoc
+            submitSheetCompact = false
+            isManualLocationStep = false
+            showNewMarkerPin = draftLoc != nil
+            isAdding = true
+            sheetDetent = .medium
+        }
+        if let draftLoc {
+            navigateToLocation(
+                draftLoc,
+                zoomDelta: Locations.shared.MARKER_ZOOM_DELTA,
+                compactOverride: false,
+                detentOverride: .medium,
                 saveLastRegion: false
             )
         }

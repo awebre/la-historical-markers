@@ -11,6 +11,7 @@
 		1159697EFE34DAAD80AF3776 /* SettingScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D8C41217408B7114525183 /* SettingScreen.swift */; };
 		1AFD5C62AB4CF214D4230ECD /* LAHistoricalMarkersApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D5FD1BF832125E96C5BBFE1 /* LAHistoricalMarkersApp.swift */; };
 		21232DBE0254F726679A7211 /* ExploreScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BE97851E6584F3516A8E0D1 /* ExploreScreen.swift */; };
+		28B184B65AE120D2409F346D /* DraftPhotoStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 247DEE66A8FC41088E7C6DED /* DraftPhotoStore.swift */; };
 		2A4F7AE3BE9216854F155BBB /* IosPasskeyProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FD8B94D3429DE5B62C15E48 /* IosPasskeyProvider.swift */; };
 		31273BA6C85C36B4CEAAD8C8 /* PushNotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9596851DEE96B4807A7DC5EE /* PushNotificationManager.swift */; };
 		333A939569D0F7F48E91904F /* MergeMarkersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33BE630ECB94DB7F6E5BC301 /* MergeMarkersView.swift */; };
@@ -35,6 +36,7 @@
 
 /* Begin PBXFileReference section */
 		028A54830B31A5E3EDF7CB64 /* AuthSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSheetView.swift; sourceTree = "<group>"; };
+		247DEE66A8FC41088E7C6DED /* DraftPhotoStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DraftPhotoStore.swift; sourceTree = "<group>"; };
 		2C25DB0BA253AB886BEF7799 /* AdminScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdminScreen.swift; sourceTree = "<group>"; };
 		2C29354144F32074E9CA012E /* Colors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Colors.swift; sourceTree = "<group>"; };
 		33BE630ECB94DB7F6E5BC301 /* MergeMarkersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergeMarkersView.swift; sourceTree = "<group>"; };
@@ -119,6 +121,7 @@
 		570B53C89AA539608D8D747D /* Services */ = {
 			isa = PBXGroup;
 			children = (
+				247DEE66A8FC41088E7C6DED /* DraftPhotoStore.swift */,
 				9FD8B94D3429DE5B62C15E48 /* IosPasskeyProvider.swift */,
 				D69ED47BC80779EC2DA39D46 /* KeychainTokenStorage.swift */,
 				6D6565BB6B649B3F68FADF49 /* OnDeviceIntelligence.swift */,
@@ -287,6 +290,7 @@
 				DC53884A1A38A3695A75373D /* AuthSheetView.swift in Sources */,
 				E7BD0373614AC44D7E3C2DD1 /* Colors.swift in Sources */,
 				F7261E5B59D9F3269D533B80 /* CommonComponents.swift in Sources */,
+				28B184B65AE120D2409F346D /* DraftPhotoStore.swift in Sources */,
 				21232DBE0254F726679A7211 /* ExploreScreen.swift in Sources */,
 				2A4F7AE3BE9216854F155BBB /* IosPasskeyProvider.swift in Sources */,
 				A092EFECB45FAB3A3F492077 /* KeychainTokenStorage.swift in Sources */,

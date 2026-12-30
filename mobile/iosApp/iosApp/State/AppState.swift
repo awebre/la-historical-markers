@@ -40,6 +40,9 @@ final class AppState: ObservableObject {
     @Published var authSession: AuthSessionSnapshot
     @Published var termsAccepted: Bool
     @Published var savedMarkers: [SavedMarker]
+    @Published var draftMarkers: [DraftMarker]
+    @Published var pendingResumeDraft: DraftMarker? = nil
+    @Published var openMyMarkersDraftsTrigger: Int = 0
     @Published var authoredApprovalStatus: [Int32: Bool] = [:]
     @Published var toastMessage: String? = nil
 
@@ -99,6 +102,7 @@ final class AppState: ObservableObject {
         self.authSession = container.authSession.currentSnapshot
         self.termsAccepted = Self.readBool(container.termsRepository.isAccepted.value)
         self.savedMarkers = Self.readSavedMarkers(container.savedMarkersRepository.savedMarkers.value)
+        self.draftMarkers = Self.readDraftMarkers(container.draftMarkersRepository.drafts.value)
 
         self.authObserverTask = Task { [weak self] in
             var wasSignedIn = false
@@ -161,6 +165,49 @@ final class AppState: ObservableObject {
 
     func allCustomCategories() -> [String] {
         container.savedMarkersRepository.getAllCustomCategories()
+    }
+
+    func saveDraft(_ draft: DraftMarker) {
+        let existing = container.draftMarkersRepository.findById(draftId: draft.id)
+        container.draftMarkersRepository.saveDraft(draft: draft)
+        refreshDraftMarkers()
+        // Clean up any local photo files that were removed from an updated draft.
+        if let existing {
+            let keptFiles = Set(draft.photos.map { $0.localFileName })
+            let staleFiles = existing.photos
+                .map { $0.localFileName }
+                .filter { !keptFiles.contains($0) }
+            DraftPhotoStore.shared.deletePhotos(fileNames: staleFiles)
+        }
+    }
+
+    func deleteDraft(id: String, deleteRemoteUploads: Bool = true) {
+        guard let removed = container.draftMarkersRepository.removeDraft(draftId: id) else {
+            return
+        }
+        refreshDraftMarkers()
+        DraftPhotoStore.shared.deletePhotos(fileNames: removed.photos.map { $0.localFileName })
+        if deleteRemoteUploads {
+            let guids = removed.photos.compactMap { $0.uploadedGuid }.filter { !$0.isEmpty }
+            if !guids.isEmpty {
+                let api = container.api
+                Task.detached(priority: .utility) {
+                    for guid in guids {
+                        _ = try? await api.deletePhoto(photoGuid: guid)
+                    }
+                }
+            }
+        }
+    }
+
+    func resumeDraft(_ draft: DraftMarker) {
+        pendingResumeDraft = draft
+        selectedTab = .explore
+    }
+
+    func openDraftsInMyMarkers() {
+        openMyMarkersDraftsTrigger += 1
+        selectedTab = .myMarkers
     }
 
     func syncAuthoredMarkers() async {
@@ -262,6 +309,10 @@ final class AppState: ObservableObject {
         savedMarkers = Self.readSavedMarkers(container.savedMarkersRepository.savedMarkers.value)
     }
 
+    private func refreshDraftMarkers() {
+        draftMarkers = Self.readDraftMarkers(container.draftMarkersRepository.drafts.value)
+    }
+
     private static func readBool(_ raw: Any?) -> Bool {
         if let boolVal = raw as? Bool { return boolVal }
         if let kotlinBool = raw as? KotlinBoolean { return kotlinBool.boolValue }
@@ -270,6 +321,10 @@ final class AppState: ObservableObject {
 
     private static func readSavedMarkers(_ raw: Any?) -> [SavedMarker] {
         (raw as? [SavedMarker]) ?? []
+    }
+
+    private static func readDraftMarkers(_ raw: Any?) -> [DraftMarker] {
+        (raw as? [DraftMarker]) ?? []
     }
 }
 
@@ -310,8 +365,12 @@ extension RegionDto {
 }
 
 enum SavedCategoryIcon {
+    static let draftsCategoryType = "Drafts"
+
     static func systemImage(forCategoryType type: String) -> String {
         switch type {
+        case draftsCategoryType:
+            return "square.and.pencil"
         case SavedMarkerCategory.companion.TYPE_VISITED:
             return "mappin.and.ellipse"
         case SavedMarkerCategory.companion.TYPE_AUTHORED:
@@ -325,6 +384,8 @@ enum SavedCategoryIcon {
 
     static func inkColor(forCategoryType type: String) -> Color {
         switch type {
+        case draftsCategoryType:
+            return Color.adaptive(light: 0x9A5B13, dark: 0xE5A94C)
         case SavedMarkerCategory.companion.TYPE_VISITED:
             return LahmColors.secondaryPin
         case SavedMarkerCategory.companion.TYPE_AUTHORED:

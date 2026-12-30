@@ -27,11 +27,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -61,6 +66,7 @@ import com.austinwebre.lahistoricalmarkers.android.components.ConfirmDialog
 import com.austinwebre.lahistoricalmarkers.android.components.CoordinateInputFields
 import com.austinwebre.lahistoricalmarkers.android.components.DetachedFloatingCluster
 import com.austinwebre.lahistoricalmarkers.android.components.DetachedFloatingOrb
+import com.austinwebre.lahistoricalmarkers.android.components.DraftPhotoStorage
 import com.austinwebre.lahistoricalmarkers.android.components.EditorialKicker
 import com.austinwebre.lahistoricalmarkers.android.components.FloatingActionBar
 import com.austinwebre.lahistoricalmarkers.android.components.FormGroup
@@ -78,6 +84,7 @@ import com.austinwebre.lahistoricalmarkers.android.ml.OnDeviceIntelligence
 import com.austinwebre.lahistoricalmarkers.android.theme.lahmPalette
 import com.austinwebre.lahistoricalmarkers.domain.Locations
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
+import com.austinwebre.lahistoricalmarkers.model.DraftMarker
 import com.austinwebre.lahistoricalmarkers.model.MarkerType
 import com.austinwebre.lahistoricalmarkers.model.SavedMarker
 import com.austinwebre.lahistoricalmarkers.model.SavedMarkerCategory
@@ -85,8 +92,11 @@ import com.austinwebre.lahistoricalmarkers.model.SubmitMarkerRequestDto
 import com.austinwebre.lahistoricalmarkers.model.UserLocationDto
 import com.austinwebre.lahistoricalmarkers.photos.PhotoUploadStatus
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 
 private const val CONFIRM_ZOOM_DELTA = 0.003
 
@@ -136,6 +146,10 @@ fun SubmitMarkerView(
     onLocationChange: (location: UserLocationDto?, shouldFocus: Boolean, zoomDelta: Double?) -> Unit,
     onStepPresentationChange: (isCompact: Boolean, isManual: Boolean, showPin: Boolean, focusZoomDelta: Double?) -> Unit,
     modifier: Modifier = Modifier,
+    initialDraft: DraftMarker? = null,
+    onDraftSaved: (DraftMarker) -> Unit = {},
+    onResumeExistingDraft: (DraftMarker) -> Unit = {},
+    onOpenDraftsList: () -> Unit = {},
     headerDragModifier: Modifier = Modifier,
     dockClearanceBottom: Dp = 92.dp,
 ) {
@@ -143,6 +157,7 @@ fun SubmitMarkerView(
     val palette = lahmPalette
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    val allDrafts by container.draftMarkersRepository.drafts.collectAsState()
 
     val photoManager = remember(container) {
         PhotoSelectionManager(context = context, api = container.api)
@@ -152,21 +167,31 @@ fun SubmitMarkerView(
         onDispose { photoManager.close() }
     }
 
-    var step by remember { mutableStateOf(SubmitStep.START) }
+    var draftId by remember { mutableStateOf(initialDraft?.id) }
+    var draftCreatedAtEpochMs by remember { mutableStateOf(initialDraft?.createdAtEpochMs ?: 0L) }
+    var step by remember { mutableStateOf(if (initialDraft != null) SubmitStep.REVIEW else SubmitStep.START) }
     var isEditingLocationFromReview by remember { mutableStateOf(false) }
     var locationBeforeReviewEdit by remember { mutableStateOf<UserLocationDto?>(null) }
-    var useDeviceLocation by remember { mutableStateOf(true) }
+    var useDeviceLocation by remember { mutableStateOf(initialDraft == null) }
     var coordinatesValid by remember { mutableStateOf(true) }
     var isSubmitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf(MarkerType.OFFICIAL) }
+    var name by remember { mutableStateOf(initialDraft?.name.orEmpty()) }
+    var description by remember { mutableStateOf(initialDraft?.description.orEmpty()) }
+    var type by remember { mutableStateOf(initialDraft?.type ?: MarkerType.OFFICIAL) }
     var cancelConfirmVisible by remember { mutableStateOf(false) }
     var permissionGranted by remember { mutableStateOf(hasLocationPermission(context)) }
 
     // On-device photo auto-fill state (runs on full-res local photo)
-    var scannedPhotoId by remember { mutableStateOf<String?>(null) }
+    var scannedPhotoId by remember {
+        mutableStateOf(
+            if (initialDraft != null && (initialDraft.name.isNotBlank() || initialDraft.description.isNotBlank())) {
+                initialDraft.photos.firstOrNull()?.id
+            } else {
+                null
+            },
+        )
+    }
     var isReadingPhoto by remember { mutableStateOf(false) }
     var photoAutoFillSkipped by remember { mutableStateOf(false) }
     var filledFromPhoto by remember { mutableStateOf(false) }
@@ -309,15 +334,34 @@ fun SubmitMarkerView(
         }
     }
 
-    // Seed initial presentation and device location on mount
+    // Seed initial presentation, resumed draft photos, and device location on mount
     LaunchedEffect(Unit) {
-        onStepPresentationChange(true, false, false, null)
-        val initial = location ?: initialUserLocation
-        if (initial != null) {
-            onLocationChange(initial, false, null)
-        }
-        if (useDeviceLocation) {
-            requestLocationWithPermission(focusAfterFetch = false)
+        val draft = initialDraft
+        if (draft != null) {
+            photoManager.restoreFromDraft(draft)
+            val draftLoc = if (draft.latitude != null && draft.longitude != null) {
+                UserLocationDto(draft.latitude!!, draft.longitude!!)
+            } else {
+                null
+            }
+            if (draftLoc != null && location == null) {
+                onLocationChange(draftLoc, false, null)
+            }
+            onStepPresentationChange(
+                false,
+                false,
+                draft.hasLocation,
+                if (draft.hasLocation) Locations.MARKER_ZOOM_DELTA else null,
+            )
+        } else {
+            onStepPresentationChange(true, false, false, null)
+            val initial = location ?: initialUserLocation
+            if (initial != null) {
+                onLocationChange(initial, false, null)
+            }
+            if (useDeviceLocation) {
+                requestLocationWithPermission(focusAfterFetch = false)
+            }
         }
     }
 
@@ -467,6 +511,43 @@ fun SubmitMarkerView(
         }
     }
 
+    fun saveCurrentDraft() {
+        focusManager.clearFocus()
+        scope.launch {
+            val nowMs = System.currentTimeMillis()
+            val id = draftId ?: UUID.randomUUID().toString()
+            val createdAt = if (draftCreatedAtEpochMs > 0L) draftCreatedAtEpochMs else nowMs
+            val draftPhotos = withContext(Dispatchers.IO) {
+                photoManager.snapshotDraftPhotos()
+            }
+            val existing = container.draftMarkersRepository.findById(id)
+            val draft = DraftMarker(
+                id = id,
+                name = name.trim(),
+                description = description.trim(),
+                type = type,
+                latitude = location?.latitude,
+                longitude = location?.longitude,
+                photos = draftPhotos,
+                createdAtEpochMs = createdAt,
+                updatedAtEpochMs = nowMs,
+            )
+            container.draftMarkersRepository.saveDraft(draft)
+            if (existing != null) {
+                val keptFiles = draft.photos.map { it.localFileName }.toSet()
+                val staleFiles = existing.photos
+                    .map { it.localFileName }
+                    .filterNot { it in keptFiles }
+                withContext(Dispatchers.IO) {
+                    DraftPhotoStorage.deleteFiles(context, staleFiles)
+                }
+            }
+            draftId = id
+            draftCreatedAtEpochMs = createdAt
+            onDraftSaved(draft)
+        }
+    }
+
     fun submitMarker() {
         val loc = location ?: return
         if (name.isBlank() || description.isBlank() || isSubmitting) return
@@ -509,6 +590,18 @@ fun SubmitMarkerView(
                         ),
                     ),
                 )
+                val existingDraftId = draftId
+                if (existingDraftId != null) {
+                    val removedDraft = container.draftMarkersRepository.removeDraft(existingDraftId)
+                    if (removedDraft != null) {
+                        scope.launch(Dispatchers.IO) {
+                            DraftPhotoStorage.deleteFiles(
+                                context,
+                                removedDraft.photos.map { it.localFileName },
+                            )
+                        }
+                    }
+                }
                 if (container.authSession.currentSnapshot.isSignedIn) {
                     scope.launch {
                         runCatching { container.authSession.getAuthoredMarkers() }
@@ -528,11 +621,18 @@ fun SubmitMarkerView(
     }
 
     val hasPendingPhotoUpload = uploadedPhotos.any { it.status == PhotoUploadStatus.UPLOADING }
+    val hasFailedPhotoUpload = uploadedPhotos.any { it.status == PhotoUploadStatus.ERROR }
+    val hasDraftableProgress = draftId != null ||
+        step != SubmitStep.START ||
+        name.isNotBlank() ||
+        description.isNotBlank() ||
+        uploadedPhotos.isNotEmpty()
     val hasNameAndDescription = name.isNotBlank() && description.isNotBlank()
     val canSubmit = location != null &&
         hasNameAndDescription &&
         !isSubmitting &&
-        !hasPendingPhotoUpload
+        !hasPendingPhotoUpload &&
+        !hasFailedPhotoUpload
 
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
@@ -576,6 +676,68 @@ fun SubmitMarkerView(
             ) {
                 when (step) {
                     SubmitStep.START -> {
+                        if (draftId == null && allDrafts.isNotEmpty()) {
+                            val latestDraft = allDrafts.first()
+                            val count = allDrafts.size
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 12.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                color = palette.surfaceSecondary,
+                                border = BorderStroke(1.dp, inkColorForCategoryType(DRAFTS_CATEGORY_TYPE).copy(alpha = 0.45f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.EditNote,
+                                        contentDescription = null,
+                                        tint = inkColorForCategoryType(DRAFTS_CATEGORY_TYPE),
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (count == 1) "You have 1 saved draft" else "You have $count saved drafts",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.textPrimary,
+                                        )
+                                        Text(
+                                            text = latestDraft.displayTitle,
+                                            fontSize = 12.sp,
+                                            color = palette.textSecondary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            if (count == 1) {
+                                                onResumeExistingDraft(latestDraft)
+                                            } else {
+                                                onOpenDraftsList()
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        color = palette.primary,
+                                        modifier = Modifier.testTag(TestIds.SUBMIT_RESUME_DRAFT_BANNER),
+                                    ) {
+                                        Text(
+                                            text = if (count == 1) "Resume" else "View Drafts",
+                                            color = palette.onPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Text(
                             text = "How would you like to enter the location of the marker?",
                             fontFamily = FontFamily.Serif,
@@ -740,7 +902,80 @@ fun SubmitMarkerView(
                     }
 
                     SubmitStep.REVIEW -> {
-                        if (error.isEmpty()) {
+                        if (error.isNotEmpty()) {
+                            LahmAlert(alertText = error, onDismiss = { error = "" })
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Weak signal? Save as a draft and submit later.",
+                                    fontSize = 12.5.sp,
+                                    color = palette.textSecondary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Surface(
+                                    onClick = { saveCurrentDraft() },
+                                    shape = CircleShape,
+                                    color = palette.surfaceSecondary,
+                                    border = BorderStroke(1.dp, palette.borderSubtle),
+                                ) {
+                                    Text(
+                                        text = "Save Draft",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.primary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        } else if (hasFailedPhotoUpload) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                color = palette.surfaceSecondary,
+                                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.WifiOff,
+                                        contentDescription = null,
+                                        tint = palette.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Some photos couldn't upload yet. Retry when back in service, or save as a draft.",
+                                        fontSize = 12.5.sp,
+                                        color = palette.textSecondary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Surface(
+                                        onClick = { photoManager.retryAllFailed() },
+                                        shape = CircleShape,
+                                        color = palette.primary,
+                                    ) {
+                                        Text(
+                                            text = "Retry",
+                                            color = palette.onPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
                             Text(
                                 text = if (!permissionGranted && useDeviceLocation) {
                                     "You must allow location services in order to submit a new Marker. We use your location to report an approximate location of the marker."
@@ -755,8 +990,6 @@ fun SubmitMarkerView(
                                     .fillMaxWidth()
                                     .padding(vertical = 4.dp),
                             )
-                        } else {
-                            LahmAlert(alertText = error, onDismiss = { error = "" })
                         }
 
                         Spacer(modifier = Modifier.height(6.dp))
@@ -928,14 +1161,52 @@ fun SubmitMarkerView(
         ) {
             when {
                 step == SubmitStep.REVIEW -> {
-                    DetachedFloatingOrb(
-                        icon = Icons.Rounded.Close,
-                        contentDescription = "Cancel",
-                        tint = palette.alert,
-                        enabled = !isSubmitting,
-                        onClick = { cancelConfirmVisible = true },
-                        modifier = Modifier.testTag(TestIds.SUBMIT_CANCEL_BUTTON),
-                    )
+                    DetachedFloatingCluster {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 46.dp, height = 48.dp)
+                                .clickable(enabled = !isSubmitting) { cancelConfirmVisible = true }
+                                .testTag(TestIds.SUBMIT_CANCEL_BUTTON),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Cancel",
+                                tint = palette.alert,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(22.dp)
+                                .background(palette.divider),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clickable(enabled = !isSubmitting) { saveCurrentDraft() }
+                                .padding(horizontal = 14.dp)
+                                .testTag(TestIds.SUBMIT_SAVE_DRAFT_BUTTON),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Save,
+                                contentDescription = null,
+                                tint = palette.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Save Draft",
+                                color = palette.primary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                     LahmButton(
                         text = if (isSubmitting) "Submitting..." else "Submit",
                         color = palette.primary,
@@ -1058,11 +1329,55 @@ fun SubmitMarkerView(
     }
 
     if (cancelConfirmVisible) {
-        ConfirmDialog(
-            message = "Are you sure you want to cancel this submission?",
-            onConfirm = onCancel,
-            onDismiss = { cancelConfirmVisible = false },
-        )
+        if (hasDraftableProgress) {
+            AlertDialog(
+                onDismissRequest = { cancelConfirmVisible = false },
+                containerColor = palette.surface,
+                titleContentColor = palette.textPrimary,
+                textContentColor = palette.textSecondary,
+                title = {
+                    Text(
+                        text = "Save this marker as a draft?",
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                text = {
+                    Text("You can finish and submit this marker later from My Markers when you have better service.")
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            cancelConfirmVisible = false
+                            saveCurrentDraft()
+                        },
+                    ) {
+                        Text("Save Draft", color = palette.primary, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(
+                            onClick = {
+                                cancelConfirmVisible = false
+                                onCancel()
+                            },
+                        ) {
+                            Text("Discard", color = palette.alert, fontWeight = FontWeight.SemiBold)
+                        }
+                        TextButton(onClick = { cancelConfirmVisible = false }) {
+                            Text("Keep Editing", color = palette.textSecondary)
+                        }
+                    }
+                },
+            )
+        } else {
+            ConfirmDialog(
+                message = "Are you sure you want to cancel this submission?",
+                onConfirm = onCancel,
+                onDismiss = { cancelConfirmVisible = false },
+            )
+        }
     }
 }
 

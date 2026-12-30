@@ -303,6 +303,8 @@ object TestIds {
     const val ADD_IMAGES_BUTTON = "add_images_button"
     const val SUBMIT_MARKER_BUTTON = "submit_marker_button"
     const val SUBMIT_CANCEL_BUTTON = "submit_cancel_button"
+    const val SUBMIT_SAVE_DRAFT_BUTTON = "submit_save_draft_button"
+    const val SUBMIT_RESUME_DRAFT_BANNER = "submit_resume_draft_banner"
 
     // My Markers & Saved Modal
     const val MY_MARKERS_MAP = "my_markers_map"
@@ -310,7 +312,10 @@ object TestIds {
     const val SAVED_CATEGORY_VISITED = "saved_category_visited"
     const val SAVED_CATEGORY_AUTHORED = "saved_category_authored"
     const val SAVED_CATEGORY_FOR_LATER = "saved_category_for_later"
+    const val SAVED_CATEGORY_DRAFTS = "saved_category_drafts"
     const val SAVED_CATEGORY_CUSTOM = "saved_category_custom"
+    const val DRAFT_CARD_RESUME_BUTTON = "draft_card_resume_button"
+    const val DRAFT_CARD_DELETE_BUTTON = "draft_card_delete_button"
     const val SAVED_CUSTOM_INPUT = "saved_custom_input"
     const val SAVED_DELETE_BUTTON = "saved_delete_button"
     const val SAVED_DONE_BUTTON = "saved_done_button"

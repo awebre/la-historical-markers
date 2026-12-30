@@ -118,6 +118,7 @@ import com.austinwebre.lahistoricalmarkers.domain.DistanceFormatter
 import com.austinwebre.lahistoricalmarkers.domain.Locations
 import com.austinwebre.lahistoricalmarkers.domain.MarkerTypeHelpers
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
+import com.austinwebre.lahistoricalmarkers.model.DraftMarker
 import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerFilterOption
 import com.austinwebre.lahistoricalmarkers.model.MarkerType
@@ -132,6 +133,9 @@ enum class SheetDetent { PEEK, MEDIUM, EXPANDED }
 @Composable
 fun ExploreScreen(
     container: AppContainer,
+    pendingResumeDraft: DraftMarker? = null,
+    onResumeDraftConsumed: () -> Unit = {},
+    onOpenDraftsList: () -> Unit = {},
     onContextualActionChange: (ExploreContextualAction) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -155,6 +159,8 @@ fun ExploreScreen(
 
     var selectedMarker by remember { mutableStateOf<MarkerDto?>(null) }
     var isAdding by remember { mutableStateOf(false) }
+    var activeDraft by remember { mutableStateOf<DraftMarker?>(null) }
+    var submitSessionKey by remember { mutableIntStateOf(0) }
     var newMarkerLocation by remember { mutableStateOf<UserLocationDto?>(null) }
     var submitSheetCompact by remember { mutableStateOf(true) }
     var isManualLocationStep by remember { mutableStateOf(false) }
@@ -299,6 +305,8 @@ fun ExploreScreen(
             else -> ExploreContextualAction.AddMarker(
                 onClick = {
                     lastRegion = region
+                    activeDraft = null
+                    submitSessionKey++
                     submitSheetCompact = true
                     isManualLocationStep = false
                     showNewMarkerPin = false
@@ -316,6 +324,39 @@ fun ExploreScreen(
             )
         }
         onContextualActionChange(action)
+    }
+
+    fun startResumeDraft(draft: DraftMarker) {
+        val draftLoc = if (draft.latitude != null && draft.longitude != null) {
+            UserLocationDto(draft.latitude!!, draft.longitude!!)
+        } else {
+            null
+        }
+        selectedMarker = null
+        lastRegion = region
+        activeDraft = draft
+        submitSessionKey++
+        newMarkerLocation = draftLoc
+        submitSheetCompact = false
+        isManualLocationStep = false
+        showNewMarkerPin = draftLoc != null
+        isAdding = true
+        sheetDetent = SheetDetent.MEDIUM
+        if (draftLoc != null) {
+            navigateToLocation(
+                loc = draftLoc,
+                zoomDelta = Locations.MARKER_ZOOM_DELTA,
+                compactOverride = false,
+                detentOverride = SheetDetent.MEDIUM,
+                saveLastRegion = false,
+            )
+        }
+    }
+
+    LaunchedEffect(pendingResumeDraft?.id) {
+        val draft = pendingResumeDraft ?: return@LaunchedEffect
+        onResumeDraftConsumed()
+        startResumeDraft(draft)
     }
 
     fun visiblePinTargetYDp(
@@ -570,30 +611,58 @@ fun ExploreScreen(
                 .zIndex(10f),
         ) { sheetDragModifier ->
             when {
-                isAdding -> SubmitMarkerView(
-                    container = container,
-                    initialUserLocation = userLocation,
-                    location = newMarkerLocation,
-                    onCancel = {
-                        isAdding = false
-                        submitSheetCompact = true
-                        isManualLocationStep = false
-                        showNewMarkerPin = false
-                        newMarkerLocation = null
-                        sheetDetent = SheetDetent.MEDIUM
-                        navigateToLocation(null, saveLastRegion = false)
-                    },
-                    onSuccess = { submittedName ->
-                        isAdding = false
-                        submitSheetCompact = true
-                        isManualLocationStep = false
-                        showNewMarkerPin = false
-                        newMarkerLocation = null
-                        sheetDetent = SheetDetent.MEDIUM
-                        navigateToLocation(null, saveLastRegion = false)
-                        toastMessage = "We received your submission of $submittedName"
-                        fetchAttempt++
-                    },
+                isAdding -> androidx.compose.runtime.key(submitSessionKey) {
+                    SubmitMarkerView(
+                        container = container,
+                        initialUserLocation = userLocation,
+                        initialDraft = activeDraft,
+                        location = newMarkerLocation,
+                        onCancel = {
+                            isAdding = false
+                            activeDraft = null
+                            submitSheetCompact = true
+                            isManualLocationStep = false
+                            showNewMarkerPin = false
+                            newMarkerLocation = null
+                            sheetDetent = SheetDetent.MEDIUM
+                            navigateToLocation(null, saveLastRegion = false)
+                        },
+                        onDraftSaved = { savedDraft ->
+                            isAdding = false
+                            activeDraft = null
+                            submitSheetCompact = true
+                            isManualLocationStep = false
+                            showNewMarkerPin = false
+                            newMarkerLocation = null
+                            sheetDetent = SheetDetent.MEDIUM
+                            navigateToLocation(null, saveLastRegion = false)
+                            toastMessage = "Draft saved: ${savedDraft.displayTitle}"
+                        },
+                        onResumeExistingDraft = { draft ->
+                            startResumeDraft(draft)
+                        },
+                        onOpenDraftsList = {
+                            isAdding = false
+                            activeDraft = null
+                            submitSheetCompact = true
+                            isManualLocationStep = false
+                            showNewMarkerPin = false
+                            newMarkerLocation = null
+                            sheetDetent = SheetDetent.MEDIUM
+                            onOpenDraftsList()
+                        },
+                        onSuccess = { submittedName ->
+                            isAdding = false
+                            activeDraft = null
+                            submitSheetCompact = true
+                            isManualLocationStep = false
+                            showNewMarkerPin = false
+                            newMarkerLocation = null
+                            sheetDetent = SheetDetent.MEDIUM
+                            navigateToLocation(null, saveLastRegion = false)
+                            toastMessage = "We received your submission of $submittedName"
+                            fetchAttempt++
+                        },
                     onLocationChange = { loc, shouldFocus, zoomDelta ->
                         newMarkerLocation = loc
                         if (shouldFocus && loc != null) {
@@ -639,7 +708,8 @@ fun ExploreScreen(
                     headerDragModifier = sheetDragModifier,
                     dockClearanceBottom = dockClearance,
                     modifier = Modifier.weight(1f),
-                )
+                    )
+                }
 
                 selectedMarker != null -> ViewMarkerCard(
                     container = container,

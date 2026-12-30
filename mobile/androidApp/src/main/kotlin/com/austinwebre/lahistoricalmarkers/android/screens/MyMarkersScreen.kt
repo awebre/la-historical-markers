@@ -39,11 +39,14 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.WhereToVote
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.HistoryEdu
 import androidx.compose.material.icons.outlined.LocalOffer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -65,6 +68,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -80,8 +85,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil3.compose.AsyncImage
 import com.austinwebre.lahistoricalmarkers.AppContainer
 import com.austinwebre.lahistoricalmarkers.android.components.DetachedFloatingOrb
+import com.austinwebre.lahistoricalmarkers.android.components.DraftPhotoStorage
 import com.austinwebre.lahistoricalmarkers.android.components.EdgeToEdgeDialogWindowEffect
 import com.austinwebre.lahistoricalmarkers.android.components.EditorialKicker
 import com.austinwebre.lahistoricalmarkers.android.components.FloatingActionBar
@@ -97,13 +104,19 @@ import com.austinwebre.lahistoricalmarkers.domain.Locations
 import com.austinwebre.lahistoricalmarkers.domain.SavedMarkerStatsCalculator
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
 import com.austinwebre.lahistoricalmarkers.model.CategoryStat
+import com.austinwebre.lahistoricalmarkers.model.DraftMarker
 import com.austinwebre.lahistoricalmarkers.model.RegionDto
 import com.austinwebre.lahistoricalmarkers.model.SavedMarker
 import com.austinwebre.lahistoricalmarkers.model.SavedMarkerCategory
 import com.austinwebre.lahistoricalmarkers.storage.SavedMarkersRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
+const val DRAFTS_CATEGORY_TYPE = "Drafts"
+private const val DRAFTS_FILTER_KEY = "__DRAFTS__"
+
 fun iconForCategoryType(type: String): ImageVector = when (type) {
+    DRAFTS_CATEGORY_TYPE -> Icons.Outlined.EditNote
     SavedMarkerCategory.TYPE_VISITED -> Icons.Filled.WhereToVote
     SavedMarkerCategory.TYPE_AUTHORED -> Icons.Outlined.HistoryEdu
     SavedMarkerCategory.TYPE_FOR_LATER -> Icons.Filled.Bookmark
@@ -114,6 +127,7 @@ fun iconForCategoryType(type: String): ImageVector = when (type) {
 fun inkColorForCategoryType(type: String): Color {
     val palette = lahmPalette
     return when (type) {
+        DRAFTS_CATEGORY_TYPE -> Color(0xFFB56917)
         SavedMarkerCategory.TYPE_VISITED -> palette.goGreen
         SavedMarkerCategory.TYPE_AUTHORED -> palette.accent
         SavedMarkerCategory.TYPE_FOR_LATER -> palette.primary
@@ -231,12 +245,20 @@ fun PassportStampMedallion(
 }
 
 @Composable
-fun MyMarkersScreen(container: AppContainer) {
+fun MyMarkersScreen(
+    container: AppContainer,
+    openDraftsTrigger: Int = 0,
+    onResumeDraft: (DraftMarker) -> Unit = {},
+) {
     val palette = lahmPalette
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val authState by container.authSession.state.collectAsState()
     val savedMarkers by container.savedMarkersRepository.savedMarkers.collectAsState()
+    val draftMarkers by container.draftMarkersRepository.drafts.collectAsState()
     val authoredApprovalStatus by container.savedMarkersRepository.authoredApprovalStatus.collectAsState()
     var selectedMarker by remember { mutableStateOf<SavedMarker?>(null) }
+    var draftToDelete by remember { mutableStateOf<DraftMarker?>(null) }
 
     LaunchedEffect(authState.isSignedIn, authState.user?.id) {
         if (authState.isSignedIn) {
@@ -261,7 +283,22 @@ fun MyMarkersScreen(container: AppContainer) {
     }
     var mapRegionVersion by remember { mutableIntStateOf(0) }
 
-    val stats = remember(savedMarkers) { SavedMarkerStatsCalculator.computeStats(savedMarkers) }
+    val stats = remember(savedMarkers, draftMarkers) {
+        val base = SavedMarkerStatsCalculator.computeStats(savedMarkers)
+        if (draftMarkers.isNotEmpty()) {
+            listOf(
+                CategoryStat(
+                    key = DRAFTS_FILTER_KEY,
+                    type = DRAFTS_CATEGORY_TYPE,
+                    label = "Drafts",
+                    markerCount = draftMarkers.size,
+                    isCustom = false,
+                ),
+            ) + base
+        } else {
+            base
+        }
+    }
 
     LaunchedEffect(stats, selectedCategoryKey) {
         if (selectedCategoryKey != null && stats.none { it.key == selectedCategoryKey }) {
@@ -269,12 +306,23 @@ fun MyMarkersScreen(container: AppContainer) {
         }
     }
 
+    LaunchedEffect(openDraftsTrigger) {
+        if (openDraftsTrigger > 0 && draftMarkers.isNotEmpty()) {
+            selectedCategoryKey = DRAFTS_FILTER_KEY
+            sheetDetent = SheetDetent.EXPANDED
+        }
+    }
+
+    val isDraftsOnly = selectedCategoryKey == DRAFTS_FILTER_KEY
+
     val selectedStat = remember(stats, selectedCategoryKey) {
         stats.firstOrNull { it.key == selectedCategoryKey }
     }
 
-    val displayedMarkers = remember(savedMarkers, selectedStat) {
-        if (selectedStat == null) {
+    val displayedMarkers = remember(savedMarkers, selectedStat, isDraftsOnly) {
+        if (isDraftsOnly) {
+            emptyList()
+        } else if (selectedStat == null) {
             savedMarkers
         } else {
             savedMarkers.filter { marker ->
@@ -290,8 +338,19 @@ fun MyMarkersScreen(container: AppContainer) {
         }
     }
 
-    val pins = remember(displayedMarkers) {
-        displayedMarkers.map { m ->
+    val displayedDrafts = remember(draftMarkers, selectedCategoryKey, isDraftsOnly) {
+        if (selectedCategoryKey == null || isDraftsOnly) draftMarkers else emptyList()
+    }
+
+    val draftPinIdMap = remember(displayedDrafts) {
+        displayedDrafts
+            .filter { it.hasLocation }
+            .mapIndexed { idx, draft -> (-(idx + 1000)) to draft }
+            .toMap()
+    }
+
+    val pins = remember(displayedMarkers, draftPinIdMap) {
+        val savedPins = displayedMarkers.map { m ->
             MapPin(
                 id = m.id,
                 title = m.name,
@@ -300,6 +359,16 @@ fun MyMarkersScreen(container: AppContainer) {
                 type = m.type,
             )
         }
+        val draftPins = draftPinIdMap.map { (pinId, draft) ->
+            MapPin(
+                id = pinId,
+                title = "Draft: ${draft.displayTitle}",
+                latitude = draft.latitude!!,
+                longitude = draft.longitude!!,
+                type = draft.type,
+            )
+        }
+        savedPins + draftPins
     }
 
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -319,10 +388,15 @@ fun MyMarkersScreen(container: AppContainer) {
             pins = pins,
             showsUserLocation = true,
             onPinCalloutClick = { pin ->
-                val found = displayedMarkers.firstOrNull { it.id == pin.id }
-                if (found != null) {
-                    selectedMarker = found
-                    modalVisible = true
+                val draftMatch = draftPinIdMap[pin.id]
+                if (draftMatch != null) {
+                    onResumeDraft(draftMatch)
+                } else {
+                    val found = displayedMarkers.firstOrNull { it.id == pin.id }
+                    if (found != null) {
+                        selectedMarker = found
+                        modalVisible = true
+                    }
                 }
             },
             modifier = Modifier
@@ -337,7 +411,9 @@ fun MyMarkersScreen(container: AppContainer) {
             sheetDetent = sheetDetent,
             onSheetDetentChange = { sheetDetent = it },
             totalSavedCount = savedMarkers.size,
+            totalDraftCount = draftMarkers.size,
             displayedMarkers = displayedMarkers,
+            displayedDrafts = displayedDrafts,
             stats = stats,
             selectedCategoryKey = selectedCategoryKey,
             selectedStatLabel = selectedStat?.label,
@@ -357,7 +433,56 @@ fun MyMarkersScreen(container: AppContainer) {
                 selectedMarker = marker
                 modalVisible = true
             },
+            onResumeDraft = onResumeDraft,
+            onDeleteDraft = { draftToDelete = it },
             modifier = Modifier.fillMaxSize(),
+        )
+    }
+
+    val pendingDelete = draftToDelete
+    if (pendingDelete != null) {
+        AlertDialog(
+            onDismissRequest = { draftToDelete = null },
+            containerColor = palette.surface,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = {
+                Text(
+                    text = "Delete Draft?",
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text("Delete \"${pendingDelete.displayTitle}\"? Any unsent photos stored with this draft will be removed.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        draftToDelete = null
+                        val removed = container.draftMarkersRepository.removeDraft(pendingDelete.id)
+                        if (removed != null) {
+                            scope.launch(Dispatchers.IO) {
+                                DraftPhotoStorage.deleteFiles(
+                                    context,
+                                    removed.photos.map { it.localFileName },
+                                )
+                                removed.photos
+                                    .mapNotNull { it.uploadedGuid }
+                                    .filter { it.isNotBlank() }
+                                    .forEach { guid -> runCatching { container.api.deletePhoto(guid) } }
+                            }
+                        }
+                    },
+                ) {
+                    Text("Delete", color = palette.alert, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { draftToDelete = null }) {
+                    Text("Cancel", color = palette.textSecondary)
+                }
+            },
         )
     }
 
@@ -378,13 +503,17 @@ private fun MyMarkersBottomOverlay(
     sheetDetent: SheetDetent,
     onSheetDetentChange: (SheetDetent) -> Unit,
     totalSavedCount: Int,
+    totalDraftCount: Int,
     displayedMarkers: List<SavedMarker>,
+    displayedDrafts: List<DraftMarker>,
     stats: List<CategoryStat>,
     selectedCategoryKey: String?,
     selectedStatLabel: String?,
     authoredApprovalStatus: Map<Int, Boolean>,
     onToggleCategoryKey: (String?) -> Unit,
     onSelectMarker: (SavedMarker) -> Unit,
+    onResumeDraft: (DraftMarker) -> Unit,
+    onDeleteDraft: (DraftMarker) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = lahmPalette
@@ -527,7 +656,9 @@ private fun MyMarkersBottomOverlay(
         ) {
             SavedMarkerStats(
                 totalSavedCount = totalSavedCount,
+                totalDraftCount = totalDraftCount,
                 displayedMarkers = displayedMarkers,
+                displayedDrafts = displayedDrafts,
                 stats = stats,
                 selectedCategoryKey = selectedCategoryKey,
                 selectedStatLabel = selectedStatLabel,
@@ -548,6 +679,8 @@ private fun MyMarkersBottomOverlay(
                     )
                 },
                 onSelectMarker = onSelectMarker,
+                onResumeDraft = onResumeDraft,
+                onDeleteDraft = onDeleteDraft,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -557,7 +690,9 @@ private fun MyMarkersBottomOverlay(
 @Composable
 fun SavedMarkerStats(
     totalSavedCount: Int,
+    totalDraftCount: Int = 0,
     displayedMarkers: List<SavedMarker>,
+    displayedDrafts: List<DraftMarker> = emptyList(),
     stats: List<CategoryStat>,
     selectedCategoryKey: String? = null,
     selectedStatLabel: String? = null,
@@ -567,9 +702,18 @@ fun SavedMarkerStats(
     headerDragModifier: Modifier = Modifier,
     onCycleDetent: () -> Unit = {},
     onSelectMarker: (SavedMarker) -> Unit = {},
+    onResumeDraft: (DraftMarker) -> Unit = {},
+    onDeleteDraft: (DraftMarker) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = lahmPalette
+    val headerBadgeText = when {
+        totalDraftCount > 0 && totalSavedCount > 0 ->
+            "$totalDraftCount ${if (totalDraftCount == 1) "draft" else "drafts"} · $totalSavedCount saved"
+        totalDraftCount > 0 ->
+            "$totalDraftCount ${if (totalDraftCount == 1) "draft" else "drafts"}"
+        else -> "$totalSavedCount saved"
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         // Draggable Grabber + Header Zone
@@ -613,7 +757,7 @@ fun SavedMarkerStats(
                         color = palette.textPrimary,
                     )
                 }
-                LahmCardBadge(text = "$totalSavedCount saved")
+                LahmCardBadge(text = headerBadgeText)
             }
         }
 
@@ -626,7 +770,7 @@ fun SavedMarkerStats(
                 .verticalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = bottomClearance),
         ) {
-            if (stats.isEmpty()) {
+            if (stats.isEmpty() && displayedDrafts.isEmpty()) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
@@ -643,7 +787,7 @@ fun SavedMarkerStats(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Save markers from Explore to build your personal Louisiana log.",
+                        text = "Save markers from Explore, or save a draft when you're offline.",
                         fontSize = 13.sp,
                         color = palette.textSecondary,
                         textAlign = TextAlign.Center,
@@ -670,7 +814,9 @@ fun SavedMarkerStats(
                                 isDimmed = isDimmed,
                                 diameter = 58.dp,
                                 onClick = { onToggleCategoryKey(stat.key) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag(if (stat.key == DRAFTS_FILTER_KEY) TestIds.SAVED_CATEGORY_DRAFTS else stat.key),
                             )
                         }
                     }
@@ -694,7 +840,40 @@ fun SavedMarkerStats(
                                 isDimmed = isDimmed,
                                 diameter = 58.dp,
                                 onClick = { onToggleCategoryKey(stat.key) },
-                                modifier = Modifier.width(72.dp),
+                                modifier = Modifier
+                                    .width(72.dp)
+                                    .testTag(if (stat.key == DRAFTS_FILTER_KEY) TestIds.SAVED_CATEGORY_DRAFTS else stat.key),
+                            )
+                        }
+                    }
+                }
+
+                // Prominent Unsent Drafts Section
+                if (displayedDrafts.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        EditorialKicker(text = "UNSENT DRAFTS")
+                        if (selectedCategoryKey == DRAFTS_FILTER_KEY && stats.size > 1) {
+                            Text(
+                                text = "Show All",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.primary,
+                                modifier = Modifier.clickable { onToggleCategoryKey(null) },
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        displayedDrafts.forEach { draft ->
+                            DraftMarkerRowCard(
+                                draft = draft,
+                                onResume = { onResumeDraft(draft) },
+                                onDelete = { onDeleteDraft(draft) },
                             )
                         }
                     }
@@ -797,6 +976,154 @@ fun SavedMarkerStats(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DraftMarkerRowCard(
+    draft: DraftMarker,
+    onResume: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val palette = lahmPalette
+    val context = LocalContext.current
+    val accent = inkColorForCategoryType(DRAFTS_CATEGORY_TYPE)
+    val thumbUri = remember(draft.photos.firstOrNull()?.localFileName) {
+        draft.photos.firstOrNull()?.localFileName?.let { DraftPhotoStorage.uriFor(context, it) }
+    }
+    val subtitle = remember(draft.photos.size, draft.hasLocation, draft.updatedAtEpochMs) {
+        buildList {
+            if (draft.photos.isNotEmpty()) {
+                add(if (draft.photos.size == 1) "1 photo" else "${draft.photos.size} photos")
+            }
+            if (!draft.hasLocation) {
+                add("No location")
+            }
+            if (draft.updatedAtEpochMs > 0L) {
+                val rel = android.text.format.DateUtils.getRelativeTimeSpanString(
+                    draft.updatedAtEpochMs,
+                    System.currentTimeMillis(),
+                    android.text.format.DateUtils.MINUTE_IN_MILLIS,
+                    android.text.format.DateUtils.FORMAT_ABBREV_RELATIVE,
+                )
+                add("Saved $rel")
+            }
+        }.joinToString(" • ")
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onResume),
+        shape = RoundedCornerShape(14.dp),
+        color = palette.surfaceSecondary,
+        border = BorderStroke(1.2.dp, accent.copy(alpha = 0.45f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (thumbUri != null) {
+                AsyncImage(
+                    model = thumbUri,
+                    contentDescription = draft.displayTitle,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, palette.borderSubtle, RoundedCornerShape(10.dp)),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.EditNote,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = draft.displayTitle,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = accent.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            text = "Draft",
+                            color = accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                if (subtitle.isNotEmpty()) {
+                    Text(
+                        text = subtitle,
+                        fontSize = 12.sp,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onResume,
+                shape = CircleShape,
+                color = palette.primary,
+                modifier = Modifier.testTag(TestIds.DRAFT_CARD_RESUME_BUTTON),
+            ) {
+                Text(
+                    text = "Resume",
+                    color = palette.onPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(palette.alert.copy(alpha = 0.10f))
+                    .clickable(onClick = onDelete)
+                    .testTag(TestIds.DRAFT_CARD_DELETE_BUTTON),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = "Delete draft",
+                    tint = palette.alert,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
     }

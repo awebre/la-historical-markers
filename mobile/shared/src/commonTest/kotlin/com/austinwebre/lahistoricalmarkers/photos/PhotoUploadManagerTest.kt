@@ -130,4 +130,35 @@ class PhotoUploadManagerTest {
             manager.close()
         }
     }
+
+    @Test
+    fun restoresPreUploadedPhotosWithoutReuploading() = runBlocking {
+        var uploadCalls = 0
+        val engine = MockEngine { _ ->
+            uploadCalls++
+            respond(content = "", status = HttpStatusCode.InternalServerError)
+        }
+        val api = MarkersApiClient(config, engine, getRetryDelayMillis = 0L)
+        val manager = PhotoUploadManager(
+            api = api,
+            normalizer = { it },
+            workerDispatcher = Dispatchers.Default,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        )
+
+        try {
+            manager.addPreUploadedPhoto(
+                id = "p-existing",
+                localIdentifier = "file:///draft/p-existing.jpg",
+                guid = "existing-guid-99",
+            )
+            assertEquals(0, uploadCalls)
+            assertEquals(1, manager.photos.value.size)
+            assertEquals(PhotoUploadStatus.UPLOADED, manager.photos.value.first().status)
+            assertEquals(listOf("existing-guid-99"), manager.uploadedGuids)
+            assertFalse(manager.isAnyUploading)
+        } finally {
+            manager.close()
+        }
+    }
 }

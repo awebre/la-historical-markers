@@ -64,6 +64,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.austinwebre.lahistoricalmarkers.android.theme.lahmPalette
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
+import com.austinwebre.lahistoricalmarkers.model.DraftMarker
+import com.austinwebre.lahistoricalmarkers.model.DraftPhoto
 import com.austinwebre.lahistoricalmarkers.network.MarkersApiClient
 import com.austinwebre.lahistoricalmarkers.photos.PhotoUploadManager
 import com.austinwebre.lahistoricalmarkers.photos.PhotoUploadStatus
@@ -85,6 +87,7 @@ class PhotoSelectionManager(
     )
 
     private val localUris = mutableStateMapOf<String, Uri>()
+    private val persistedFileNames = mutableMapOf<String, String>()
 
     val photosFlow = sharedManager.photos
 
@@ -93,6 +96,9 @@ class PhotoSelectionManager(
 
     val isAnyUploading: Boolean
         get() = sharedManager.isAnyUploading
+
+    val hasFailedUploads: Boolean
+        get() = photosFlow.value.any { it.status == PhotoUploadStatus.ERROR }
 
     val remainingSlots: Int
         get() = sharedManager.remainingSlots
@@ -111,8 +117,12 @@ class PhotoSelectionManager(
                 id = id,
                 localIdentifier = uri.toString(),
                 rawBytesProvider = {
-                    appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: error("Unable to open image stream for $uri")
+                    if (uri.scheme == "file") {
+                        File(uri.path ?: error("Missing file path")).readBytes()
+                    } else {
+                        appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: error("Unable to open image stream for $uri")
+                    }
                 },
             )
         }
@@ -122,9 +132,70 @@ class PhotoSelectionManager(
         sharedManager.retryPhoto(photo.id)
     }
 
+    fun retryAllFailed() {
+        photosFlow.value
+            .filter { it.status == PhotoUploadStatus.ERROR }
+            .forEach { sharedManager.retryPhoto(it.id) }
+    }
+
     fun deletePhoto(photo: UploadPhotoItem) {
         localUris.remove(photo.id)
+        persistedFileNames.remove(photo.id)
         sharedManager.deletePhoto(photo.id)
+    }
+
+    fun snapshotDraftPhotos(): List<DraftPhoto> {
+        val result = mutableListOf<DraftPhoto>()
+        for (item in photosFlow.value) {
+            val existingFile = persistedFileNames[item.id]
+            val fileName = if (!existingFile.isNullOrBlank()) {
+                existingFile
+            } else {
+                val uri = uriFor(item) ?: continue
+                DraftPhotoStorage.copyFromUri(context, uri, item.id)?.also {
+                    persistedFileNames[item.id] = it
+                } ?: continue
+            }
+            result.add(
+                DraftPhoto(
+                    id = item.id,
+                    localFileName = fileName,
+                    uploadedGuid = item.guid,
+                ),
+            )
+        }
+        return result
+    }
+
+    fun restoreFromDraft(draft: DraftMarker) {
+        sharedManager.clear()
+        localUris.clear()
+        persistedFileNames.clear()
+        val appContext = context.applicationContext
+
+        for (draftPhoto in draft.photos) {
+            val file = DraftPhotoStorage.fileFor(appContext, draftPhoto.localFileName)
+            val fileUri = if (file.exists()) Uri.fromFile(file) else null
+            if (fileUri != null) {
+                localUris[draftPhoto.id] = fileUri
+            }
+            persistedFileNames[draftPhoto.id] = draftPhoto.localFileName
+
+            val guid = draftPhoto.uploadedGuid?.trim()
+            if (!guid.isNullOrEmpty()) {
+                sharedManager.addPreUploadedPhoto(
+                    id = draftPhoto.id,
+                    localIdentifier = fileUri?.toString() ?: draftPhoto.localFileName,
+                    guid = guid,
+                )
+            } else if (file.exists()) {
+                sharedManager.addPhoto(
+                    id = draftPhoto.id,
+                    localIdentifier = fileUri.toString(),
+                    rawBytesProvider = { file.readBytes() },
+                )
+            }
+        }
     }
 
     fun close() {

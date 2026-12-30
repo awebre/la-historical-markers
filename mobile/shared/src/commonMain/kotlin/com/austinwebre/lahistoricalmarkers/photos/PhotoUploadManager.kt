@@ -96,6 +96,38 @@ class PhotoUploadManager(
         }
     }
 
+    fun addPreUploadedPhoto(
+        id: String,
+        localIdentifier: String,
+        guid: String,
+    ) {
+        val cleanGuid = guid.trim()
+        if (cleanGuid.isEmpty()) return
+        var added = false
+        entries.update { current ->
+            if (current.size >= MAX_PHOTOS || current.any { it.item.id == id }) {
+                added = false
+                current
+            } else {
+                added = true
+                current + InternalEntry(
+                    item = UploadPhotoItem(
+                        id = id,
+                        localIdentifier = localIdentifier,
+                        guid = cleanGuid,
+                        status = PhotoUploadStatus.UPLOADED,
+                        progress = 1f,
+                    ),
+                    rawProvider = null,
+                    job = null,
+                )
+            }
+        }
+        if (added) {
+            publishPhotos()
+        }
+    }
+
     fun retryPhoto(id: String) {
         var providerToRetry: (() -> ByteArray)? = null
         var previousJob: Job? = null

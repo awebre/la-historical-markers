@@ -54,6 +54,8 @@ export const TestIds = {
   ADD_IMAGES_BUTTON: 'add_images_button',
   SUBMIT_MARKER_BUTTON: 'submit_marker_button',
   SUBMIT_CANCEL_BUTTON: 'submit_cancel_button',
+  SUBMIT_SAVE_DRAFT_BUTTON: 'submit_save_draft_button',
+  SUBMIT_RESUME_DRAFT_BANNER: 'submit_resume_draft_banner',
 
   // My Markers & Saved Modal
   MY_MARKERS_MAP: 'my_markers_map',
@@ -61,7 +63,10 @@ export const TestIds = {
   SAVED_CATEGORY_VISITED: 'saved_category_visited',
   SAVED_CATEGORY_AUTHORED: 'saved_category_authored',
   SAVED_CATEGORY_FOR_LATER: 'saved_category_for_later',
+  SAVED_CATEGORY_DRAFTS: 'saved_category_drafts',
   SAVED_CATEGORY_CUSTOM: 'saved_category_custom',
+  DRAFT_CARD_RESUME_BUTTON: 'draft_card_resume_button',
+  DRAFT_CARD_DELETE_BUTTON: 'draft_card_delete_button',
   SAVED_CUSTOM_INPUT: 'saved_custom_input',
   SAVED_DELETE_BUTTON: 'saved_delete_button',
   SAVED_DONE_BUTTON: 'saved_done_button',

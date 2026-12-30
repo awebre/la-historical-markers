@@ -88,6 +88,7 @@ import com.austinwebre.lahistoricalmarkers.config.AppConfig
 import com.austinwebre.lahistoricalmarkers.domain.DeepLinkDestination
 import com.austinwebre.lahistoricalmarkers.domain.DeepLinkParser
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
+import com.austinwebre.lahistoricalmarkers.model.DraftMarker
 import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.storage.SharedPreferencesKeyValueStore
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -189,6 +190,8 @@ private fun LahmAppRoot(
     var moderationInitialTab by remember { mutableStateOf(ModerationTab.PENDING) }
     var moderationRefreshKey by remember { mutableIntStateOf(0) }
     var authModalLaunch by remember { mutableStateOf<AuthModalLaunch?>(null) }
+    var pendingResumeDraft by remember { mutableStateOf<DraftMarker?>(null) }
+    var openDraftsInMyMarkersTrigger by remember { mutableIntStateOf(0) }
     var exploreContextualAction by remember {
         mutableStateOf<ExploreContextualAction>(ExploreContextualAction.None)
     }
@@ -365,9 +368,22 @@ private fun LahmAppRoot(
                 when (selectedTab) {
                     MainTab.EXPLORE -> ExploreScreen(
                         container = container,
+                        pendingResumeDraft = pendingResumeDraft,
+                        onResumeDraftConsumed = { pendingResumeDraft = null },
+                        onOpenDraftsList = {
+                            openDraftsInMyMarkersTrigger++
+                            selectedTab = MainTab.MY_MARKERS
+                        },
                         onContextualActionChange = { exploreContextualAction = it },
                     )
-                    MainTab.MY_MARKERS -> MyMarkersScreen(container = container)
+                    MainTab.MY_MARKERS -> MyMarkersScreen(
+                        container = container,
+                        openDraftsTrigger = openDraftsInMyMarkersTrigger,
+                        onResumeDraft = { draft ->
+                            pendingResumeDraft = draft
+                            selectedTab = MainTab.EXPLORE
+                        },
+                    )
                     MainTab.MODERATE -> ModerationDashboardScreen(
                         container = container,
                         initialTab = moderationInitialTab,

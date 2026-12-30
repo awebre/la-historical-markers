@@ -21,6 +21,8 @@ final class PhotoUploadStore: ObservableObject {
 
     private var sharedManager: PhotoUploadManager?
     private var thumbnails: [String: UIImage] = [:]
+    private var localRawData: [String: Data] = [:]
+    private var persistedFileNames: [String: String] = [:]
     private var observationTask: Task<Void, Never>?
 
     deinit {
@@ -30,6 +32,10 @@ final class PhotoUploadStore: ObservableObject {
 
     var hasPendingUpload: Bool {
         photos.contains { $0.status == .uploading }
+    }
+
+    var hasFailedUploads: Bool {
+        photos.contains { $0.status == .error }
     }
 
     var overallUploadProgress: Double {
@@ -73,6 +79,7 @@ final class PhotoUploadStore: ObservableObject {
         let manager = ensureManager(api: api)
         guard remainingSlots > 0 else { return }
         let id = UUID().uuidString.lowercased()
+        localRawData[id] = data
         if let previewImage {
             thumbnails[id] = previewImage
         } else {
@@ -108,8 +115,11 @@ final class PhotoUploadStore: ObservableObject {
         guard remainingSlots > 0 else { return }
         let id = UUID().uuidString.lowercased()
         thumbnails[id] = image
-        Task.detached(priority: .userInitiated) {
-            guard let data = image.jpegData(compressionQuality: 0.95) else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let data = image.jpegData(compressionQuality: 0.92) else { return }
+            await MainActor.run {
+                self?.localRawData[id] = data
+            }
             IosPhotoBridge.shared.addPhotoData(
                 manager: manager,
                 id: id,
@@ -124,9 +134,77 @@ final class PhotoUploadStore: ObservableObject {
         manager.retryPhoto(id: id)
     }
 
+    func retryAllFailed(api: MarkersApiClient) {
+        let failedIds = photos.filter { $0.status == .error }.map { $0.id }
+        for id in failedIds {
+            retryUpload(id: id, api: api)
+        }
+    }
+
     func deletePhoto(id: String, api: MarkersApiClient) {
         thumbnails.removeValue(forKey: id)
+        localRawData.removeValue(forKey: id)
+        persistedFileNames.removeValue(forKey: id)
         sharedManager?.deletePhoto(id: id)
+    }
+
+    func snapshotDraftPhotos() -> [DraftPhoto] {
+        var result: [DraftPhoto] = []
+        for entry in photos {
+            let fileName: String
+            if let existingFile = persistedFileNames[entry.id] {
+                fileName = existingFile
+            } else if let raw = localRawData[entry.id] ?? entry.image?.jpegData(compressionQuality: 0.9),
+                      let saved = DraftPhotoStore.shared.savePhotoData(raw, preferredId: entry.id) {
+                persistedFileNames[entry.id] = saved
+                fileName = saved
+            } else {
+                continue
+            }
+            result.append(
+                DraftPhoto(
+                    id: entry.id,
+                    localFileName: fileName,
+                    uploadedGuid: entry.guid
+                )
+            )
+        }
+        return result
+    }
+
+    func restoreFromDraft(_ draft: DraftMarker, api: MarkersApiClient) {
+        let manager = ensureManager(api: api)
+        manager.clear()
+        thumbnails.removeAll()
+        localRawData.removeAll()
+        persistedFileNames.removeAll()
+
+        for draftPhoto in draft.photos {
+            let data = DraftPhotoStore.shared.loadData(fileName: draftPhoto.localFileName)
+            let image = data.flatMap { UIImage(data: $0) }
+            if let data {
+                localRawData[draftPhoto.id] = data
+            }
+            if let image {
+                thumbnails[draftPhoto.id] = image
+            }
+            persistedFileNames[draftPhoto.id] = draftPhoto.localFileName
+
+            if let guid = draftPhoto.uploadedGuid, !guid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                manager.addPreUploadedPhoto(
+                    id: draftPhoto.id,
+                    localIdentifier: draftPhoto.localFileName,
+                    guid: guid
+                )
+            } else if let data {
+                IosPhotoBridge.shared.addPhotoData(
+                    manager: manager,
+                    id: draftPhoto.id,
+                    localIdentifier: draftPhoto.localFileName,
+                    data: data
+                )
+            }
+        }
     }
 }
 
@@ -463,16 +541,23 @@ struct SubmitMarkerView: View {
     @EnvironmentObject private var locationManager: LocationManager
 
     @Binding var location: UserLocationDto?
+    var initialDraft: DraftMarker? = nil
     var bottomClearance: CGFloat = 84
     var keyboardHeight: CGFloat = 0
     let headerDragGesture: AnyGesture<DragGesture.Value>
     let onCancel: () -> Void
+    let onDraftSaved: (DraftMarker) -> Void
+    let onResumeExistingDraft: (DraftMarker) -> Void
+    let onOpenDraftsList: () -> Void
     let onSuccess: (String) -> Void
     let onStepPresentationChange: (_ isCompact: Bool, _ isManual: Bool, _ showPin: Bool, _ focusZoomDelta: Double?) -> Void
     let onFocusLocation: (_ location: UserLocationDto, _ zoomDelta: Double?) -> Void
 
     @StateObject private var photoStore = PhotoUploadStore()
 
+    @State private var draftId: String? = nil
+    @State private var draftCreatedAtEpochMs: Int64 = 0
+    @State private var didInitialize = false
     @State private var step: SubmitStep = .start
     @State private var isEditingLocationFromReview = false
     @State private var locationBeforeReviewEdit: UserLocationDto? = nil
@@ -504,11 +589,20 @@ struct SubmitMarkerView: View {
         !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var hasDraftableProgress: Bool {
+        draftId != nil ||
+        step != .start ||
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !photoStore.photos.isEmpty
+    }
+
     private var canSubmit: Bool {
         location != nil &&
         hasNameAndDescription &&
         !isSubmitting &&
-        !photoStore.hasPendingUpload
+        !photoStore.hasPendingUpload &&
+        !photoStore.hasFailedUploads
     }
 
     private var isKeyboardVisible: Bool {
@@ -566,12 +660,38 @@ struct SubmitMarkerView: View {
             }
         }
         .onAppear {
-            onStepPresentationChange(true, false, false, nil)
-            if let existing = location ?? locationManager.currentLocation {
-                location = existing
-            }
-            if useDeviceLocation {
-                requestDeviceLocation(focusAfterFetch: false)
+            guard !didInitialize else { return }
+            didInitialize = true
+            if let draft = initialDraft {
+                draftId = draft.id
+                draftCreatedAtEpochMs = draft.createdAtEpochMs
+                name = draft.name
+                descriptionText = draft.description_
+                markerType = draft.type
+                useDeviceLocation = false
+                if let lat = draft.latitude?.doubleValue, let lng = draft.longitude?.doubleValue {
+                    location = UserLocationDto(latitude: lat, longitude: lng)
+                }
+                if !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                    !draft.description_.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    scannedPhotoId = draft.photos.first?.id
+                }
+                photoStore.restoreFromDraft(draft, api: appState.container.api)
+                step = .review
+                onStepPresentationChange(
+                    false,
+                    false,
+                    draft.hasLocation,
+                    draft.hasLocation ? Locations.shared.MARKER_ZOOM_DELTA : nil
+                )
+            } else {
+                onStepPresentationChange(true, false, false, nil)
+                if let existing = location ?? locationManager.currentLocation {
+                    location = existing
+                }
+                if useDeviceLocation {
+                    requestDeviceLocation(focusAfterFetch: false)
+                }
             }
         }
         .onChange(of: useDeviceLocation) { _, isDevice in
@@ -611,14 +731,27 @@ struct SubmitMarkerView: View {
         .onDisappear {
             photoScanTask?.cancel()
         }
-        .alert("Confirm", isPresented: $showCancelConfirm) {
-            Button("No", role: .cancel) {}
-            Button("Yes", role: .destructive) {
+        .confirmationDialog(
+            hasDraftableProgress ? "Save this marker as a draft?" : "Cancel submission?",
+            isPresented: $showCancelConfirm,
+            titleVisibility: .visible
+        ) {
+            if hasDraftableProgress {
+                Button("Save Draft") {
+                    saveCurrentDraft()
+                }
+            }
+            Button(hasDraftableProgress ? "Discard" : "Yes, Cancel", role: .destructive) {
                 dismissActiveKeyboard()
                 onCancel()
             }
+            Button("Keep Editing", role: .cancel) {}
         } message: {
-            Text("Are you sure you want to cancel this submission?")
+            Text(
+                hasDraftableProgress
+                    ? "You can finish and submit this marker later from My Markers when you have better service."
+                    : "Are you sure you want to cancel this submission?"
+            )
         }
     }
 
@@ -626,6 +759,10 @@ struct SubmitMarkerView: View {
     private var stepBody: some View {
         switch step {
         case .start:
+            if draftId == nil && !appState.draftMarkers.isEmpty {
+                savedDraftsStartBanner
+            }
+
             Text("How would you like to enter the location of the marker?")
                 .font(LahmTypography.serifHeading(17, weight: .semibold))
                 .foregroundColor(LahmColors.textPrimary)
@@ -734,6 +871,48 @@ struct SubmitMarkerView: View {
                 LahmAlert(text: error) {
                     error = ""
                 }
+                HStack(spacing: 10) {
+                    Text("Weak signal? Save as a draft and submit later.")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(LahmColors.textSecondary)
+                    Spacer()
+                    Button("Save Draft") {
+                        saveCurrentDraft()
+                    }
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(LahmColors.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(LahmColors.surfaceSecondary, in: Capsule())
+                    .overlay(Capsule().strokeBorder(LahmColors.separator, lineWidth: 1))
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 4)
+            } else if photoStore.hasFailedUploads {
+                HStack(spacing: 10) {
+                    Image(systemName: "wifi.slash")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(LahmColors.primary)
+                    Text("Some photos couldn't upload yet. Retry when back in service, or save as a draft.")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(LahmColors.textSecondary)
+                    Spacer()
+                    Button("Retry") {
+                        photoStore.retryAllFailed(api: appState.container.api)
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(LahmColors.onPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(LahmColors.primary, in: Capsule())
+                    .buttonStyle(.plain)
+                }
+                .padding(10)
+                .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(LahmColors.accent.opacity(0.55), lineWidth: 1)
+                )
             } else {
                 Text(
                     (!locationManager.permissionGranted && useDeviceLocation)
@@ -1034,14 +1213,44 @@ struct SubmitMarkerView: View {
     @ViewBuilder
     private var stepFooter: some View {
         if step == .review {
-            DetachedGlassOrbButton(
-                systemImage: "xmark",
-                color: LahmColors.alert,
-                disabled: isSubmitting,
-                accessibilityLabelText: "Cancel",
-                testId: TestIds.shared.SUBMIT_CANCEL_BUTTON
-            ) {
-                showCancelConfirm = true
+            DetachedGlassCluster {
+                Button {
+                    showCancelConfirm = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(LahmColors.alert)
+                        .frame(width: 40, height: 46)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isSubmitting)
+                .accessibilityLabel("Cancel")
+                .accessibilityIdentifier(TestIds.shared.SUBMIT_CANCEL_BUTTON)
+
+                Rectangle()
+                    .fill(LahmColors.separator)
+                    .frame(width: 1, height: 22)
+
+                Button {
+                    saveCurrentDraft()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 13.5, weight: .semibold))
+                        Text("Save Draft")
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundColor(LahmColors.primary)
+                    .padding(.horizontal, 13)
+                    .frame(height: 46)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isSubmitting)
+                .accessibilityIdentifier(TestIds.shared.SUBMIT_SAVE_DRAFT_BUTTON)
             }
 
             Spacer()
@@ -1405,6 +1614,9 @@ struct SubmitMarkerView: View {
                     ]
                 )
             )
+            if let existingDraftId = draftId {
+                appState.deleteDraft(id: existingDraftId, deleteRemoteUploads: false)
+            }
             if appState.authSession.isSignedIn {
                 Task { await appState.syncAuthoredMarkers() }
             }
@@ -1415,6 +1627,84 @@ struct SubmitMarkerView: View {
             } else {
                 error = "Looks like your submission couldn't be completed. Please try again."
             }
+        }
+    }
+
+    private func saveCurrentDraft() {
+        dismissActiveKeyboard()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        let id = draftId ?? UUID().uuidString.lowercased()
+        let createdAt = draftCreatedAtEpochMs > 0 ? draftCreatedAtEpochMs : nowMs
+        let draftPhotos = photoStore.snapshotDraftPhotos()
+        let draft = DraftMarker(
+            id: id,
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            description: descriptionText.trimmingCharacters(in: .whitespacesAndNewlines),
+            type: markerType,
+            latitude: location.map { KotlinDouble(value: $0.latitude) },
+            longitude: location.map { KotlinDouble(value: $0.longitude) },
+            photos: draftPhotos,
+            createdAtEpochMs: createdAt,
+            updatedAtEpochMs: nowMs
+        )
+        draftId = id
+        draftCreatedAtEpochMs = createdAt
+        appState.saveDraft(draft)
+        onDraftSaved(draft)
+    }
+
+    @ViewBuilder
+    private var savedDraftsStartBanner: some View {
+        let count = appState.draftMarkers.count
+        if let latest = appState.draftMarkers.first {
+            HStack(spacing: 10) {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(SavedCategoryIcon.inkColor(forCategoryType: SavedCategoryIcon.draftsCategoryType))
+                    .frame(width: 32, height: 32)
+                    .background(
+                        SavedCategoryIcon.inkColor(forCategoryType: SavedCategoryIcon.draftsCategoryType).opacity(0.14),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(count == 1 ? "You have 1 saved draft" : "You have \(count) saved drafts")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(LahmColors.textPrimary)
+                    Text(latest.displayTitle)
+                        .font(.system(size: 12))
+                        .foregroundColor(LahmColors.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    if count == 1 {
+                        onResumeExistingDraft(latest)
+                    } else {
+                        onOpenDraftsList()
+                    }
+                } label: {
+                    Text(count == 1 ? "Resume" : "View Drafts")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(LahmColors.onPrimary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(LahmColors.primary, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(TestIds.shared.SUBMIT_RESUME_DRAFT_BANNER)
+            }
+            .padding(10)
+            .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        SavedCategoryIcon.inkColor(forCategoryType: SavedCategoryIcon.draftsCategoryType).opacity(0.45),
+                        lineWidth: 1
+                    )
+            )
         }
     }
 }

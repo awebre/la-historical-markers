@@ -5,6 +5,7 @@ import com.austinwebre.lahistoricalmarkers.config.AppConfig
 import com.austinwebre.lahistoricalmarkers.network.AuthApiClient
 import com.austinwebre.lahistoricalmarkers.network.MarkersApiClient
 import com.austinwebre.lahistoricalmarkers.network.ModerationApiClient
+import com.austinwebre.lahistoricalmarkers.storage.DraftMarkersRepository
 import com.austinwebre.lahistoricalmarkers.storage.InMemorySecureTokenStorage
 import com.austinwebre.lahistoricalmarkers.storage.KeyValueStore
 import com.austinwebre.lahistoricalmarkers.storage.PushPreferencesRepository
@@ -44,5 +45,6 @@ class AppContainer(
     )
     val termsRepository: TermsRepository = TermsRepository(store)
     val savedMarkersRepository: SavedMarkersRepository = SavedMarkersRepository(store)
+    val draftMarkersRepository: DraftMarkersRepository = DraftMarkersRepository(store)
     val pushPreferencesRepository: PushPreferencesRepository = PushPreferencesRepository(store)
 }
