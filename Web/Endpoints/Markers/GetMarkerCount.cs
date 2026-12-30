@@ -22,6 +22,8 @@ public class GetMarkerCount : PublicApiEndpoint<EmptyRequest, int>
 
     public override Task<int> ExecuteAsync(EmptyRequest req, CancellationToken ct)
     {
+        HttpContext.Response.Headers.AccessControlAllowOrigin = "https://lahistoricalmarkers.com";
+        HttpContext.Response.Headers.CacheControl = "public, max-age=300";
         return handler.Send(new GetMarkerCountQuery(), ct);
     }
 }

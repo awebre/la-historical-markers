@@ -27,6 +27,7 @@ public sealed class FcmPushService : IDisposable
 {
     private const string DefaultTokenUri = "https://oauth2.googleapis.com/token";
     private static readonly TimeSpan TokenRefreshBuffer = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
 
     private readonly HttpClient httpClient;
     private readonly ILogger<FcmPushService> logger;
@@ -114,13 +115,17 @@ public sealed class FcmPushService : IDisposable
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
-        using var response = await httpClient.SendAsync(request, cancellationToken);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(RequestTimeout);
+        var requestToken = timeoutCts.Token;
+
+        using var response = await httpClient.SendAsync(request, requestToken);
         if (response.IsSuccessStatusCode)
         {
             return FcmDeliveryStatus.Sent;
         }
 
-        var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+        var errorBody = await response.Content.ReadAsStringAsync(requestToken);
         if (IsUnregisteredTokenError(response.StatusCode, errorBody))
         {
             logger.LogInformation("FCM reported unregistered device token; scheduling cleanup.");
@@ -167,10 +172,14 @@ public sealed class FcmPushService : IDisposable
                 new KeyValuePair<string, string>("assertion", assertion)
             });
 
-            using var response = await httpClient.PostAsync(tokenUri, form, cancellationToken);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(RequestTimeout);
+            var requestToken = timeoutCts.Token;
+
+            using var response = await httpClient.PostAsync(tokenUri, form, requestToken);
             if (!response.IsSuccessStatusCode)
             {
-                var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                var body = await response.Content.ReadAsStringAsync(requestToken);
                 logger.LogError("Google OAuth token exchange for FCM failed with HTTP {StatusCode}: {Body}",
                     (int)response.StatusCode, body);
                 return null;
@@ -178,7 +187,7 @@ public sealed class FcmPushService : IDisposable
 
             var tokenResponse = await response.Content.ReadFromJsonAsync(
                 MessageJsonContext.Default.FcmOAuthTokenResponse,
-                cancellationToken);
+                requestToken);
 
             if (tokenResponse is null || string.IsNullOrWhiteSpace(tokenResponse.AccessToken))
             {

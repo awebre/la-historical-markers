@@ -240,7 +240,7 @@ public sealed class PushTokenService : BaseSqlService
         return tokens.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
     }
 
-    private sealed class PushTokenRow
+    internal sealed class PushTokenRow
     {
         public bool NotifyPendingMarkers { get; set; }
         public bool NotifyReports { get; set; }

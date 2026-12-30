@@ -115,7 +115,9 @@ private struct MainShellView: View {
             syncPresentedAuthSheet()
         }
         .onChange(of: appState.showModerationTab) { _, canModerate in
-            if !canModerate && appState.selectedTab == .moderate {
+            if canModerate {
+                PushNotificationManager.shared.flushPendingTapIfPossible()
+            } else if appState.selectedTab == .moderate {
                 appState.selectedTab = .explore
             }
         }

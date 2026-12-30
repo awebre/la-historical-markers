@@ -66,6 +66,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -760,24 +762,45 @@ fun MergeMarkersScreen(
                             }
                         }
 
-                        // Zoom controls
+                        // Zoom / snap controls
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = "Zoom:",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.textSecondary,
-                            )
-                            MergeZoomPill(label = "Both") { focusMapOnBothPins() }
-                            MergeZoomPill(label = "Pin A") {
-                                focusMapOn(firstMarker.latitude, firstMarker.longitude, Locations.MARKER_ZOOM_DELTA)
-                            }
-                            MergeZoomPill(label = "Pin B") {
-                                focusMapOn(secondMarker.latitude, secondMarker.longitude, Locations.MARKER_ZOOM_DELTA)
+                            if (locationMode == MergeLocationMode.CUSTOM) {
+                                Text(
+                                    text = "Snap to:",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textSecondary,
+                                )
+                                MergeZoomPill(label = "Pin A") {
+                                    customLat = firstMarker.latitude
+                                    customLng = firstMarker.longitude
+                                    coordinatesValid = true
+                                    focusMapOn(firstMarker.latitude, firstMarker.longitude, Locations.MARKER_ZOOM_DELTA)
+                                }
+                                MergeZoomPill(label = "Pin B") {
+                                    customLat = secondMarker.latitude
+                                    customLng = secondMarker.longitude
+                                    coordinatesValid = true
+                                    focusMapOn(secondMarker.latitude, secondMarker.longitude, Locations.MARKER_ZOOM_DELTA)
+                                }
+                            } else {
+                                Text(
+                                    text = "Zoom:",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textSecondary,
+                                )
+                                MergeZoomPill(label = "Both") { focusMapOnBothPins() }
+                                MergeZoomPill(label = "Pin A") {
+                                    focusMapOn(firstMarker.latitude, firstMarker.longitude, Locations.MARKER_ZOOM_DELTA)
+                                }
+                                MergeZoomPill(label = "Pin B") {
+                                    focusMapOn(secondMarker.latitude, secondMarker.longitude, Locations.MARKER_ZOOM_DELTA)
+                                }
                             }
                         }
 
@@ -1053,7 +1076,8 @@ fun MergeMarkersScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black),
+                    .background(Color.Black)
+                    .semantics { testTagsAsResourceId = true },
             ) {
                 AsyncImage(
                     model = preview.entry.url,

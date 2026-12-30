@@ -595,22 +595,8 @@ struct MergeMarkersView: View {
                     .strokeBorder(LahmColors.separator, lineWidth: 1)
             )
 
-            // Map zoom presets
-            HStack(spacing: 6) {
-                Text("Zoom:")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(LahmColors.textSecondary)
-                zoomPill("Both") {
-                    focusMapOnBothPins()
-                }
-                zoomPill("Pin A") {
-                    focusMapOn(latitude: firstMarker.latitude, longitude: firstMarker.longitude, delta: Locations.shared.MARKER_ZOOM_DELTA)
-                }
-                zoomPill("Pin B") {
-                    focusMapOn(latitude: secondMarker.latitude, longitude: secondMarker.longitude, delta: Locations.shared.MARKER_ZOOM_DELTA)
-                }
-                Spacer()
-            }
+            // Map zoom / snap presets
+            mapZoomControlsRow
 
             // 3-way placement selector
             HStack(spacing: 8) {
@@ -939,6 +925,43 @@ struct MergeMarkersView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(LahmColors.separator, lineWidth: 1)
         )
+    }
+
+    @ViewBuilder
+    private var mapZoomControlsRow: some View {
+        HStack(spacing: 6) {
+            if locationMode == .custom {
+                Text("Snap to:")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(LahmColors.textSecondary)
+                zoomPill("Pin A") {
+                    customLatitude = firstMarker.latitude
+                    customLongitude = firstMarker.longitude
+                    coordinatesValid = true
+                    focusMapOn(latitude: firstMarker.latitude, longitude: firstMarker.longitude, delta: Locations.shared.MARKER_ZOOM_DELTA)
+                }
+                zoomPill("Pin B") {
+                    customLatitude = secondMarker.latitude
+                    customLongitude = secondMarker.longitude
+                    coordinatesValid = true
+                    focusMapOn(latitude: secondMarker.latitude, longitude: secondMarker.longitude, delta: Locations.shared.MARKER_ZOOM_DELTA)
+                }
+            } else {
+                Text("Zoom:")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(LahmColors.textSecondary)
+                zoomPill("Both") {
+                    focusMapOnBothPins()
+                }
+                zoomPill("Pin A") {
+                    focusMapOn(latitude: firstMarker.latitude, longitude: firstMarker.longitude, delta: Locations.shared.MARKER_ZOOM_DELTA)
+                }
+                zoomPill("Pin B") {
+                    focusMapOn(latitude: secondMarker.latitude, longitude: secondMarker.longitude, delta: Locations.shared.MARKER_ZOOM_DELTA)
+                }
+            }
+            Spacer()
+        }
     }
 
     private func quickPickChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {

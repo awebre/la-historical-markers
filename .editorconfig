@@ -1,0 +1,5 @@
+root = true
+
+[*.cs]
+# Promote Dapper.AOT accessibility skip diagnostics so Native AOT builds never silently miss a query.
+dotnet_diagnostic.DAP017.severity = warning

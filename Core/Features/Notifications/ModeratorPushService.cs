@@ -125,7 +125,7 @@ public sealed class ModeratorPushService
                         prunedCount++;
                     }
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     logger.LogWarning(ex, "Failed to deliver {Kind} push notification to one moderator device.", kind);
                 }
@@ -138,7 +138,7 @@ public sealed class ModeratorPushService
                 tokens.Count,
                 prunedCount);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             logger.LogError(ex, "Best-effort moderator push dispatch failed for {Kind}.", kind);
         }

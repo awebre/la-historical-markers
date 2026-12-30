@@ -73,6 +73,8 @@ describe('06 - Auth & Moderation Dashboard (Passkey + Policies)', () => {
 
     await test.step('Create an email invite on Invites tab and verify it appears', async () => {
       await screen.getByTestId(TestIds.MODERATION_TAB_FEEDBACK).swipe({ direction: 'left' });
+      // Allow horizontal tab strip momentum scroll to settle on Android before tapping.
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
       const invitesTab = screen.getByTestId(TestIds.MODERATION_TAB_INVITES);
       await expect(invitesTab).toBeVisible({ timeout: 10_000 });
       await invitesTab.tap();

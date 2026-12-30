@@ -91,10 +91,7 @@ final class PushNotificationManager: ObservableObject {
         self.isEnabled = appState.container.pushPreferencesRepository.currentEnabled
         self.latestToken = appState.container.pushPreferencesRepository.getLastRegisteredToken()
 
-        if let pending = pendingTapPayload {
-            pendingTapPayload = nil
-            routeNotificationPayload(pending, in: appState)
-        }
+        flushPendingTapIfPossible()
 
         Task {
             await syncIfEligible()
@@ -226,11 +223,19 @@ final class PushNotificationManager: ObservableObject {
             }
         }
 
-        guard let appState else {
+        guard let appState, appState.showModerationTab else {
             pendingTapPayload = payload
             return
         }
         routeNotificationPayload(payload, in: appState)
+    }
+
+    func flushPendingTapIfPossible() {
+        guard let appState, appState.showModerationTab, let pending = pendingTapPayload else {
+            return
+        }
+        pendingTapPayload = nil
+        routeNotificationPayload(pending, in: appState)
     }
 
     private func routeNotificationPayload(_ payload: [String: String], in appState: AppState) {
