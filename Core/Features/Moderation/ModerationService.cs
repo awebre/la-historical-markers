@@ -1165,6 +1165,7 @@ public class ModerationService : BaseSqlService
         IReadOnlyList<string>? rawPhotoGuids,
         Guid? submittedByUserId,
         bool isModerator,
+        ImageStorageService? imageStorageService = null,
         CancellationToken cancellationToken = default)
     {
         if (rawPhotoGuids is null || rawPhotoGuids.Count == 0)
@@ -1201,6 +1202,22 @@ public class ModerationService : BaseSqlService
                 Status = AddMarkerPhotosStatus.InvalidRequest,
                 ErrorMessage = "Cannot attach more than 10 photos at once.",
             };
+        }
+
+        // Verify every submitted photo blob actually exists in storage before accepting it
+        if (imageStorageService is not null)
+        {
+            foreach (var guid in parsedGuids)
+            {
+                if (!await imageStorageService.ExistsAsync(guid, cancellationToken))
+                {
+                    return new AddMarkerPhotosResult
+                    {
+                        Status = AddMarkerPhotosStatus.InvalidRequest,
+                        ErrorMessage = "One or more uploaded photos could not be found. Please re-upload and try again.",
+                    };
+                }
+            }
         }
 
         await using var connection = GetConnection();
@@ -1243,6 +1260,24 @@ public class ModerationService : BaseSqlService
                         ? "This marker already has the maximum of 10 photos."
                         : $"This marker can only accept {remaining} more {(remaining == 1 ? "photo" : "photos")}.",
                 };
+            }
+
+            if (!isModerator)
+            {
+                var existingPendingCount = await connection.ExecuteScalarAsync<int>(
+                    "SELECT COUNT(1) FROM [dbo].[MarkerPhotos] WHERE [MarkerId] = @MarkerId AND [IsApproved] = 0",
+                    new { MarkerId = markerId, cancellationToken },
+                    transaction);
+
+                if (existingPendingCount + parsedGuids.Count > 20)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return new AddMarkerPhotosResult
+                    {
+                        Status = AddMarkerPhotosStatus.InvalidRequest,
+                        ErrorMessage = "This marker already has too many photos awaiting moderation.",
+                    };
+                }
             }
 
             var candidateForms = parsedGuids
@@ -1322,6 +1357,15 @@ public class ModerationService : BaseSqlService
                 Notifications = notifications,
             };
         }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 2601 || ex.Number == 2627)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new AddMarkerPhotosResult
+            {
+                Status = AddMarkerPhotosStatus.InvalidRequest,
+                ErrorMessage = "One or more submitted photos are already attached to a marker.",
+            };
+        }
         catch
         {
             await transaction.RollbackAsync(cancellationToken);
@@ -1378,7 +1422,7 @@ public class ModerationService : BaseSqlService
                         COALESCE(m.[Name], '') AS [MarkerName],
                         m.[ImageFileName] AS [MarkerImageFileName]
                     FROM [dbo].[MarkerPhotos] p WITH (UPDLOCK, HOLDLOCK)
-                    INNER JOIN [dbo].[Marker] m ON m.[Id] = p.[MarkerId]
+                    INNER JOIN [dbo].[Marker] m WITH (UPDLOCK, HOLDLOCK) ON m.[Id] = p.[MarkerId]
                     WHERE p.[Id] = @PhotoId",
                 new { PhotoId = photoId, cancellationToken },
                 transaction);
@@ -1393,6 +1437,22 @@ public class ModerationService : BaseSqlService
             {
                 await transaction.CommitAsync(cancellationToken);
                 return new PhotoModerationActionResult { Found = true, MarkerId = row.MarkerId };
+            }
+
+            var existingApprovedCount = await connection.ExecuteScalarAsync<int>(
+                "SELECT COUNT(1) FROM [dbo].[MarkerPhotos] WHERE [MarkerId] = @MarkerId AND [IsApproved] = 1",
+                new { MarkerId = row.MarkerId, cancellationToken },
+                transaction);
+
+            if (existingApprovedCount >= 10)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return new PhotoModerationActionResult
+                {
+                    Found = true,
+                    MarkerId = row.MarkerId,
+                    ValidationError = "This marker already has the maximum of 10 photos. Remove an existing photo before approving another.",
+                };
             }
 
             await connection.ExecuteAsync(

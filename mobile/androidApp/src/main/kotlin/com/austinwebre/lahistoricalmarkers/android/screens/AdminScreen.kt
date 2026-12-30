@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -201,6 +202,7 @@ fun AdminScreen(
 
     // Inline photo manager + pending community photos state
     var editablePhotos by remember { mutableStateOf<List<MarkerPhotoEntry>>(emptyList()) }
+    var initialApprovedPhotoGuids by remember { mutableStateOf<List<String>>(emptyList()) }
     var newlyUploadedGuids by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isUploadingPhoto by remember { mutableStateOf(false) }
     var showPhotoSourceChooser by remember { mutableStateOf(false) }
@@ -221,8 +223,11 @@ fun AdminScreen(
     }
 
     val latestUnsavedOrphans by rememberUpdatedState(
-        if (savedSuccessfully) emptySet() else newlyUploadedGuids,
+        if (savedSuccessfully || submitting) emptySet() else newlyUploadedGuids,
     )
+    BackHandler(enabled = submitting || deleting) {
+        // Block back navigation while a save or delete request is in flight
+    }
     DisposableEffect(Unit) {
         onDispose {
             if (!cleanedUpOrphansRef.value && latestUnsavedOrphans.isNotEmpty()) {
@@ -354,6 +359,7 @@ fun AdminScreen(
         ocrError = ""
         ocrCleanedWithAi = false
         editablePhotos = emptyList()
+        initialApprovedPhotoGuids = emptyList()
         newlyUploadedGuids = emptySet()
         pendingPhotos = emptyList()
         busyPendingPhotoIds = emptySet()
@@ -369,7 +375,9 @@ fun AdminScreen(
         }
             .onSuccess { fetched ->
                 markerDto = fetched
-                editablePhotos = fetched.displayPhotoEntries(container.config.photosUrl)
+                val loadedPhotos = fetched.displayPhotoEntries(container.config.photosUrl)
+                editablePhotos = loadedPhotos
+                initialApprovedPhotoGuids = loadedPhotos.map { it.guid }
                 originalLocation = UserLocationDto(fetched.latitude, fetched.longitude)
                 focusMapOn(fetched.latitude, fetched.longitude, Locations.USER_ZOOM_DELTA)
                 isLoading = false
@@ -453,8 +461,10 @@ fun AdminScreen(
 
     fun submitEdit() {
         val current = markerDto ?: return
-        if (!coordinatesValid) return
-        val request = if (isModeratorMode) {
+        if (!coordinatesValid || submitting || deleting || isUploadingPhoto || busyPendingPhotoIds.isNotEmpty()) return
+        val currentPhotoGuids = editablePhotos.map { it.guid }
+        val photosModified = currentPhotoGuids != initialApprovedPhotoGuids
+        val request = if (isModeratorMode && photosModified) {
             EditMarkerRequestDto(
                 name = current.name,
                 description = current.description,
@@ -462,7 +472,7 @@ fun AdminScreen(
                 longitude = current.longitude,
                 isApproved = current.isApproved,
                 type = current.type,
-                photoGuids = editablePhotos.map { it.guid },
+                photoGuids = currentPhotoGuids,
                 primaryPhotoGuid = editablePhotos.firstOrNull()?.guid,
             )
         } else {
@@ -563,8 +573,9 @@ fun AdminScreen(
                 },
                 navigationIcon = {
                     IconButton(
+                        enabled = !submitting && !deleting,
                         onClick = {
-                            if (!savedSuccessfully && !cleanedUpOrphansRef.value) {
+                            if (!savedSuccessfully && !submitting && !cleanedUpOrphansRef.value) {
                                 cleanedUpOrphansRef.value = true
                                 deleteOrphanGuidsBestEffort(newlyUploadedGuids)
                             }
@@ -574,12 +585,12 @@ fun AdminScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = AdminTopBarText,
+                            tint = AdminTopBarText.copy(alpha = if (submitting || deleting) 0.45f else 1f),
                         )
                     }
                 },
                 actions = {
-                    val canSave = !submitting && !deleting && !isUploadingPhoto && markerDto != null && coordinatesValid
+                    val canSave = !submitting && !deleting && !isUploadingPhoto && busyPendingPhotoIds.isEmpty() && markerDto != null && coordinatesValid
                     Surface(
                         onClick = { submitEdit() },
                         enabled = canSave,
@@ -1184,6 +1195,9 @@ fun AdminScreen(
                                                             guid = cleanGuid,
                                                             url = photo.photoUrl(container.config.photosUrl),
                                                         )
+                                                        if (cleanGuid !in initialApprovedPhotoGuids) {
+                                                            initialApprovedPhotoGuids = initialApprovedPhotoGuids + cleanGuid
+                                                        }
                                                     }
                                                     actionToast = "Community photo approved."
                                                 }

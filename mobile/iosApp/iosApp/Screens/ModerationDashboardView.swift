@@ -2043,8 +2043,25 @@ struct ModerationDashboardView: View {
         defer { busyPendingPhotoIds.remove(photo.id) }
         do {
             try await appState.container.moderationApi.approvePendingPhoto(photoId: photo.id)
+            let approvedCover = "\(photo.fileGuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: ".png", with: "")).png"
             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                pendingPhotos.removeAll { $0.id == photo.id }
+                pendingPhotos = pendingPhotos
+                    .filter { $0.id != photo.id }
+                    .map { item in
+                        if item.markerId == photo.markerId && (item.markerCoverFileName ?? "").isEmpty {
+                            return PendingPhotoDto(
+                                id: item.id,
+                                fileGuid: item.fileGuid,
+                                markerId: item.markerId,
+                                markerName: item.markerName,
+                                markerCoverFileName: approvedCover,
+                                hasSubmitter: item.hasSubmitter,
+                                submittedByDisplayName: item.submittedByDisplayName,
+                                createdAtUtc: item.createdAtUtc
+                            )
+                        }
+                        return item
+                    }
             }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             appState.showToast("Photo approved.")

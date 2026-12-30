@@ -521,7 +521,16 @@ private fun PendingMarkersTab(
             busyPhotoIds = busyPhotoIds + photo.id
             runCatching { container.moderationApi.approvePendingPhoto(photo.id) }
                 .onSuccess {
-                    pendingPhotos = pendingPhotos.filterNot { it.id == photo.id }
+                    val approvedCover = "${photo.fileGuid.trim().lowercase().removeSuffix(".png")}.png"
+                    pendingPhotos = pendingPhotos
+                        .filterNot { it.id == photo.id }
+                        .map { item ->
+                            if (item.markerId == photo.markerId && item.markerCoverFileName.isNullOrBlank()) {
+                                item.copy(markerCoverFileName = approvedCover)
+                            } else {
+                                item
+                            }
+                        }
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onToast("Photo approved!")
                 }

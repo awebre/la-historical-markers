@@ -70,6 +70,7 @@ struct AdminScreen: View {
 
     // Inline photo manager & pending community photos
     @State private var editablePhotos: [AdminEditablePhoto] = []
+    @State private var initialApprovedPhotoGuids: [String] = []
     @State private var primaryPhotoGuid: String? = nil
     @State private var newlyUploadedGuids: Set<String> = []
     @State private var localUploadedThumbnails: [String: UIImage] = [:]
@@ -139,13 +140,14 @@ struct AdminScreen: View {
                             Text("Back")
                                 .font(.system(size: 16, weight: .medium))
                         }
-                        .foregroundColor(LahmColors.lightText)
+                        .foregroundColor(LahmColors.lightText.opacity(isSubmitting || isDeleting ? 0.45 : 1.0))
                     }
                     .buttonStyle(.plain)
+                    .disabled(isSubmitting || isDeleting)
 
                     Spacer()
 
-                    let canSave = !isSubmitting && !isDeleting && !isLoading && !isUploadingAdminPhotos && marker != nil && coordinatesValid
+                    let canSave = !isSubmitting && !isDeleting && !isLoading && !isUploadingAdminPhotos && busyPendingPhotoIds.isEmpty && marker != nil && coordinatesValid
                     Button {
                         dismissActiveKeyboard()
                         Task { await submit() }
@@ -814,6 +816,7 @@ struct AdminScreen: View {
             originalLongitude = loaded.longitude
             let entries = loaded.displayPhotoEntries(photosBaseUrl: appState.container.config.photosUrl)
             editablePhotos = entries.map { AdminEditablePhoto(guid: $0.guid, url: $0.url) }
+            initialApprovedPhotoGuids = editablePhotos.map(\.guid)
             primaryPhotoGuid = editablePhotos.first?.guid
             newlyUploadedGuids = []
             localUploadedThumbnails = [:]
@@ -843,13 +846,14 @@ struct AdminScreen: View {
     }
 
     private func submit() async {
-        guard marker != nil, coordinatesValid, !isUploadingAdminPhotos else { return }
+        guard marker != nil, coordinatesValid, !isUploadingAdminPhotos, busyPendingPhotoIds.isEmpty else { return }
         error = ""
         isSubmitting = true
         defer { isSubmitting = false }
 
         let finalPhotoGuids = editablePhotos.map(\.guid)
         let finalPrimaryGuid = editablePhotos.first?.guid ?? primaryPhotoGuid
+        let photosModified = finalPhotoGuids != initialApprovedPhotoGuids
 
         let request = EditMarkerRequestDto(
             name: name,
@@ -858,8 +862,8 @@ struct AdminScreen: View {
             longitude: longitude,
             isApproved: isApproved,
             type: markerType,
-            photoGuids: destination.otp == nil ? finalPhotoGuids : nil,
-            primaryPhotoGuid: destination.otp == nil ? finalPrimaryGuid : nil
+            photoGuids: (destination.otp == nil && photosModified) ? finalPhotoGuids : nil,
+            primaryPhotoGuid: (destination.otp == nil && photosModified) ? finalPrimaryGuid : nil
         )
         do {
             if let otp = destination.otp {
@@ -908,7 +912,7 @@ struct AdminScreen: View {
     }
 
     private func cleanupUnsavedUploads() {
-        guard !didSave, !newlyUploadedGuids.isEmpty else { return }
+        guard !didSave, !isSubmitting, !newlyUploadedGuids.isEmpty else { return }
         let orphans = Array(newlyUploadedGuids)
         newlyUploadedGuids.removeAll()
         let api = appState.container.api
@@ -1407,8 +1411,11 @@ struct AdminScreen: View {
             let photoUrl = photo.photoUrl(photosBaseUrl: appState.container.config.photosUrl)
             withAnimation(.easeInOut(duration: 0.2)) {
                 pendingPhotos.removeAll { $0.id == photo.id }
-                if !cleanGuid.isEmpty && !editablePhotos.contains(where: { $0.guid == cleanGuid }) && editablePhotos.count < PhotoUploadStore.maxPhotos {
+                if !cleanGuid.isEmpty && !editablePhotos.contains(where: { $0.guid == cleanGuid }) {
                     editablePhotos.append(AdminEditablePhoto(guid: cleanGuid, url: photoUrl))
+                    if !initialApprovedPhotoGuids.contains(cleanGuid) {
+                        initialApprovedPhotoGuids.append(cleanGuid)
+                    }
                     if primaryPhotoGuid == nil {
                         primaryPhotoGuid = cleanGuid
                     }

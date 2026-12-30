@@ -322,16 +322,24 @@ public class MarkersService : BaseSqlService
                         }
                     }
 
-                    // Collect currently approved photos on this marker so we can prune blobs removed by moderator
-                    var currentApproved = (await connection.QueryAsync<string>(
-                        "SELECT [FileGuid] FROM [dbo].[MarkerPhotos] WHERE [MarkerId] = @MarkerId AND [IsApproved] = 1",
+                    // Collect currently approved photos (with metadata) on this marker so we preserve submitter/timestamps & prune removed blobs
+                    var currentApproved = (await connection.QueryAsync<ExistingPhotoMetaRow>(
+                        @"
+                            SELECT [FileGuid], [SubmittedByUserId], [CreatedAtUtc]
+                            FROM [dbo].[MarkerPhotos]
+                            WHERE [MarkerId] = @MarkerId AND [IsApproved] = 1",
                         new { MarkerId = markerDto.Id },
                         transaction)).ToList();
 
+                    var currentMetaByGuid = new Dictionary<Guid, ExistingPhotoMetaRow>();
                     var currentOwnedGuids = new HashSet<Guid>();
-                    foreach (var raw in currentApproved)
+                    foreach (var row in currentApproved)
                     {
-                        if (TryParsePhotoGuid(raw, out var g)) currentOwnedGuids.Add(g);
+                        if (TryParsePhotoGuid(row.FileGuid, out var g))
+                        {
+                            currentOwnedGuids.Add(g);
+                            currentMetaByGuid.TryAdd(g, row);
+                        }
                     }
                     if (TryParsePhotoGuid(prior.ImageFileName, out var legacyGuid))
                     {
@@ -341,7 +349,7 @@ public class MarkersService : BaseSqlService
                     var desiredSet = new HashSet<Guid>(desiredGuids);
                     var droppedGuids = currentOwnedGuids.Where(g => !desiredSet.Contains(g)).ToList();
 
-                    // Re-sync ONLY approved rows (preserve any pending IsApproved = 0 community photos unless included)
+                    // Re-sync ONLY approved rows (preserve any pending IsApproved = 0 community photos unless explicitly approved)
                     await connection.ExecuteAsync(
                         "DELETE FROM [dbo].[MarkerPhotos] WHERE [MarkerId] = @MarkerId AND [IsApproved] = 1",
                         new { MarkerId = markerDto.Id },
@@ -363,11 +371,18 @@ public class MarkersService : BaseSqlService
 
                         if (updatedPending == 0)
                         {
+                            currentMetaByGuid.TryGetValue(guid, out var existingMeta);
                             await connection.ExecuteAsync(
                                 @"
-                                    INSERT INTO [dbo].[MarkerPhotos] ([FileGuid], [MarkerId], [IsApproved])
-                                    VALUES (@GuidStr, @MarkerId, 1)",
-                                new { GuidStr = guidStr, MarkerId = markerDto.Id },
+                                    INSERT INTO [dbo].[MarkerPhotos] ([FileGuid], [MarkerId], [IsApproved], [SubmittedByUserId], [CreatedAtUtc])
+                                    VALUES (@GuidStr, @MarkerId, 1, @SubmittedByUserId, @CreatedAtUtc)",
+                                new
+                                {
+                                    GuidStr = guidStr,
+                                    MarkerId = markerDto.Id,
+                                    SubmittedByUserId = existingMeta?.SubmittedByUserId,
+                                    CreatedAtUtc = existingMeta?.CreatedAtUtc ?? DateTimeOffset.UtcNow,
+                                },
                                 transaction);
                         }
                     }
@@ -501,6 +516,13 @@ public class MarkersService : BaseSqlService
         public Guid? SubmittedByUserId { get; set; }
         public string Name { get; set; } = string.Empty;
         public string? ImageFileName { get; set; }
+    }
+
+    internal sealed class ExistingPhotoMetaRow
+    {
+        public string FileGuid { get; set; } = string.Empty;
+        public Guid? SubmittedByUserId { get; set; }
+        public DateTimeOffset CreatedAtUtc { get; set; }
     }
 
     [Obsolete("This should only be used by the legacy Azure Functions")]

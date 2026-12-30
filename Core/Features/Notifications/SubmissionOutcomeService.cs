@@ -111,7 +111,7 @@ public sealed class SubmissionOutcomeService : BaseSqlService
             UPDATE [dbo].[SubmissionOutcomes]
             SET [TargetMarkerId] = @NewTargetMarkerId,
                 [TargetMarkerName] = @NewTargetMarkerName
-            WHERE [Outcome] = N'merged'
+            WHERE [Outcome] IN (N'merged', N'photo_approved')
               AND [TargetMarkerId] = @OldTargetMarkerId",
             new
             {

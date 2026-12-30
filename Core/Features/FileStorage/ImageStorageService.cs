@@ -57,6 +57,14 @@ public class ImageStorageService
         await blobClient.DeleteIfExistsAsync();
     }
 
+    public async Task<bool> ExistsAsync(Guid fileGuid, System.Threading.CancellationToken cancellationToken = default)
+    {
+        var fileHandle = $"{fileGuid:D}.png";
+        var blobClient = containerClient.GetBlobClient(fileHandle);
+        var response = await blobClient.ExistsAsync(cancellationToken);
+        return response.Value;
+    }
+
     private async Task<BlobClient> GetBlobClient(string fileHandle)
     {
         if (ensureContainerOnAccess)

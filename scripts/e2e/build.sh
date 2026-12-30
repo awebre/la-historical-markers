@@ -50,8 +50,8 @@ if [[ "$BUILD_BACKEND" == "1" ]]; then
     run_bg "backend-aot" bash -c "
       set -euo pipefail
       dotnet build '$ROOT_DIR/Migrator/LAHistoricalMarkers.Migrator.csproj' -c Release
-      dotnet publish '$ROOT_DIR/Web/LAHistoricalMarkers.Web.csproj' -c Release -r osx-arm64 -o '$AOT_OUT_DIR/web'
-      dotnet publish '$ROOT_DIR/QueueWorkers/LAHistoricalMarkers.QueueWorkers.csproj' -c Release -r osx-arm64 -o '$AOT_OUT_DIR/workers'
+      dotnet publish '$ROOT_DIR/Web/LAHistoricalMarkers.Web.csproj' -c Release -r osx-arm64 -p:PublishAot=true -o '$AOT_OUT_DIR/web'
+      dotnet publish '$ROOT_DIR/QueueWorkers/LAHistoricalMarkers.QueueWorkers.csproj' -c Release -r osx-arm64 -p:PublishAot=true -o '$AOT_OUT_DIR/workers'
     "
   else
     run_bg "backend-build" bash -c "

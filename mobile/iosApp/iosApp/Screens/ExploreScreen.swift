@@ -1796,8 +1796,9 @@ private struct AddMarkerPhotosSheet: View {
                 }
             }
         }
+        .interactiveDismissDisabled(isSubmitting)
         .onDisappear {
-            if !didSubmit {
+            if !didSubmit && !isSubmitting {
                 photoStore.discardSession(api: appState.container.api)
             }
         }

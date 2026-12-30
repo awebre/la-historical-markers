@@ -470,4 +470,107 @@ public sealed class PhotoSubmissionsAndModerationTests(AspireTestFixture fixture
             Assert.Equal(pendingGuid, doc.RootElement[0].GetProperty("fileGuid").GetString(), ignoreCase: true);
         }
     }
+
+    [Fact]
+    public async Task ApproveEnforcesTenPhotoCap_RejectsMissingBlobs_AndMergeRepointsPhotoApprovedOutcome()
+    {
+        var (_, explorerToken) = await fixture.CreateTestUserAsync(
+            $"photo-tr3-{Guid.NewGuid():N}"[..20],
+            "Track3 Explorer");
+        var (_, modToken) = await fixture.CreateTestUserAsync(
+            $"photo-tr3m-{Guid.NewGuid():N}"[..20],
+            "Track3 Mod",
+            "Moderator");
+
+        var capMarkerId = await CreateApprovedMarkerAsync(modToken, "Nine Plus Two Pending Cap", 30.6500, -91.3500);
+
+        // 1. Fake/nonexistent blob GUID must be rejected with 400
+        var fakeGuid = Guid.NewGuid().ToString("D");
+        using (var fakeReq = fixture.AuthedRequest(HttpMethod.Post, $"/api/markers/{capMarkerId}/photos", explorerToken, new
+        {
+            photoGuids = new[] { fakeGuid },
+        }))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, (await fixture.ApiClient.SendAsync(fakeReq)).StatusCode);
+        }
+
+        // 2. Attach 9 approved photos + 2 separate pending community photos
+        var nineGuids = new List<string>();
+        for (var i = 0; i < 9; i++) nineGuids.Add(await UploadTinyPhotoAsync());
+        using (var add9 = fixture.AuthedRequest(HttpMethod.Post, $"/api/markers/{capMarkerId}/photos", modToken, new
+        {
+            photoGuids = nineGuids,
+        }))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await fixture.ApiClient.SendAsync(add9)).StatusCode);
+        }
+
+        var pendGuid1 = await UploadTinyPhotoAsync();
+        var pendGuid2 = await UploadTinyPhotoAsync();
+        using (var addP1 = fixture.AuthedRequest(HttpMethod.Post, $"/api/markers/{capMarkerId}/photos", explorerToken, new
+        {
+            photoGuids = new[] { pendGuid1 },
+        }))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await fixture.ApiClient.SendAsync(addP1)).StatusCode);
+        }
+        using (var addP2 = fixture.AuthedRequest(HttpMethod.Post, $"/api/markers/{capMarkerId}/photos", explorerToken, new
+        {
+            photoGuids = new[] { pendGuid2 },
+        }))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await fixture.ApiClient.SendAsync(addP2)).StatusCode);
+        }
+
+        int[] pendingIds;
+        using (var listPend = fixture.AuthedRequest(HttpMethod.Get, $"/api/moderation/photos/pending?markerId={capMarkerId}", modToken))
+        {
+            using var doc = JsonDocument.Parse(await (await fixture.ApiClient.SendAsync(listPend)).Content.ReadAsStringAsync());
+            Assert.Equal(2, doc.RootElement.GetArrayLength());
+            pendingIds = doc.RootElement.EnumerateArray().Select(e => e.GetProperty("id").GetInt32()).ToArray();
+        }
+
+        // First approval takes marker from 9 -> 10 (204)
+        using (var app1 = fixture.AuthedRequest(HttpMethod.Post, $"/api/moderation/photos/{pendingIds[0]}/approve", modToken))
+        {
+            Assert.Equal(HttpStatusCode.NoContent, (await fixture.ApiClient.SendAsync(app1)).StatusCode);
+        }
+        // Second approval MUST fail with 400 (already at 10-photo cap!)
+        using (var app2 = fixture.AuthedRequest(HttpMethod.Post, $"/api/moderation/photos/{pendingIds[1]}/approve", modToken))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, (await fixture.ApiClient.SendAsync(app2)).StatusCode);
+        }
+        using (var getCap = await fixture.ApiClient.GetAsync($"/api/markers/{capMarkerId}"))
+        {
+            using var doc = JsonDocument.Parse(await getCap.Content.ReadAsStringAsync());
+            Assert.Equal(10, doc.RootElement.GetProperty("photos").GetArrayLength());
+        }
+
+        // 3. Merge capMarkerId -> survivorMarkerId and confirm explorer's photo_approved outcome repoints to survivor!
+        var survivorId = await CreateApprovedMarkerAsync(modToken, "Photo Outcome Survivor", 30.6501, -91.3501);
+        using (var mergeReq = fixture.AuthedRequest(HttpMethod.Post, $"/api/moderation/markers/{survivorId}/merge", modToken, new
+        {
+            sourceMarkerId = capMarkerId,
+            name = "Photo Outcome Survivor",
+            description = "Merged",
+            latitude = 30.6501,
+            longitude = -91.3501,
+            type = 0,
+            isApproved = true,
+            keepPhotoGuids = new[] { pendGuid1 },
+        }))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await fixture.ApiClient.SendAsync(mergeReq)).StatusCode);
+        }
+
+        using (var subReq = fixture.AuthedRequest(HttpMethod.Get, "/api/auth/submissions", explorerToken))
+        {
+            using var doc = JsonDocument.Parse(await (await fixture.ApiClient.SendAsync(subReq)).Content.ReadAsStringAsync());
+            var outcomes = doc.RootElement.GetProperty("outcomes");
+            Assert.Contains(outcomes.EnumerateArray(), o =>
+                o.GetProperty("outcome").GetString() == "photo_approved" &&
+                o.GetProperty("targetMarkerId").GetInt32() == survivorId &&
+                o.GetProperty("targetMarkerName").GetString() == "Photo Outcome Survivor");
+        }
+    }
 }

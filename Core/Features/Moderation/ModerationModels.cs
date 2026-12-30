@@ -147,6 +147,7 @@ public sealed class PhotoModerationActionResult
 {
     public bool Found { get; set; }
     public int MarkerId { get; set; }
+    public string? ValidationError { get; set; }
     public LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? Notification { get; set; }
 }
 

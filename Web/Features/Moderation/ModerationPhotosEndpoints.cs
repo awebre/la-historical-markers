@@ -68,6 +68,13 @@ public sealed class ApprovePendingPhotoEndpoint : Endpoint<ApprovePendingPhotoRe
             return;
         }
 
+        if (!string.IsNullOrEmpty(result.ValidationError))
+        {
+            AddError(result.ValidationError);
+            await Send.ErrorsAsync(400, ct);
+            return;
+        }
+
         if (result.Notification is not null)
         {
             await submissionOutcomeService.EnqueueSubmissionUpdateBestEffortAsync(result.Notification);
