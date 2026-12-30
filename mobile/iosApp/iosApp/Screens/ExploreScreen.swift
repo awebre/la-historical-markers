@@ -29,7 +29,6 @@ struct ExploreScreen: View {
     @State private var searchFailed = false
     @State private var searchSheetHeight: CGFloat = 0
 
-    @State private var nearbyListRevision = 0
     @State private var cachedMarkers: [MarkerDto]? = nil
     @State private var isLoading = false
     @State private var hasError = false
@@ -361,7 +360,6 @@ struct ExploreScreen: View {
                             selectMarkerAndNavigate(marker)
                         }
                     )
-                    .id(nearbyListRevision)
                 }
             }
 
@@ -799,13 +797,6 @@ struct ExploreScreen: View {
                     typeFilters: filterTypes
                 )
                 guard !Task.isCancelled else { return }
-                // Rebuild the scroll view if new rows precede the lone cached row.
-                // LazyVStack can otherwise leave those rows blank after dismissal.
-                if let cachedMarkers, cachedMarkers.count == 1,
-                   results.count > 1, results.first?.id != cachedMarkers[0].id,
-                   results.contains(where: { $0.id == cachedMarkers[0].id }) {
-                    nearbyListRevision += 1
-                }
                 cachedMarkers = results
                 isLoading = false
             } catch {
@@ -1386,6 +1377,8 @@ private struct FloatingSearchBar: View {
 // MARK: - Markers List & Nearby Markers Sheet Content
 
 struct MarkersListView: View {
+    @State private var listResetId = 0
+
     let markers: [MarkerDto]?
     let isLoading: Bool
     let hasError: Bool
@@ -1482,6 +1475,13 @@ struct MarkersListView: View {
                 }
             }
             .padding(.bottom, bottomClearance)
+        }
+        .id(listResetId)
+        .onChange(of: markers?.first?.id) { oldFirstId, newFirstId in
+            // LazyVStack can leave rows blank when they precede the former first row.
+            guard let oldFirstId, let newFirstId, oldFirstId != newFirstId,
+                  markers?.contains(where: { $0.id == oldFirstId }) == true else { return }
+            listResetId += 1
         }
         .scrollDismissesKeyboard(.immediately)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

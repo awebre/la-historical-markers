@@ -4,7 +4,7 @@ Tracking the setup of **LA Historical Markers** (`com.austinwebre.lahistoricalma
 
 ## Current Status
 
-- **Paused at:** **Data safety** — pausing Play Console setup to build an automated **Delete My Account** feature (both in-app and web instructions/flow) so Data safety and Production review pass cleanly on both Google Play and the Apple App Store.
+- **Current step:** Ready to resume **Data safety** once **Delete My Account** (in-app + `https://api.lahistoricalmarkers.com/delete-account` + privacy policy `#account-deletion`) is deployed to Azure and mobile builds.
 - **Package Name:** `com.austinwebre.lahistoricalmarkers.v2`
 - **Privacy Policy URL:** `https://lahistoricalmarkers.com/privacy-policy/`
 - **Latest Signed `.aab` Artifact:** `android-release-2.0-55` from [run #52814631648](https://github.com/awebre/la-historical-markers/actions/runs/52814631648) (`gh run download 52814631648 --repo awebre/la-historical-markers -n android-release-2.0-55`) *(re-download newer build after Delete Account ships)*
@@ -27,18 +27,14 @@ Tracking the setup of **LA Historical Markers** (`com.austinwebre.lahistoricalma
 ## Blocker to Build Before Finishing Data Safety
 
 ### Automated "Delete My Account" Feature (Google Play + Apple App Store 5.1.1(v))
-- [ ] **Backend (`DELETE /api/auth/me`):**
-  - Authenticated endpoint to delete the current user's account and associated personal/account data:
-    - Revoke/delete sessions (`RefreshTokens`), passkey credentials (`PasskeyCredentials`), push tokens (`DevicePushTokens`), submission outcomes (`SubmissionOutcomes`), and the `Users` row (or tombstone/nullify references cleanly so public historical markers remain intact without personal attribution!).
-    - Handle edge cases cleanly: guard against deleting the sole remaining admin (or require explicit confirmation), and decide whether pending unapproved submissions/photos are anonymized (`SubmittedByUserId = NULL`) vs deleted.
-- [ ] **Mobile Apps (iOS + Android):**
-  - Add a **Delete Account** action in **Settings** (signed-in state) with a clear confirmation modal explaining what is deleted (passkey credentials, optional display name, push tokens, Authored submission tracking) vs what remains (approved public markers, anonymized).
-  - Clear local auth state, push token registration, and local authored-tracking cache on success.
-- [ ] **Web Deletion Page / URL (`lahistoricalmarkers.com`):**
-  - Add an explicit `#account-deletion` section (or dedicated `/delete-account/` page) on `lahistoricalmarkers.com` explaining:
-    - How to delete your account directly in-app (**Settings → Delete Account**)
-    - How to request web/email deletion if the app is already uninstalled (or self-service passkey web deletion if desired!)
-    - Exact list of data deleted immediately vs anonymized public historical marker records retained.
+- [x] **Backend (`GET /api/auth/me/deletion-summary`, `DELETE /api/auth/me`, `GET /delete-account`):**
+  - Authenticated deletion summary + transactional deletion removing sessions, passkeys, push tokens, submission outcomes, auth challenges, and redeemed moderator invites (`013_InviteRedeemedByUserId.sql`), while anonymizing approved markers/photos (`SubmittedByUserId = NULL`).
+  - Optional `deletePendingSubmissions=true|false` flag to delete pending markers/photos and unreferenced blobs, plus sole-active-admin `409` guard with `sp_getapplock`.
+  - Self-service WebAuthn page at `https://api.lahistoricalmarkers.com/delete-account`.
+- [x] **Mobile Apps (iOS + Android):**
+  - Added **Delete Account** button + confirmation sheet/dialog in **Settings** with pending counts, optional pending deletion toggle, sole-admin warning, and full local cleanup (preserving `Visited` & `For Later`).
+- [x] **Web Deletion Policy (`lahistoricalmarkers.com`):**
+  - Added `#account-deletion` section to `https://lahistoricalmarkers.com/privacy-policy/` linking to `https://api.lahistoricalmarkers.com/delete-account` *(deploy API first, then push site so the link is live)*.
 
 ---
 

@@ -1,19 +1,14 @@
 using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Features.Markers;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
-using LAHistoricalMarkers.Web.Features.Auth;
+using LAHistoricalMarkers.Web.Features.Moderation;
+using Microsoft.AspNetCore.Authorization;
 
 namespace LAHistoricalMarkers.Web.Endpoints.Markers;
 
-public class GetMarkerById : PublicApiEndpoint<GetMarkerByIdRequest, MarkerDto>
+public class GetMarkerById(GetMarkerByIdRequestHandler handler, IAuthorizationService authorizationService)
+    : PublicApiEndpoint<GetMarkerByIdRequest, MarkerDto>
 {
-    private readonly GetMarkerByIdRequestHandler handler;
-
-    public GetMarkerById(GetMarkerByIdRequestHandler handler)
-    {
-        this.handler = handler;
-    }
-
     public override void Configure()
     {
         Get("/markers/{Id}");
@@ -22,7 +17,8 @@ public class GetMarkerById : PublicApiEndpoint<GetMarkerByIdRequest, MarkerDto>
 
     public override async Task HandleAsync(GetMarkerByIdRequest req, CancellationToken ct)
     {
-        req.IncludeSubmitterInfo = User.IsModeratorOrAdmin();
+        req.IncludeSubmitterInfo = User.Identity?.IsAuthenticated == true &&
+            (await authorizationService.AuthorizeAsync(User, ModerationPolicies.ModerateMarkers)).Succeeded;
         var marker = await handler.Send(req, ct);
         if (marker is null)
         {

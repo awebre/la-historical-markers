@@ -198,6 +198,19 @@ class SavedMarkersRepository(
         persistOutcomes(_submissionOutcomes.value.filterNot { it.id == outcomeId })
     }
 
+    fun clearAuthoredMarkers() {
+        val remaining = _savedMarkers.value.mapNotNull { marker ->
+            val categories = marker.categories.filterNot { it.type == SavedMarkerCategory.TYPE_AUTHORED }
+            when {
+                categories.size == marker.categories.size -> marker
+                categories.isEmpty() -> null
+                else -> marker.copy(categories = categories)
+            }
+        }
+        persist(remaining)
+        clearAuthoredApprovalStatus()
+    }
+
     fun clearAuthoredApprovalStatus() {
         _authoredApprovalStatus.value = emptyMap()
         persistOutcomes(emptyList())

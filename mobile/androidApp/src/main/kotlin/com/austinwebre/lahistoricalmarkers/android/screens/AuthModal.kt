@@ -224,13 +224,17 @@ fun AuthModal(
         }
     }
 
-    fun handleLocalDevSignIn() {
+    fun handleLocalDevSignIn(moderator: Boolean = false) {
         scope.launch {
             errorMessage = null
             isBusy = true
             busyLabel = "Signing in..."
             try {
-                val response = container.authSession.devSignIn(role = "Admin")
+                val response = if (moderator) {
+                    container.authSession.devSignIn("Moderator", "local-moderator", "Local Dev Moderator")
+                } else {
+                    container.authSession.devSignIn(role = "Admin")
+                }
                 onSignedIn(response.user)
             } catch (ce: CancellationException) {
                 throw ce
@@ -565,6 +569,16 @@ fun AuthModal(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag(TestIds.AUTH_DEV_LOGIN_BUTTON),
+                            )
+                            LahmButton(
+                                text = if (isBusy) "Signing in..." else "Local Dev Moderator Sign In",
+                                color = palette.tonalButtonBg,
+                                contentColor = palette.tonalButtonText,
+                                enabled = !isBusy,
+                                onClick = { handleLocalDevSignIn(moderator = true) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(TestIds.AUTH_DEV_MODERATOR_BUTTON),
                             )
                         }
                     }

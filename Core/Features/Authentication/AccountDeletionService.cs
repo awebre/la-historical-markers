@@ -22,7 +22,7 @@ public sealed class AccountDeletionService(IConnectionStringProvider provider, O
     ILogger<AccountDeletionService> logger) : BaseSqlService(provider)
 {
     internal sealed record PendingFile(int Id, string? FileName);
-    internal sealed record Account(Guid Id, bool IsActive);
+    internal sealed record Account(string UserName, bool IsActive);
 
     public async Task<AccountDeletionSummary?> GetDeletionSummaryAsync(Guid userId, CancellationToken ct)
     {
@@ -60,27 +60,38 @@ public sealed class AccountDeletionService(IConnectionStringProvider provider, O
         var args = new { UserId = userId, cancellationToken = ct };
         await using var db = GetConnection();
         await db.OpenAsync(ct);
-        await using var tx = await db.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await using var tx = await db.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         var user = await db.QuerySingleOrDefaultAsync<Account>(
-            "SELECT Id, IsActive FROM dbo.Users WITH (UPDLOCK, HOLDLOCK) WHERE Id = @UserId", args, tx);
+            "SELECT UserName, IsActive FROM dbo.Users WHERE Id = @UserId", args, tx);
         if (user is not { IsActive: true })
         {
             await tx.RollbackAsync(ct);
             return new(AccountDeletionStatus.NotFoundOrInactive);
         }
 
-        var blocked = await db.ExecuteScalarAsync<int>("""
-            SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.UserRoles WITH (UPDLOCK, HOLDLOCK)
-                WHERE UserId = @UserId AND Role = 'Admin')
-                AND NOT EXISTS (SELECT 1 FROM dbo.UserRoles r WITH (UPDLOCK, HOLDLOCK)
-                    JOIN dbo.Users a WITH (UPDLOCK, HOLDLOCK) ON a.Id = r.UserId
-                    WHERE r.Role = 'Admin' AND a.IsActive = 1 AND a.Id <> @UserId)
-                THEN 1 ELSE 0 END
-            """, args, tx);
-        if (blocked == 1)
+        var isAdmin = await db.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM dbo.UserRoles WHERE UserId = @UserId AND Role = 'Admin'", args, tx);
+        if (isAdmin != 0)
         {
-            await tx.RollbackAsync(ct);
-            return new(AccountDeletionStatus.SoleActiveAdminBlocked);
+            var lockResult = await db.ExecuteScalarAsync<int>("""
+                DECLARE @lockResult INT;
+                EXEC @lockResult = sp_getapplock
+                    @Resource = N'LAHM_AdminAccountDeletion', @LockMode = N'Exclusive',
+                    @LockOwner = N'Transaction', @LockTimeout = 10000;
+                SELECT @lockResult;
+                """, transaction: tx);
+            if (lockResult < 0)
+                throw new InvalidOperationException($"Admin deletion lock failed ({lockResult}).");
+
+            var others = await db.ExecuteScalarAsync<int>("""
+                SELECT COUNT(r.UserId) FROM dbo.UserRoles r JOIN dbo.Users a ON a.Id = r.UserId
+                WHERE r.Role = 'Admin' AND a.IsActive = 1 AND a.Id <> @UserId
+                """, args, tx);
+            if (others == 0)
+            {
+                await tx.RollbackAsync(ct);
+                return new(AccountDeletionStatus.SoleActiveAdminBlocked);
+            }
         }
 
         var approvedMarkers = await db.ExecuteScalarAsync<int>(
@@ -145,6 +156,8 @@ public sealed class AccountDeletionService(IConnectionStringProvider provider, O
 
         await db.ExecuteAsync("""
             DELETE FROM dbo.AuthChallenges WHERE UserId = @UserId;
+            DELETE FROM dbo.Invites WHERE RedeemedByUserId = @UserId
+                OR (TargetUserId IS NULL AND @UserName <> '' AND LOWER(Email) = LOWER(@UserName));
             UPDATE dbo.Invites SET CreatedByUserId = NULL WHERE CreatedByUserId = @UserId;
             UPDATE dbo.MarkerReports SET ResolvedByUserId = NULL WHERE ResolvedByUserId = @UserId;
             UPDATE dbo.UserFeedback SET ReviewedByUserId = NULL WHERE ReviewedByUserId = @UserId;
@@ -152,7 +165,7 @@ public sealed class AccountDeletionService(IConnectionStringProvider provider, O
             UPDATE dbo.Marker SET SubmittedByUserId = NULL WHERE SubmittedByUserId = @UserId;
             UPDATE dbo.MarkerPhotos SET SubmittedByUserId = NULL WHERE SubmittedByUserId = @UserId;
             DELETE FROM dbo.Users WHERE Id = @UserId;
-            """, args, tx);
+            """, new { UserId = userId, user.UserName, cancellationToken = ct }, tx);
         await tx.CommitAsync(ct);
         await db.CloseAsync();
 

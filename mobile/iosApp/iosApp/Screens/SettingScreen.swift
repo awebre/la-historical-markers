@@ -662,7 +662,7 @@ private struct DeleteAccountSheet: View {
                     .frame(maxWidth: .infinity, minHeight: 36)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(LahmColors.red500)
+                .tint(Color(hex: 0xB91C1C))
                 .disabled(isDeleting || isLoadingSummary || summary?.isSoleActiveAdmin == true)
                 .accessibilityIdentifier(TestIds.shared.DELETE_ACCOUNT_CONFIRM_BUTTON)
                 Button("Cancel", role: .cancel) { dismiss() }

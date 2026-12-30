@@ -14,6 +14,32 @@ import kotlin.test.assertTrue
 
 class RepositoriesTest {
     @Test
+    fun clearAuthoredMarkersPreservesLocalCategoriesAndOrderAcrossReloads() {
+        val store = InMemoryKeyValueStore()
+        val repo = SavedMarkersRepository(store)
+        val visited = SavedMarkerCategory.VISITED
+        val later = SavedMarkerCategory.FOR_LATER
+        val authored = SavedMarkerCategory.AUTHORED
+        fun marker(id: Int, vararg categories: SavedMarkerCategory) = SavedMarker(
+            id, "Marker $id", latitude = 30.0, longitude = -91.0, categories = categories.toList(),
+        )
+        repo.addMarker(marker(1, visited))
+        repo.addMarker(marker(2, later))
+        repo.addMarker(marker(3, authored, visited))
+        repo.addMarker(marker(4, later, authored, SavedMarkerCategory.custom("Trip")))
+        repo.addMarker(marker(5, authored))
+
+        repo.clearAuthoredMarkers()
+
+        val expected = listOf(
+            marker(4, later, SavedMarkerCategory.custom("Trip")), marker(3, visited),
+            marker(2, later), marker(1, visited),
+        )
+        assertEquals(expected, repo.savedMarkers.value)
+        assertEquals(expected, SavedMarkersRepository(store).savedMarkers.value)
+    }
+
+    @Test
     fun termsRepositoryPersistsAcceptance() {
         val store = InMemoryKeyValueStore()
         val repo = TermsRepository(store)
@@ -235,5 +261,10 @@ class RepositoriesTest {
         assertEquals(listOf(1002L), repo.submissionOutcomes.value.map { it.id })
         val afterDismiss = SavedMarkersRepository(store)
         assertEquals(listOf(1002L), afterDismiss.submissionOutcomes.value.map { it.id })
+
+        repo.clearAuthoredMarkers()
+        assertTrue(repo.authoredApprovalStatus.value.isEmpty())
+        assertTrue(repo.submissionOutcomes.value.isEmpty())
+        assertTrue(SavedMarkersRepository(store).submissionOutcomes.value.isEmpty())
     }
 }

@@ -101,6 +101,16 @@ public static class AuthFeatureRegistration
             })
             .AddJwtBearer(options =>
             {
+                options.Events = new JwtBearerEvents
+                {
+                    OnTokenValidated = async context =>
+                    {
+                        var store = context.HttpContext.RequestServices.GetRequiredService<DapperUserStore>();
+                        if (context.Principal is null || !context.Principal.TryGetUserId(out var id) ||
+                            await store.FindByGuidAsync(id, context.HttpContext.RequestAborted) is not { IsActive: true })
+                            context.Fail("Account is no longer active.");
+                    }
+                };
                 options.TokenValidationParameters = new TokenValidationParameters
                 {
                     ValidateIssuer = true,

@@ -71,6 +71,10 @@ public class OtpAuthService : BaseSqlService
             return;
         }
 
+        // Serialize revocation with approval email processing through the caller's commit.
+        await connection.ExecuteScalarAsync<int>(
+            "SELECT Id FROM dbo.Marker WITH (XLOCK) WHERE Id = @markerId", new { markerId }, transaction);
+
         await connection.ExecuteAsync(@"
             DECLARE @otpIds TABLE ([Id] INT);
 

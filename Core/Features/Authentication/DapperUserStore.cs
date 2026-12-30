@@ -670,6 +670,9 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                                 INSERT INTO [dbo].[UserRoles] ([UserId], [Role]) VALUES (@UserId, @Role);
                             END",
                         new { UserId = user.Id, Role = invite.TargetRole, cancellationToken }, transaction);
+                    await connection.ExecuteAsync(
+                        "UPDATE dbo.Invites SET RedeemedByUserId = @UserId WHERE Id = @InviteId",
+                        new { UserId = user.Id, InviteId = invite.Id, cancellationToken }, transaction);
                 }
             }
             else if (string.Equals(challenge.Purpose, AuthChallengeService.PurposeRegisterAnonymous, StringComparison.Ordinal))

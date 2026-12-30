@@ -31,7 +31,8 @@ public class ApprovalQueueWorker : QueueProcessingBackgroundService<PendingSubmi
     {
         logger.LogInformation("{name}: sending approval email...", WorkerName);
         var result = await moderationService.SendApprovalEmail(messageData);
-        if (result)
+        if (result == ApprovalEmailResult.NoLongerPending) return true;
+        if (result == ApprovalEmailResult.Sent)
         {
             logger.LogInformation("{name}: approval email sent at {time}", WorkerName, DateTimeOffset.UtcNow);
             await moderatorPushService.NotifyNewPendingMarkerAsync(messageData);
@@ -41,6 +42,6 @@ public class ApprovalQueueWorker : QueueProcessingBackgroundService<PendingSubmi
             logger.LogError("{name}: failed to send approval email", WorkerName);
         }
 
-        return result;
+        return result == ApprovalEmailResult.Sent;
     }
 }

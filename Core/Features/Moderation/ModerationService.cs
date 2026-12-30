@@ -15,6 +15,8 @@ using Microsoft.Data.SqlClient;
 
 namespace LaHistoricalMarkers.Core.Features.Moderation;
 
+public enum ApprovalEmailResult { Sent, Failed, NoLongerPending }
+
 public class ModerationService : BaseSqlService
 {
     private readonly OtpAuthService authService;
@@ -32,11 +34,18 @@ public class ModerationService : BaseSqlService
         this.authService = authService;
     }
 
-    public async Task<bool> SendApprovalEmail(PendingSubmissionDto pending)
+    public async Task<ApprovalEmailResult> SendApprovalEmail(PendingSubmissionDto pending)
     {
         using var connection = GetConnection();
         connection.Open();
         using var transaction = connection.BeginTransaction();
+        // Hold the marker through OTP creation so deletion cannot invalidate its foreign key.
+        if (await connection.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM dbo.Marker WITH (HOLDLOCK) WHERE Id = @Id AND IsApproved = 0", new { pending.Id }, transaction) == 0)
+        {
+            transaction.Commit();
+            return ApprovalEmailResult.NoLongerPending;
+        }
         var otp = await authService.GetOtpForMarker(pending.Id, transaction);
 
         var tos = notificationSettings.ToEmails.Split(",");
@@ -52,7 +61,7 @@ public class ModerationService : BaseSqlService
         var successful = await emailService.SendEmailAsync(tos, subject, text, html);
 
         transaction.Commit();
-        return successful;
+        return successful ? ApprovalEmailResult.Sent : ApprovalEmailResult.Failed;
     }
 
     public async Task<ApprovalResultType> ApproveOrReject(bool approved, int markerId, string otp)

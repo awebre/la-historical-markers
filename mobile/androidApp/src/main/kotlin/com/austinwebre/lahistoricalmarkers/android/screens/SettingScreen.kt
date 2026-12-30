@@ -214,7 +214,7 @@ fun SettingScreen(
                         onDismiss = { showDeleteDialog = false },
                         onDeleted = {
                             PushNotificationManager.clearLocalRegistration(container, context)
-                            container.savedMarkersRepository.clearAuthoredApprovalStatus()
+                            container.savedMarkersRepository.clearAuthoredMarkers()
                             showDeleteDialog = false
                             toastMessage = "Account deleted"
                         },
@@ -1056,7 +1056,7 @@ private fun DeleteAccountDialog(container: AppContainer, onDismiss: () -> Unit, 
                 error?.let { Text(it, color = palette.alert) }
                 Button(
                     modifier = Modifier.fillMaxWidth().testTag(TestIds.DELETE_ACCOUNT_CONFIRM_BUTTON),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.alert, contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C), contentColor = Color.White),
                     enabled = !deleting && !loading && !soleAdmin && error != adminWarning,
                     onClick = {
                         deleting = true

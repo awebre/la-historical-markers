@@ -2,6 +2,12 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Azure.Storage.Blobs;
+using LaHistoricalMarkers.Core.Data;
+using LaHistoricalMarkers.Core.Features.Emails;
+using LaHistoricalMarkers.Core.Features.Markers;
+using LaHistoricalMarkers.Core.Features.Moderation;
+using LAHistoricalMarkers.Core.Settings;
+using Microsoft.AspNetCore.Identity;
 using LaHistoricalMarkers.Core.Features.Authentication;
 using Microsoft.Data.SqlClient;
 using Xunit;
@@ -144,17 +150,23 @@ public sealed class AccountDeletionTests(AspireTestFixture fixture)
             while (await reader.ReadAsync()) admins.Add(reader.GetGuid(0));
         try
         {
-            var (_, token) = await fixture.CreateTestUserAsync(Guid.NewGuid().ToString("N"), "Admin", "Admin");
+            var (first, token) = await fixture.CreateTestUserAsync(Guid.NewGuid().ToString("N"), "Admin", "Admin");
             using var summary = await SendAsync(HttpMethod.Get, token, "/deletion-summary");
             Assert.True((await summary.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("isSoleActiveAdmin").GetBoolean());
             using var blocked = await SendAsync(HttpMethod.Delete, token);
             Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);
             Assert.Equal("You are the only active administrator. Promote another admin before deleting your account.",
                 (await blocked.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString());
-            var (second, _) = await fixture.CreateTestUserAsync(Guid.NewGuid().ToString("N"), "Second", "Admin");
-            using var deleted = await SendAsync(HttpMethod.Delete, token);
-            Assert.Equal(HttpStatusCode.OK, deleted.StatusCode);
-            cmd.CommandText = "DELETE dbo.Users WHERE Id = @second";
+            var (second, secondToken) = await fixture.CreateTestUserAsync(Guid.NewGuid().ToString("N"), "Second", "Admin");
+            var results = await Task.WhenAll(SendAsync(HttpMethod.Delete, token), SendAsync(HttpMethod.Delete, secondToken));
+            Assert.Equal(new[] { HttpStatusCode.OK, HttpStatusCode.Conflict }, results.Select(r => r.StatusCode).Order());
+            cmd.CommandText = """
+                SELECT COUNT(u.Id) FROM dbo.Users u JOIN dbo.UserRoles r ON r.UserId = u.Id
+                WHERE u.IsActive = 1 AND r.Role = 'Admin'
+                """;
+            Assert.Equal(1, (int)(await cmd.ExecuteScalarAsync())!);
+            cmd.CommandText = "DELETE dbo.Users WHERE Id IN (@first, @second)";
+            cmd.Parameters.AddWithValue("@first", first);
             cmd.Parameters.AddWithValue("@second", second);
             await cmd.ExecuteNonQueryAsync();
         }
@@ -183,5 +195,132 @@ public sealed class AccountDeletionTests(AspireTestFixture fixture)
         var html = await response.Content.ReadAsStringAsync();
         Assert.DoesNotMatch(@"(?i)<script\b[^>]*\bsrc\s*=", html);
         Assert.Contains("navigator.credentials.get", html);
+    }
+
+    [Fact]
+    public async Task DeletedPendingMarker_ApprovalMessageIsSkipped()
+    {
+        var (_, token) = await fixture.CreateTestUserAsync(Guid.NewGuid().ToString("N"), "Explorer");
+        using var submit = fixture.AuthedRequest(HttpMethod.Post, "/api/markers", token, new
+        {
+            name = "Pending deletion", description = "Queued approval", latitude = 30.45, longitude = -91.18,
+            type = 0, imageGuids = Array.Empty<Guid>(), deepLinkBaseUrl = "lahm:///admin/marker/"
+        });
+        using var created = await fixture.ApiClient.SendAsync(submit);
+        created.EnsureSuccessStatusCode();
+        var marker = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+        using var deleted = await SendAsync(HttpMethod.Delete, token, "?deletePendingSubmissions=true");
+        deleted.EnsureSuccessStatusCode();
+        Assert.Equal(1, (await deleted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("deletedPendingMarkersCount").GetInt32());
+
+        // Replay the message deterministically even if the live worker processed it before deletion.
+        var provider = new SqlConnectionStringProvider(fixture.SqlConnectionString);
+        var moderation = new ModerationService(new NotificationSettings(), new NullEmailService(),
+            new OtpAuthService(provider), provider);
+        Assert.Equal(ApprovalEmailResult.NoLongerPending,
+            await moderation.SendApprovalEmail(new PendingSubmissionDto { Id = marker }));
+    }
+
+    [Fact]
+    public async Task ConcurrentExplorerDeletes_AllSucceed()
+    {
+        var users = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ =>
+            fixture.CreateTestUserAsync(Guid.NewGuid().ToString("N"), "Explorer")));
+        var results = await Task.WhenAll(users.Select(u => SendAsync(HttpMethod.Delete, u.AccessToken)));
+        Assert.All(results, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+    }
+
+    [Fact]
+    public async Task RedeemedInvite_DisappearsAfterModeratorDeletion()
+    {
+        var (_, admin) = await fixture.CreateTestUserAsync(Guid.NewGuid().ToString("N"), "Admin", "Admin");
+        var email = $"{Guid.NewGuid():N}@example.com";
+        using var create = fixture.AuthedRequest(HttpMethod.Post, "/api/auth/invites", admin, new { email, role = "Moderator" });
+        using var created = await fixture.ApiClient.SendAsync(create);
+        created.EnsureSuccessStatusCode();
+        var inviteId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        await using var db = new SqlConnection(fixture.SqlConnectionString);
+        await db.OpenAsync();
+        using var cmd = db.CreateCommand();
+        cmd.Parameters.AddWithValue("@invite", inviteId);
+        // Simulate delivery, then exercise the registration transaction with a synthetic passkey.
+        cmd.CommandText = "UPDATE dbo.Invites SET ExpiresAt = DATEADD(day,1,SYSUTCDATETIME()) WHERE Id = @invite";
+        await cmd.ExecuteNonQueryAsync();
+        using var store = new DapperUserStore(new SqlConnectionStringProvider(fixture.SqlConnectionString));
+        var registration = await store.CompletePasskeyRegistrationAsync(
+            new AuthChallengeRecord { InviteId = inviteId, UserName = Guid.NewGuid().ToString("N") },
+            new UserPasskeyInfo(Guid.NewGuid().ToByteArray(), [1], DateTimeOffset.UtcNow, 0, [], true, false, false, [1], [1]));
+        Assert.True(registration.Success, registration.Error);
+        Assert.Contains("Moderator", registration.Roles);
+        var jwt = new JwtTokenService(new JwtSettings { SigningKey = "local-dev-only-la-historical-markers-jwt-key-48b!" });
+        var (token, _) = jwt.CreateAccessToken(registration.User!, registration.Roles, passkeyVerifiedAt: DateTimeOffset.UtcNow);
+        async Task<string> ListAsync()
+        {
+            using var request = fixture.AuthedRequest(HttpMethod.Get, "/api/auth/invites", admin);
+            using var response = await fixture.ApiClient.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsStringAsync();
+        }
+        Assert.Contains(email, await ListAsync());
+        using var deleted = await SendAsync(HttpMethod.Delete, token);
+        deleted.EnsureSuccessStatusCode();
+        Assert.DoesNotContain(email, await ListAsync());
+        cmd.CommandText = "SELECT COUNT(*) FROM dbo.Invites WHERE Email = @email";
+        cmd.Parameters.AddWithValue("@email", email);
+        Assert.Equal(0, (int)(await cmd.ExecuteScalarAsync())!);
+    }
+
+    [Fact]
+    public async Task InitialPhoto_IsAttributedAndDemotedModeratorLosesSubmitterAccess()
+    {
+        var (id, token) = await fixture.CreateTestUserAsync(Guid.NewGuid().ToString("N"), "Explorer");
+        var (modId, mod) = await fixture.CreateTestUserAsync(Guid.NewGuid().ToString("N"), "Reviewer", "Moderator");
+        var body = new
+        {
+            name = "Initial photo", description = "Attribution test", latitude = 30.45, longitude = -91.18,
+            type = 0, imageGuids = new[] { Guid.NewGuid() }, deepLinkBaseUrl = "lahm:///admin/marker/"
+        };
+        using var submit = fixture.AuthedRequest(HttpMethod.Post, "/api/markers", token, body);
+        using var created = await fixture.ApiClient.SendAsync(submit);
+        created.EnsureSuccessStatusCode();
+        var marker = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+        using var approve = fixture.AuthedRequest(HttpMethod.Get, $"/api/markers/{marker}/approval/true", mod);
+        using var approved = await fixture.ApiClient.SendAsync(approve);
+        approved.EnsureSuccessStatusCode();
+        await using var db = new SqlConnection(fixture.SqlConnectionString);
+        await db.OpenAsync();
+        using var cmd = db.CreateCommand();
+        cmd.Parameters.AddWithValue("@marker", marker);
+        cmd.Parameters.AddWithValue("@mod", modId);
+        cmd.CommandText = "SELECT SubmittedByUserId FROM dbo.MarkerPhotos WHERE MarkerId = @marker";
+        Assert.Equal(id, await cmd.ExecuteScalarAsync());
+        using var summary = await SendAsync(HttpMethod.Get, token, "/deletion-summary");
+        Assert.Equal(1, (await summary.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("approvedPhotosCount").GetInt32());
+        cmd.CommandText = "DELETE dbo.UserRoles WHERE UserId = @mod";
+        await cmd.ExecuteNonQueryAsync();
+        using var read = fixture.AuthedRequest(HttpMethod.Get, $"/api/markers/{marker}", mod);
+        using var detail = await fixture.ApiClient.SendAsync(read);
+        Assert.False((await detail.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("hasSubmitter").GetBoolean());
+
+        using var deleted = await SendAsync(HttpMethod.Delete, token);
+        deleted.EnsureSuccessStatusCode();
+        foreach (var path in new[] { "auth/me", "auth/sessions", "auth/passkeys", "auth/submissions", "moderation/push-tokens" })
+        {
+            var push = path.StartsWith("moderation");
+            using var request = fixture.AuthedRequest(push ? HttpMethod.Put : HttpMethod.Get, "/api/" + path, token,
+                push ? new { token = "test", platform = "ios" } : null);
+            using var response = await fixture.ApiClient.SendAsync(request);
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        }
+        var photo = Guid.NewGuid();
+        var container = new BlobContainerClient(fixture.BlobConnectionString, "marker-photos");
+        await container.GetBlobClient($"{photo:D}.png").UploadAsync(BinaryData.FromString("test"));
+        foreach (var path in new[] { "/api/markers", $"/api/markers/{marker}/photos" })
+        {
+            using var request = fixture.AuthedRequest(HttpMethod.Post, path, token, path.EndsWith("photos")
+                ? new { photoGuids = new[] { photo } } : body with { imageGuids = Array.Empty<Guid>() });
+            using var response = await fixture.ApiClient.SendAsync(request);
+            Assert.True(response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.Unauthorized, response.StatusCode.ToString());
+        }
     }
 }

@@ -50,7 +50,7 @@ internal static class AccountDeletionPage
             <strong id="name"></strong>
             <p id="approved"></p>
             <p>Your approved submissions will remain in the public Louisiana Historical Markers archive, but will no longer be linked to your account.</p>
-            <aside>
+            <aside id="pendingBox">
               <label><input type="checkbox" id="pending" autocomplete="off"> Also delete my pending (unapproved) submissions</label>
               <small id="counts"></small>
               <small>Leave unchecked to keep pending submissions in the moderation queue without your account details. Deleting a pending marker also deletes its attached photos.</small>
@@ -145,6 +145,7 @@ internal static class AccountDeletionPage
               const s = await request('me/deletion-summary', 'GET');
               el('name').textContent = s.displayName || 'Unnamed Explorer';
               el('approved').textContent = 'Approved markers: ' + s.approvedMarkersCount + ' · Approved photos: ' + s.approvedPhotosCount;
+              el('pendingBox').hidden = (s.pendingMarkersCount + s.pendingPhotosCount) === 0;
               el('counts').textContent = 'Pending markers: ' + s.pendingMarkersCount + ' · Pending photos on approved markers: ' + s.pendingPhotosCount;
               el('pending').checked = false;
               blockAdmin(s.isSoleActiveAdmin);

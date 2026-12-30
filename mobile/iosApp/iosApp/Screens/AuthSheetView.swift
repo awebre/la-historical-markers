@@ -350,6 +350,17 @@ struct AuthSheetView: View {
             ) {
                 Task { await devSignIn() }
             }
+            LahmButton(
+                title: "Local Dev Moderator Sign In",
+                color: LahmColors.secondaryPin,
+                style: .tonal,
+                systemImage: "wrench.and.screwdriver",
+                fullWidth: true,
+                disabled: isWorking,
+                testId: TestIds.shared.AUTH_DEV_MODERATOR_BUTTON
+            ) {
+                Task { await devSignIn(moderator: true) }
+            }
         }
         .padding(.top, 8)
     }
@@ -439,16 +450,16 @@ struct AuthSheetView: View {
         }
     }
 
-    private func devSignIn() async {
+    private func devSignIn(moderator: Bool = false) async {
         errorMessage = ""
         isWorking = true
         defer { isWorking = false }
 
         do {
             let response = try await appState.container.authSession.devSignIn(
-                role: "Admin",
-                userName: nil,
-                displayName: nil
+                role: moderator ? "Moderator" : "Admin",
+                userName: moderator ? "local-moderator" : nil,
+                displayName: moderator ? "Local Dev Moderator" : nil
             )
             appState.showToast("Signed in as \(response.user.displayName)")
             onDismiss()

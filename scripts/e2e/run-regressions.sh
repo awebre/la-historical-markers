@@ -8,6 +8,7 @@ set -euo pipefail
 #   scripts/e2e/run-regressions.sh [--aot] [--skip-build] [--backend-only] [--ios] [--android] [--mobile] [--filter <spec>]
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export PATH="$HOME/Library/Android/sdk/platform-tools:$HOME/Library/Android/sdk/emulator:$PATH"
 DERIVED_DATA="${LAHM_DERIVED_DATA:-$HOME/Library/Caches/lahm-derived-data}"
 AOT_OUT_DIR="${LAHM_AOT_OUT_DIR:-$ROOT_DIR/.e2e-artifacts/aot}"
 

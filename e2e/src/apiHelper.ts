@@ -196,6 +196,11 @@ export async function addPhotosToMarkerViaApi(
   return (await res.json()) as { approvedImmediately: boolean; addedCount: number };
 }
 
+export async function getMarkerStatus(id: number): Promise<number> {
+  const res = await fetch(`${API_BASE}/api/markers/${id}`);
+  return res.status;
+}
+
 export async function getMarkerById(id: number): Promise<MarkerDto> {
   const res = await fetch(`${API_BASE}/api/markers/${id}`);
   if (!res.ok) {

@@ -149,9 +149,9 @@ public class SubmitMarkerRequestHandler : IRequestHandler<SubmitMarkerRequest, P
         foreach (var guid in imageGuids)
         {
             await connection.ExecuteAsync(@"
-INSERT INTO [dbo].[MarkerPhotos] (FileGuid, MarkerId)
-VALUES (@fileGuid, @markerId)
-", new { fileGuid = guid.ToString("D"), markerId = id });
+INSERT INTO [dbo].[MarkerPhotos] (FileGuid, MarkerId, SubmittedByUserId)
+VALUES (@fileGuid, @markerId, @SubmittedByUserId)
+", new { fileGuid = guid.ToString("D"), markerId = id, request.SubmittedByUserId });
         }
 
         var pending = new PendingSubmissionDto

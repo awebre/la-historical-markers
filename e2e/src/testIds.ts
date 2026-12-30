@@ -91,6 +91,10 @@ export const TestIds = {
   ADMIN_SCAN_TEXT_BUTTON: 'admin_scan_text_button',
 
   // Auth & Account
+  AUTH_DEV_MODERATOR_BUTTON: 'auth_dev_moderator_button',
+  SETTINGS_DELETE_ACCOUNT_BUTTON: 'settings_delete_account_button',
+  DELETE_ACCOUNT_PENDING_TOGGLE: 'delete_account_pending_toggle',
+  DELETE_ACCOUNT_CONFIRM_BUTTON: 'delete_account_confirm_button',
   MORE_ACCOUNT_ROW: 'more_account_row',
   AUTH_SIGN_IN_PASSKEY_BUTTON: 'auth_sign_in_passkey_button',
   AUTH_HAVE_INVITE_BUTTON: 'auth_have_invite_button',

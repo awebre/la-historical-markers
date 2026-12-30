@@ -257,22 +257,9 @@ final class AppState: ObservableObject {
         requestedModerationTab = nil
         adminDestination = nil
         openMyMarkersAuthoredTrigger = 0
-        let repository = container.savedMarkersRepository
-        repository.clearAuthoredApprovalStatus()
+        container.savedMarkersRepository.clearAuthoredMarkers()
         authoredApprovalStatus = [:]
         submissionOutcomes = []
-        for marker in savedMarkers {
-            let remaining = marker.categories.filter { $0.type != SavedMarkerCategory.companion.TYPE_AUTHORED }
-            guard remaining.count != marker.categories.count else { continue }
-            if remaining.isEmpty {
-                repository.removeMarker(markerId: marker.id)
-            } else {
-                repository.updateMarker(marker: SavedMarker(
-                    id: marker.id, name: marker.name, type: marker.type,
-                    latitude: marker.latitude, longitude: marker.longitude, categories: remaining
-                ))
-            }
-        }
         refreshSavedMarkers()
         let notifications = UNUserNotificationCenter.current()
         notifications.removeAllDeliveredNotifications()
