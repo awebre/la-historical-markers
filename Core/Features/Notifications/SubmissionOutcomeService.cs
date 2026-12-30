@@ -91,6 +91,37 @@ public sealed class SubmissionOutcomeService : BaseSqlService
             transaction);
     }
 
+    public static async Task RepointMergedTargetInTransactionAsync(
+        IDbConnection connection,
+        IDbTransaction transaction,
+        int oldTargetMarkerId,
+        int newTargetMarkerId,
+        string newTargetMarkerName)
+    {
+        var cleanTargetName = string.IsNullOrWhiteSpace(newTargetMarkerName)
+            ? $"Marker #{newTargetMarkerId}"
+            : newTargetMarkerName.Trim();
+        if (cleanTargetName.Length > 256)
+        {
+            cleanTargetName = cleanTargetName[..256];
+        }
+
+        await connection.ExecuteAsync(
+            @"
+            UPDATE [dbo].[SubmissionOutcomes]
+            SET [TargetMarkerId] = @NewTargetMarkerId,
+                [TargetMarkerName] = @NewTargetMarkerName
+            WHERE [Outcome] = N'merged'
+              AND [TargetMarkerId] = @OldTargetMarkerId",
+            new
+            {
+                OldTargetMarkerId = oldTargetMarkerId,
+                NewTargetMarkerId = newTargetMarkerId,
+                NewTargetMarkerName = cleanTargetName
+            },
+            transaction);
+    }
+
     public async Task<List<SubmissionOutcomeDto>> GetActiveOutcomesForUserAsync(
         Guid userId,
         CancellationToken cancellationToken = default)

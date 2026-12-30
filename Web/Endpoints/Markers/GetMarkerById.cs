@@ -20,9 +20,16 @@ public class GetMarkerById : PublicApiEndpoint<GetMarkerByIdRequest, MarkerDto>
         base.Configure();
     }
 
-    public override async Task<MarkerDto> ExecuteAsync(GetMarkerByIdRequest req, CancellationToken ct)
+    public override async Task HandleAsync(GetMarkerByIdRequest req, CancellationToken ct)
     {
         req.IncludeSubmitterInfo = User.IsModeratorOrAdmin();
-        return await handler.Send(req, ct);
+        var marker = await handler.Send(req, ct);
+        if (marker is null)
+        {
+            await Send.NotFoundAsync(ct);
+            return;
+        }
+
+        await Send.OkAsync(marker, ct);
     }
 }

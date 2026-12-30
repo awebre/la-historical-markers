@@ -151,6 +151,7 @@ fun SubmitMarkerView(
     onStepPresentationChange: (isCompact: Boolean, isManual: Boolean, showPin: Boolean, focusZoomDelta: Double?) -> Unit,
     modifier: Modifier = Modifier,
     initialDraft: DraftMarker? = null,
+    isScreenActive: Boolean = true,
     onDraftSaved: (DraftMarker) -> Unit = {},
     onResumeExistingDraft: (DraftMarker) -> Unit = {},
     onOpenDraftsList: () -> Unit = {},
@@ -181,6 +182,7 @@ fun SubmitMarkerView(
     var useDeviceLocation by remember { mutableStateOf(initialDraft == null) }
     var coordinatesValid by remember { mutableStateOf(true) }
     var isSubmitting by remember { mutableStateOf(false) }
+    var isSavingDraft by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var name by remember { mutableStateOf(initialDraft?.name.orEmpty()) }
     var description by remember { mutableStateOf(initialDraft?.description.orEmpty()) }
@@ -291,6 +293,7 @@ fun SubmitMarkerView(
         next: SubmitStep,
         editingFromReview: Boolean = false,
         focusZoomDelta: Double? = null,
+        showPinOverride: Boolean? = null,
     ) {
         focusManager.clearFocus()
         coordinatesValid = true
@@ -302,30 +305,36 @@ fun SubmitMarkerView(
                 onLocationChange(effective, false, null)
             }
         }
+        val showsPin = showPinOverride ?: if (next == SubmitStep.REVIEW) {
+            location != null
+        } else {
+            next.showsPin
+        }
         onStepPresentationChange(
             next.isCompact,
             next == SubmitStep.MANUAL_LOCATION,
-            next.showsPin,
+            showsPin,
             focusZoomDelta,
         )
     }
 
-    val requestLocationNow: (Boolean) -> Unit = { focusAfterFetch ->
+    var pendingExplicitLocationRequest by remember { mutableStateOf(false) }
+
+    val requestLocationNow: (Boolean, Boolean) -> Unit = { focusAfterFetch, explicit ->
         if (hasLocationPermission(context)) {
             permissionGranted = true
             val seq = ++locationRequestSeq
             fetchCurrentLocation(context) { loc ->
-                if (seq == locationRequestSeq &&
-                    useDeviceLocation &&
-                    draftId == null &&
-                    step != SubmitStep.REVIEW
-                ) {
-                    val delta = if (step == SubmitStep.CONFIRM_LOCATION) {
-                        CONFIRM_ZOOM_DELTA
-                    } else {
-                        Locations.MARKER_ZOOM_DELTA
+                if (seq == locationRequestSeq) {
+                    val allowed = explicit || (useDeviceLocation && draftId == null && step != SubmitStep.REVIEW)
+                    if (allowed) {
+                        val delta = if (step == SubmitStep.CONFIRM_LOCATION) {
+                            CONFIRM_ZOOM_DELTA
+                        } else {
+                            Locations.MARKER_ZOOM_DELTA
+                        }
+                        onLocationChange(loc, focusAfterFetch, delta)
                     }
-                    onLocationChange(loc, focusAfterFetch, delta)
                 }
             }
         }
@@ -336,15 +345,18 @@ fun SubmitMarkerView(
     ) { results ->
         val granted = results.values.any { it }
         permissionGranted = granted || hasLocationPermission(context)
+        val wasExplicit = pendingExplicitLocationRequest
+        pendingExplicitLocationRequest = false
         if (permissionGranted) {
-            requestLocationNow(step != SubmitStep.START)
+            requestLocationNow(step != SubmitStep.START || wasExplicit, wasExplicit)
         }
     }
 
-    fun requestLocationWithPermission(focusAfterFetch: Boolean) {
+    fun requestLocationWithPermission(focusAfterFetch: Boolean, explicit: Boolean = false) {
         if (hasLocationPermission(context)) {
-            requestLocationNow(focusAfterFetch)
+            requestLocationNow(focusAfterFetch, explicit)
         } else {
+            pendingExplicitLocationRequest = explicit
             permissionLauncher.launch(LOCATION_PERMISSIONS)
         }
     }
@@ -427,15 +439,15 @@ fun SubmitMarkerView(
         }
     }
 
-    BackHandler(enabled = !isSubmitting) {
+    BackHandler(enabled = isScreenActive && !isSubmitting) {
         if (step == SubmitStep.MANUAL_LOCATION && isEditingLocationFromReview) {
-            locationBeforeReviewEdit?.let { prev ->
-                onLocationChange(prev, false, null)
-            }
+            val prev = locationBeforeReviewEdit
+            onLocationChange(prev, false, null)
             transitionToStep(
                 next = SubmitStep.REVIEW,
                 editingFromReview = false,
-                focusZoomDelta = Locations.MARKER_ZOOM_DELTA,
+                focusZoomDelta = if (prev != null) Locations.MARKER_ZOOM_DELTA else null,
+                showPinOverride = prev != null,
             )
         } else if (step != SubmitStep.START && step != SubmitStep.REVIEW) {
             goBackWizardStep()
@@ -498,7 +510,7 @@ fun SubmitMarkerView(
             focusZoomDelta = Locations.MARKER_ZOOM_DELTA,
         )
         if (useDeviceLocation && location == null) {
-            requestLocationWithPermission(focusAfterFetch = true)
+            requestLocationWithPermission(focusAfterFetch = true, explicit = true)
         }
     }
 
@@ -549,46 +561,52 @@ fun SubmitMarkerView(
     }
 
     fun saveCurrentDraft() {
+        if (isSavingDraft || isSubmitting) return
         focusManager.clearFocus()
+        isSavingDraft = true
         error = ""
         scope.launch {
-            val nowMs = System.currentTimeMillis()
-            val id = draftId ?: UUID.randomUUID().toString()
-            val createdAt = if (draftCreatedAtEpochMs > 0L) draftCreatedAtEpochMs else nowMs
-            val snapshot = withContext(Dispatchers.IO) {
-                photoManager.snapshotDraftPhotos()
-            }
-            if (snapshot.failedCount > 0) {
-                error = "Could not save ${snapshot.failedCount} ${if (snapshot.failedCount == 1) "photo" else "photos"} locally. Please try again."
-                return@launch
-            }
-            val existing = container.draftMarkersRepository.findById(id)
-            val draft = DraftMarker(
-                id = id,
-                name = name.trim(),
-                description = description.trim(),
-                type = type,
-                latitude = location?.latitude,
-                longitude = location?.longitude,
-                photos = snapshot.photos,
-                createdAtEpochMs = createdAt,
-                updatedAtEpochMs = nowMs,
-            )
-            container.draftMarkersRepository.saveDraft(draft)
-            if (existing != null) {
-                val keptFiles = draft.photos.map { it.localFileName }.toSet()
-                val staleFiles = existing.photos
-                    .map { it.localFileName }
-                    .filterNot { it in keptFiles }
-                withContext(Dispatchers.IO) {
-                    DraftPhotoStorage.deleteFiles(context, staleFiles)
+            try {
+                val nowMs = System.currentTimeMillis()
+                val id = draftId ?: UUID.randomUUID().toString()
+                val createdAt = if (draftCreatedAtEpochMs > 0L) draftCreatedAtEpochMs else nowMs
+                val snapshot = withContext(Dispatchers.IO) {
+                    photoManager.snapshotDraftPhotos()
                 }
+                if (snapshot.failedCount > 0) {
+                    error = "Could not save ${snapshot.failedCount} ${if (snapshot.failedCount == 1) "photo" else "photos"} locally. Please try again."
+                    return@launch
+                }
+                val existing = container.draftMarkersRepository.findById(id)
+                val draft = DraftMarker(
+                    id = id,
+                    name = name.trim(),
+                    description = description.trim(),
+                    type = type,
+                    latitude = location?.latitude,
+                    longitude = location?.longitude,
+                    photos = snapshot.photos,
+                    createdAtEpochMs = createdAt,
+                    updatedAtEpochMs = nowMs,
+                )
+                container.draftMarkersRepository.saveDraft(draft)
+                if (existing != null) {
+                    val keptFiles = draft.photos.map { it.localFileName }.toSet()
+                    val staleFiles = existing.photos
+                        .map { it.localFileName }
+                        .filterNot { it in keptFiles }
+                    withContext(Dispatchers.IO) {
+                        DraftPhotoStorage.deleteFiles(context, staleFiles)
+                    }
+                }
+                photoManager.preserveSessionOnClose = true
+                photoManager.flushDeferredRemoteDeletes()
+                draftId = id
+                draftCreatedAtEpochMs = createdAt
+                onDraftSaved(draft)
+            } finally {
+                isSavingDraft = false
             }
-            photoManager.preserveSessionOnClose = true
-            photoManager.flushDeferredRemoteDeletes()
-            draftId = id
-            draftCreatedAtEpochMs = createdAt
-            onDraftSaved(draft)
         }
     }
 
@@ -1066,7 +1084,7 @@ fun SubmitMarkerView(
                                     color = palette.tonalButtonBg,
                                     contentColor = palette.tonalButtonText,
                                     enabled = !isSubmitting,
-                                    onClick = { requestLocationWithPermission(focusAfterFetch = true) },
+                                    onClick = { requestLocationWithPermission(focusAfterFetch = true, explicit = true) },
                                 )
                             } else {
                                 LahmButton(
@@ -1273,7 +1291,7 @@ fun SubmitMarkerView(
                     DetachedFloatingCluster {
                         Box(
                             modifier = Modifier
-                                .size(width = 46.dp, height = 48.dp)
+                                .size(width = 40.dp, height = 48.dp)
                                 .clickable(enabled = !isSubmitting) { cancelConfirmVisible = true }
                                 .testTag(TestIds.SUBMIT_CANCEL_BUTTON),
                             contentAlignment = Alignment.Center,
@@ -1282,7 +1300,7 @@ fun SubmitMarkerView(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Cancel",
                                 tint = palette.alert,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                         Box(
@@ -1294,22 +1312,22 @@ fun SubmitMarkerView(
                         Row(
                             modifier = Modifier
                                 .height(48.dp)
-                                .clickable(enabled = !isSubmitting) { saveCurrentDraft() }
-                                .padding(horizontal = 14.dp)
+                                .clickable(enabled = !isSubmitting && !isSavingDraft) { saveCurrentDraft() }
+                                .padding(horizontal = 10.dp)
                                 .testTag(TestIds.SUBMIT_SAVE_DRAFT_BUTTON),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Save,
                                 contentDescription = null,
                                 tint = palette.primary,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(15.dp),
                             )
                             Text(
                                 text = "Save Draft",
                                 color = palette.primary,
-                                fontSize = 13.5.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 softWrap = false,
@@ -1332,13 +1350,13 @@ fun SubmitMarkerView(
                         contentDescription = "Close",
                         tint = palette.alert,
                         onClick = {
-                            locationBeforeReviewEdit?.let { prev ->
-                                onLocationChange(prev, false, null)
-                            }
+                            val prev = locationBeforeReviewEdit
+                            onLocationChange(prev, false, null)
                             transitionToStep(
                                 next = SubmitStep.REVIEW,
                                 editingFromReview = false,
-                                focusZoomDelta = Locations.MARKER_ZOOM_DELTA,
+                                focusZoomDelta = if (prev != null) Locations.MARKER_ZOOM_DELTA else null,
+                                showPinOverride = prev != null,
                             )
                         },
                     )

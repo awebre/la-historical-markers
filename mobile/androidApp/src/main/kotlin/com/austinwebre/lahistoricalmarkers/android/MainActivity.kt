@@ -58,6 +58,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -389,9 +390,24 @@ private fun LahmAppRoot(
             )
         } else {
             Box(modifier = Modifier.fillMaxSize()) {
-                when (selectedTab) {
-                    MainTab.EXPLORE -> ExploreScreen(
+                val isExploreVisible = selectedTab == MainTab.EXPLORE
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .layout { measurable, constraints ->
+                            if (isExploreVisible) {
+                                val placeable = measurable.measure(constraints)
+                                layout(placeable.width, placeable.height) {
+                                    placeable.place(0, 0)
+                                }
+                            } else {
+                                layout(0, 0) {}
+                            }
+                        },
+                ) {
+                    ExploreScreen(
                         container = container,
+                        isTabVisible = isExploreVisible,
                         pendingResumeDraft = pendingResumeDraft,
                         onResumeDraftConsumed = { pendingResumeDraft = null },
                         deletedDraftId = lastDeletedDraftId,
@@ -404,6 +420,10 @@ private fun LahmAppRoot(
                         },
                         onContextualActionChange = { exploreContextualAction = it },
                     )
+                }
+
+                when (selectedTab) {
+                    MainTab.EXPLORE -> Unit
                     MainTab.MY_MARKERS -> MyMarkersScreen(
                         container = container,
                         openDraftsTrigger = openDraftsInMyMarkersTrigger,

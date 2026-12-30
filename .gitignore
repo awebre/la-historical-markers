@@ -16,6 +16,8 @@ appsettings.local.json
 
 # Build results
 [Dd]ebug/
+!mobile/androidApp/src/debug/
+!mobile/androidApp/src/debug/**
 [Dd]ebugPublic/
 [Rr]elease/
 [Rr]eleases/

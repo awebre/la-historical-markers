@@ -645,6 +645,15 @@ struct ExploreScreen: View {
         let wasBrowsing = selectedMarker == nil && !isAdding
         withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
             showFilterPopover = false
+            if marker != nil && isAdding {
+                dismissActiveKeyboard()
+                isAdding = false
+                activeDraft = nil
+                newMarkerLocation = nil
+                submitSheetCompact = true
+                isManualLocationStep = false
+                showNewMarkerPin = false
+            }
             selectedMarker = marker
             sheetDetent = .medium
         }

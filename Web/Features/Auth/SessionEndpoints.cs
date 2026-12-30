@@ -126,7 +126,15 @@ public sealed class UpdateCurrentUserEndpoint : Endpoint<UpdateCurrentUserReques
             return;
         }
 
-        var updated = await userStore.UpdateDisplayNameAsync(userId, req.DisplayName, ct);
+        var trimmed = req.DisplayName?.Trim() ?? string.Empty;
+        if (trimmed.Length > 128)
+        {
+            AddError(r => r.DisplayName, "Display name must be 128 characters or fewer.");
+            await Send.ErrorsAsync(400, ct);
+            return;
+        }
+
+        var updated = await userStore.UpdateDisplayNameAsync(userId, trimmed, ct);
         if (updated is null)
         {
             await Send.UnauthorizedAsync(ct);

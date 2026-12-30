@@ -229,7 +229,7 @@ public class ModerationService : BaseSqlService
                     ,m.[CreatedTimestamp]
                     ,m.[Type]
                     ,CAST(CASE WHEN m.[SubmittedByUserId] IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS [HasSubmitter]
-                    ,u.[DisplayName] AS [SubmittedByDisplayName]
+                    ,NULLIF(u.[DisplayName], '') AS [SubmittedByDisplayName]
                 FROM [dbo].[Marker] m
                 LEFT JOIN [dbo].[Users] u ON u.[Id] = m.[SubmittedByUserId]
                 WHERE m.[IsApproved] = 0
@@ -485,7 +485,7 @@ public class ModerationService : BaseSqlService
                     ,m.[CreatedTimestamp]
                     ,m.[Type]
                     ,CAST(CASE WHEN m.[SubmittedByUserId] IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS [HasSubmitter]
-                    ,u.[DisplayName] AS [SubmittedByDisplayName]
+                    ,NULLIF(u.[DisplayName], '') AS [SubmittedByDisplayName]
                 FROM [dbo].[Marker] m
                 LEFT JOIN [dbo].[Users] u ON u.[Id] = m.[SubmittedByUserId]
                 WHERE m.[IsApproved] = 1
@@ -950,6 +950,13 @@ public class ModerationService : BaseSqlService
                 "SELECT [SubmittedByUserId] FROM [dbo].[Marker] WHERE [Id] = @TargetId",
                 new { TargetId = cmd.TargetMarkerId, cancellationToken },
                 transaction);
+
+            await SubmissionOutcomeService.RepointMergedTargetInTransactionAsync(
+                connection,
+                transaction,
+                oldTargetMarkerId: cmd.SourceMarkerId,
+                newTargetMarkerId: cmd.TargetMarkerId,
+                newTargetMarkerName: trimmedName);
 
             if (sourceSubmittedByUserId.HasValue)
             {

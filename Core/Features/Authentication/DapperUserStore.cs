@@ -84,8 +84,8 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
 
     public async Task<AppUser?> UpdateDisplayNameAsync(Guid userId, string? displayName, CancellationToken cancellationToken = default)
     {
-        var clean = string.IsNullOrWhiteSpace(displayName) ? null : displayName.Trim();
-        if (clean is not null && clean.Length > 128)
+        var clean = string.IsNullOrWhiteSpace(displayName) ? string.Empty : displayName.Trim();
+        if (clean.Length > 128)
         {
             clean = clean[..128];
         }
@@ -676,7 +676,11 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
             {
                 var userId = challenge.UserId ?? Guid.NewGuid();
                 var userName = (challenge.UserName ?? $"explorer-{userId:N}"[..17]).Trim();
-                var displayName = string.IsNullOrWhiteSpace(challenge.DisplayName) ? "LAHM Explorer" : challenge.DisplayName.Trim();
+                var displayName = string.IsNullOrWhiteSpace(challenge.DisplayName) ? string.Empty : challenge.DisplayName.Trim();
+                if (displayName.Length > 128)
+                {
+                    displayName = displayName[..128];
+                }
 
                 user = new AppUser
                 {

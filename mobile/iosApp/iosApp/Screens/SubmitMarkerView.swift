@@ -1043,7 +1043,7 @@ struct SubmitMarkerView: View {
                         systemImage: "location.fill",
                         disabled: isSubmitting
                     ) {
-                        requestDeviceLocation(focusAfterFetch: true)
+                        requestDeviceLocation(focusAfterFetch: true, explicit: true)
                     }
                 } else {
                     LahmButton(
@@ -1374,13 +1374,13 @@ struct SubmitMarkerView: View {
                 color: LahmColors.alert,
                 accessibilityLabelText: "Close"
             ) {
-                if let previous = locationBeforeReviewEdit {
-                    location = previous
-                }
+                let previous = locationBeforeReviewEdit
+                location = previous
                 transitionToStep(
                     .review,
                     editingFromReview: false,
-                    focusZoomDelta: Locations.shared.MARKER_ZOOM_DELTA
+                    focusZoomDelta: previous != nil ? Locations.shared.MARKER_ZOOM_DELTA : nil,
+                    showPinOverride: previous != nil
                 )
             }
 
@@ -1567,14 +1567,15 @@ struct SubmitMarkerView: View {
             focusZoomDelta: Locations.shared.MARKER_ZOOM_DELTA
         )
         if useDeviceLocation && location == nil {
-            requestDeviceLocation(focusAfterFetch: true)
+            requestDeviceLocation(focusAfterFetch: true, explicit: true)
         }
     }
 
     private func transitionToStep(
         _ next: SubmitStep,
         editingFromReview: Bool = false,
-        focusZoomDelta: Double? = nil
+        focusZoomDelta: Double? = nil,
+        showPinOverride: Bool? = nil
     ) {
         dismissActiveKeyboard()
         coordinatesValid = true
@@ -1588,23 +1589,26 @@ struct SubmitMarkerView: View {
                 location = effective
             }
         }
+        let showsPin = showPinOverride ?? (next == .review ? (location != nil) : next.showsPin)
         onStepPresentationChange(
             next.isCompact,
             next == .manualLocation,
-            next.showsPin,
+            showsPin,
             focusZoomDelta
         )
     }
 
-    private func requestDeviceLocation(focusAfterFetch: Bool) {
+    private func requestDeviceLocation(focusAfterFetch: Bool, explicit: Bool = false) {
         let token = UUID()
         locationRequestToken = token
         locationManager.requestOneShotLocation { loc in
-            guard locationRequestToken == token,
-                  useDeviceLocation,
-                  draftId == nil,
-                  step != .review else {
-                return
+            guard locationRequestToken == token else { return }
+            if !explicit {
+                guard useDeviceLocation,
+                      draftId == nil,
+                      step != .review else {
+                    return
+                }
             }
             location = loc
             if focusAfterFetch {

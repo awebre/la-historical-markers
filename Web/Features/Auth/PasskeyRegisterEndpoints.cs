@@ -268,19 +268,20 @@ public sealed class AnonymousPasskeyRegisterOptionsEndpoint
         var targetUserId = Guid.NewGuid();
         var suffix = targetUserId.ToString("N")[..8];
         var userName = $"explorer-{suffix}";
-        var rawDisplay = string.IsNullOrWhiteSpace(req.DisplayName)
-            ? "LAHM Explorer"
-            : req.DisplayName.Trim();
-        if (rawDisplay.Length > 128)
+        var trimmedDisplay = req.DisplayName?.Trim() ?? string.Empty;
+        if (trimmedDisplay.Length > 128)
         {
-            rawDisplay = rawDisplay[..128];
+            AddError(r => r.DisplayName, "Display name must be 128 characters or fewer.");
+            await Send.ErrorsAsync(400, ct);
+            return;
         }
+        var passkeyDisplay = trimmedDisplay.Length > 0 ? trimmedDisplay : "LAHM Explorer";
 
         var userEntity = new PasskeyUserEntity
         {
             Id = targetUserId.ToString(),
             Name = userName,
-            DisplayName = rawDisplay
+            DisplayName = passkeyDisplay
         };
 
         var creationResult = await passkeyHandler.MakeCreationOptionsAsync(userEntity, HttpContext);
@@ -292,7 +293,7 @@ public sealed class AnonymousPasskeyRegisterOptionsEndpoint
             userId: targetUserId,
             inviteId: null,
             userName: userName,
-            displayName: rawDisplay,
+            displayName: trimmedDisplay,
             cancellationToken: ct);
 
         await Send.OkAsync(new PasskeyOptionsResponse(challengeId, creationResult.CreationOptionsJson), ct);

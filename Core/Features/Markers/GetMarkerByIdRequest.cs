@@ -16,7 +16,7 @@ public class GetMarkerByIdRequest
     public bool IncludeSubmitterInfo { get; set; }
 }
 
-public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest, MarkerDto>
+public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest, MarkerDto?>
 {
     private readonly IConnectionStringProvider connectionStringProvider;
 
@@ -25,15 +25,15 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
         this.connectionStringProvider = connectionStringProvider;
     }
 
-    public async Task<MarkerDto> Handle(GetMarkerByIdRequest request, CancellationToken cancellationToken)
+    public async Task<MarkerDto?> Handle(GetMarkerByIdRequest request, CancellationToken cancellationToken)
     {
         await using var connection = new SqlConnection(connectionStringProvider.GetConnectionString());
         await connection.OpenAsync(cancellationToken);
 
-        MarkerDto marker;
+        MarkerDto? marker;
         if (request.IncludeSubmitterInfo)
         {
-            marker = await connection.QueryFirstAsync<MarkerDto>(@"
+            marker = await connection.QueryFirstOrDefaultAsync<MarkerDto>(@"
             SELECT TOP (1) m.[Id]
                 ,COALESCE(m.[Name], '') AS [Name]
                 ,COALESCE(m.[Description], '') AS [Description]
@@ -44,7 +44,7 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
                 ,m.[CreatedTimestamp]
                 ,m.[Type]
                 ,CAST(CASE WHEN m.[SubmittedByUserId] IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS [HasSubmitter]
-                ,u.[DisplayName] AS [SubmittedByDisplayName]
+                ,NULLIF(u.[DisplayName], '') AS [SubmittedByDisplayName]
             FROM [dbo].[Marker] m
             LEFT JOIN [dbo].[Users] u ON u.[Id] = m.[SubmittedByUserId]
             WHERE m.[Id] = @id
@@ -52,7 +52,7 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
         }
         else
         {
-            marker = await connection.QueryFirstAsync<MarkerDto>(@"
+            marker = await connection.QueryFirstOrDefaultAsync<MarkerDto>(@"
             SELECT TOP (1) [Id]
                 ,COALESCE([Name], '') AS [Name]
                 ,COALESCE([Description], '') AS [Description]
@@ -65,6 +65,11 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
             FROM [Marker]
             WHERE [Id] = @id
             ", new { id = request.Id });
+        }
+
+        if (marker is null)
+        {
+            return null;
         }
 
         marker.Photos = (await connection.QueryAsync<MarkerPhotoDto>(@"

@@ -133,6 +133,7 @@ enum class SheetDetent { PEEK, MEDIUM, EXPANDED }
 @Composable
 fun ExploreScreen(
     container: AppContainer,
+    isTabVisible: Boolean = true,
     pendingResumeDraft: DraftMarker? = null,
     onResumeDraftConsumed: () -> Unit = {},
     deletedDraftId: String? = null,
@@ -144,6 +145,7 @@ fun ExploreScreen(
 ) {
     val context = LocalContext.current
     val palette = lahmPalette
+    val exploreScope = rememberCoroutineScope()
 
     var region by remember { mutableStateOf(Locations.defaultRegion) }
     var targetRegion by remember { mutableStateOf(Locations.defaultRegion) }
@@ -300,7 +302,8 @@ fun ExploreScreen(
     }
 
     // Sync contextual FAB state with MainActivity's floating expressive dock
-    LaunchedEffect(isAdding, selectedMarker) {
+    LaunchedEffect(isTabVisible, isAdding, selectedMarker) {
+        if (!isTabVisible) return@LaunchedEffect
         val action = when {
             isAdding -> ExploreContextualAction.None
             selectedMarker != null -> {
@@ -383,17 +386,24 @@ fun ExploreScreen(
     LaunchedEffect(pendingOpenMarkerId) {
         val markerId = pendingOpenMarkerId ?: return@LaunchedEffect
         onOpenMarkerConsumed()
-        val fetched = runCatching { container.api.getMarkerById(markerId) }.getOrNull() ?: return@LaunchedEffect
-        isAdding = false
-        selectedMarker = fetched
-        sheetDetent = SheetDetent.MEDIUM
-        navigateToLocation(
-            loc = UserLocationDto(fetched.latitude, fetched.longitude),
-            zoomDelta = Locations.MARKER_ZOOM_DELTA,
-            compactOverride = false,
-            detentOverride = SheetDetent.MEDIUM,
-            saveLastRegion = false,
-        )
+        exploreScope.launch {
+            val fetched = runCatching { container.api.getMarkerById(markerId) }.getOrNull() ?: return@launch
+            isAdding = false
+            activeDraft = null
+            newMarkerLocation = null
+            submitSheetCompact = true
+            isManualLocationStep = false
+            showNewMarkerPin = false
+            selectedMarker = fetched
+            sheetDetent = SheetDetent.MEDIUM
+            navigateToLocation(
+                loc = UserLocationDto(fetched.latitude, fetched.longitude),
+                zoomDelta = Locations.MARKER_ZOOM_DELTA,
+                compactOverride = false,
+                detentOverride = SheetDetent.MEDIUM,
+                saveLastRegion = false,
+            )
+        }
     }
 
     fun visiblePinTargetYDp(
@@ -481,7 +491,7 @@ fun ExploreScreen(
     }
 
     LocationWatcherEffect(
-        enabled = locationPermissionGranted,
+        enabled = isTabVisible && locationPermissionGranted,
         onLocationUpdate = { loc -> userLocation = loc },
     )
 
@@ -560,37 +570,39 @@ fun ExploreScreen(
             }
         }
 
-        // 1. Full-bleed edge-to-edge Map (isolated from sheet drag recompositions)
-        LahmMapView(
-            region = targetRegion,
-            regionVersion = mapRegionVersion,
-            pins = mapPins,
-            singlePin = if (isAdding && showNewMarkerPin && !isManualLocationStep) newMarkerLocation else null,
-            showsUserLocation = true,
-            userLocation = userLocation,
-            onCameraMovingChange = { moving ->
-                if (isAdding && isManualLocationStep) {
-                    isManualPinMoving = moving
-                }
-            },
-            onCameraMove = { movingRegion ->
-                if (isAdding && isManualLocationStep) {
-                    newMarkerLocation = pinLocationForCameraRegion(movingRegion)
-                }
-            },
-            onRegionChangeComplete = { updatedRegion ->
-                region = updatedRegion
-            },
-            onPinCalloutClick = { pin ->
-                val found = cachedMarkers?.firstOrNull { it.id == pin.id }
-                if (found != null) {
-                    selectMarkerAndNavigate(found)
-                }
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag(TestIds.EXPLORE_MAP),
-        )
+        // 1. Full-bleed edge-to-edge Map (unmounted while hidden to avoid SurfaceView punch-through)
+        if (isTabVisible) {
+            LahmMapView(
+                region = targetRegion,
+                regionVersion = mapRegionVersion,
+                pins = mapPins,
+                singlePin = if (isAdding && showNewMarkerPin && !isManualLocationStep) newMarkerLocation else null,
+                showsUserLocation = true,
+                userLocation = userLocation,
+                onCameraMovingChange = { moving ->
+                    if (isAdding && isManualLocationStep) {
+                        isManualPinMoving = moving
+                    }
+                },
+                onCameraMove = { movingRegion ->
+                    if (isAdding && isManualLocationStep) {
+                        newMarkerLocation = pinLocationForCameraRegion(movingRegion)
+                    }
+                },
+                onRegionChangeComplete = { updatedRegion ->
+                    region = updatedRegion
+                },
+                onPinCalloutClick = { pin ->
+                    val found = cachedMarkers?.firstOrNull { it.id == pin.id }
+                    if (found != null) {
+                        selectMarkerAndNavigate(found)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag(TestIds.EXPLORE_MAP),
+            )
+        }
 
         if (isAdding && isManualLocationStep) {
             val pinOffsetY = (visiblePinTargetYDp() - viewportHeightDp / 2f).dp
@@ -653,6 +665,7 @@ fun ExploreScreen(
                         container = container,
                         initialUserLocation = userLocation,
                         initialDraft = activeDraft,
+                        isScreenActive = isTabVisible,
                         location = newMarkerLocation,
                         onCancel = {
                             isAdding = false
