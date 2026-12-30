@@ -59,18 +59,18 @@ public sealed class DevResetEndpoint : EndpointWithoutRequest
             """
             DELETE FROM [dbo].[SubmissionOutcomes];
             DELETE FROM [dbo].[DevicePushTokens];
-            DELETE FROM [dbo].[DuplicateDismissals];
+            DELETE FROM [dbo].[MarkerDuplicateDismissals];
             DELETE FROM [dbo].[MarkerAccess];
             DELETE FROM [dbo].[OneTimePassword];
             DELETE FROM [dbo].[MarkerPhotos];
-            DELETE FROM [dbo].[UserReport];
+            DELETE FROM [dbo].[MarkerReports];
             DELETE FROM [dbo].[UserFeedback];
             DELETE FROM [dbo].[Marker];
-            DELETE FROM [dbo].[RefreshTokens];
+            DELETE FROM [dbo].[UserSessions];
             DELETE FROM [dbo].[AuthChallenges];
             DELETE FROM [dbo].[UserPasskeys];
             DELETE FROM [dbo].[UserRoles];
-            DELETE FROM [dbo].[ModeratorInvites];
+            DELETE FROM [dbo].[Invites];
             DELETE FROM [dbo].[Users];
 
             DBCC CHECKIDENT ('[dbo].[Marker]', RESEED, 0);

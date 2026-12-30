@@ -1,6 +1,6 @@
 import { beforeAll, describe, test } from '@e2e-dev/mobile';
 import { expect } from 'e2e';
-import { ensureApiHealthy, searchMarkers } from '../src/apiHelper';
+import { ensureApiHealthy, resetLocalDatabase, searchMarkers } from '../src/apiHelper';
 import {
   SEEDED_MARKERS,
   dismissKeyboardIfVisible,
@@ -9,9 +9,10 @@ import {
 } from '../src/fixtures';
 import { TestIds } from '../src/testIds';
 
-describe('02 - Search, Marker Detail & Report Flow', () => {
+describe('Search, Marker Detail & Report Flow', () => {
   beforeAll(async ({ device }) => {
     await ensureApiHealthy();
+    await resetLocalDatabase();
     await ensureAppInstalled(device);
   });
 

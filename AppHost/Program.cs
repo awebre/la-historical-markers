@@ -157,7 +157,10 @@ if (isIsolated && !string.IsNullOrWhiteSpace(aotWebBin) && File.Exists(aotWebBin
 else
 {
     var projectApi = isIsolated
-        ? builder.AddProject<Projects.LAHistoricalMarkers_Web>("api")
+        ? builder.AddProject<Projects.LAHistoricalMarkers_Web>("api", options =>
+            {
+                options.ExcludeLaunchProfile = true;
+            })
             .WithHttpEndpoint()
         : builder.AddProject<Projects.LAHistoricalMarkers_Web>("api", launchProfileName: "http");
 

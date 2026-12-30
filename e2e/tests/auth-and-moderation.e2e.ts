@@ -1,6 +1,6 @@
 import { beforeAll, describe, test } from '@e2e-dev/mobile';
 import { expect } from 'e2e';
-import { ensureApiHealthy } from '../src/apiHelper';
+import { ensureApiHealthy, resetLocalDatabase } from '../src/apiHelper';
 import {
   dismissKeyboardIfVisible,
   ensureAppInstalled,
@@ -8,9 +8,10 @@ import {
 } from '../src/fixtures';
 import { TestIds } from '../src/testIds';
 
-describe('06 - Auth & Moderation Dashboard (Passkey + Policies)', () => {
+describe('Auth & Moderation Dashboard (Passkey + Policies)', () => {
   beforeAll(async ({ device }) => {
     await ensureApiHealthy();
+    await resetLocalDatabase();
     await ensureAppInstalled(device);
   });
 

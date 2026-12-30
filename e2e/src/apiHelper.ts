@@ -36,6 +36,128 @@ export async function resetLocalDatabase(): Promise<boolean> {
   throw new Error(`POST /api/dev/reset failed with HTTP ${res.status}`);
 }
 
+export interface DevLoginResult {
+  accessToken: string;
+  user: {
+    id: string;
+    userName: string;
+    displayName: string;
+    roles: string[];
+  };
+}
+
+export async function devLogin(
+  userName = 'local-admin',
+  displayName = 'Local Dev Admin',
+  role: 'Admin' | 'Moderator' = 'Admin',
+): Promise<DevLoginResult> {
+  const res = await fetch(`${API_BASE}/api/auth/dev-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userName, displayName, role }),
+  });
+  if (!res.ok) {
+    throw new Error(`POST /api/auth/dev-login failed with HTTP ${res.status}`);
+  }
+  return (await res.json()) as DevLoginResult;
+}
+
+export async function submitMarkerViaApi(params: {
+  name: string;
+  description: string;
+  latitude: number;
+  longitude: number;
+  type?: number;
+  accessToken?: string;
+}): Promise<{ id: number }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (params.accessToken) {
+    headers.Authorization = `Bearer ${params.accessToken}`;
+  }
+  const res = await fetch(`${API_BASE}/api/markers`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      name: params.name,
+      description: params.description,
+      latitude: params.latitude,
+      longitude: params.longitude,
+      type: params.type ?? 0,
+      imageGuids: [],
+      deepLinkBaseUrl: 'lahm:///admin/marker/',
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`POST /api/markers failed with HTTP ${res.status}`);
+  }
+  return (await res.json()) as { id: number };
+}
+
+export async function mergeMarkersViaApi(
+  targetMarkerId: number,
+  sourceMarkerId: number,
+  fields: {
+    name: string;
+    description: string;
+    latitude: number;
+    longitude: number;
+    type?: number;
+    isApproved?: boolean;
+  },
+  accessToken: string,
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/moderation/markers/${targetMarkerId}/merge`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      sourceMarkerId,
+      name: fields.name,
+      description: fields.description,
+      latitude: fields.latitude,
+      longitude: fields.longitude,
+      type: fields.type ?? 0,
+      isApproved: fields.isApproved ?? true,
+      keepPhotoGuids: [],
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`POST /api/moderation/markers/${targetMarkerId}/merge failed with HTTP ${res.status}`);
+  }
+}
+
+export async function deleteMarkerViaApi(
+  markerId: number,
+  reason: string | undefined,
+  accessToken: string,
+): Promise<void> {
+  const qs = reason ? `?reason=${encodeURIComponent(reason)}` : '';
+  const res = await fetch(`${API_BASE}/api/moderation/markers/${markerId}${qs}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) {
+    throw new Error(`DELETE /api/moderation/markers/${markerId} failed with HTTP ${res.status}`);
+  }
+}
+
+export async function approveMarkerViaApi(
+  markerId: number,
+  accessToken: string,
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/markers/${markerId}/approval/true`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+  if (!res.ok) {
+    throw new Error(`GET /api/markers/${markerId}/approval/true failed with HTTP ${res.status}`);
+  }
+}
+
 export async function getMarkerById(id: number): Promise<MarkerDto> {
   const res = await fetch(`${API_BASE}/api/markers/${id}`);
   if (!res.ok) {
