@@ -68,8 +68,12 @@ struct ExploreScreen: View {
     }
 
     private var displayedMarkers: [MarkerDto]? {
-        if isSearching, let selectedMarker { return [selectedMarker] }
-        return isSearching ? filteredSearchResults : cachedMarkers
+        guard isSearching else { return cachedMarkers }
+        var markers = filteredSearchResults
+        if let selectedMarker, !markers.contains(where: { $0.id == selectedMarker.id }) {
+            markers.append(selectedMarker)
+        }
+        return markers
     }
 
     private var isDetailOrSubmit: Bool {
@@ -160,7 +164,7 @@ struct ExploreScreen: View {
                     .onMapCameraChange(frequency: .onEnd) { context in
                         let newRegion = RegionDto.from(context.region)
                         currentRegion = newRegion
-                        if !isSearching { scheduleRegionDebounce(newRegion) }
+                        if !isSearching && selectedMarker == nil { scheduleRegionDebounce(newRegion) }
 
                         if isAdding && isManualLocationStep && !suppressManualPinUpdates {
                             if isManualPinMoving {
@@ -405,7 +409,7 @@ struct ExploreScreen: View {
             if !didInitializeLocation {
                 didInitializeLocation = true
                 locationManager.requestOneShotLocation { loc in
-                    guard !isSearching else { return }
+                    guard !isSearching, selectedMarker == nil else { return }
                     let target = RegionDto(
                         latitude: loc.latitude,
                         longitude: loc.longitude,
@@ -777,7 +781,7 @@ struct ExploreScreen: View {
     }
 
     private func fetchMarkers() {
-        guard !isSearching else { return }
+        guard !isSearching, selectedMarker == nil else { return }
         fetchTask?.cancel()
         let regionSnapshot = debouncedRegion
         let userLocSnapshot = debouncedUserLocation
@@ -809,6 +813,11 @@ struct ExploreScreen: View {
 
     private func selectMarkerAndNavigate(_ marker: MarkerDto?) {
         if isSearching { dismissActiveKeyboard() }
+        if marker != nil {
+            regionDebounceTask?.cancel()
+            fetchTask?.cancel()
+            isLoading = false
+        }
         let wasBrowsing = selectedMarker == nil && !isAdding
         withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
             showFilterPopover = false
@@ -971,10 +980,10 @@ private struct ExploreBottomOverlay<Content: View>: View {
 
         // Only a downward gesture starting at medium dismisses marker detail.
         if isDetailOrSubmit && !isAdding {
-            if translationY > 72 || velocityY > 420 {
+            if velocityY < -420 { return .expanded }
+            if velocityY >= -250 && (translationY > 72 || velocityY > 420) {
                 return sheetDetent == .medium ? nil : .medium
             }
-            if velocityY < -420 { return .expanded }
             return currentHeight > (mediumHeight + expandedHeight) / 2 ? .expanded : .medium
         }
 
@@ -1380,7 +1389,7 @@ struct MarkersListView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 if isLoading && (markers == nil || markers?.isEmpty == true) {
                     HStack(spacing: 10) {
                         ProgressView()

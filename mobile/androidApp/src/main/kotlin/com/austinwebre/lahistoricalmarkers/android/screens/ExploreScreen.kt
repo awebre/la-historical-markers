@@ -151,8 +151,8 @@ private fun searchRegion(markers: List<MarkerDto>, width: Dp, height: Dp, status
 
     // Both providers use degrees per 256dp for zoom. Reserve the bottom half,
     // floating controls and pin height before fitting the visible map.
-    val top = statusBar.value + 44.0
-    val bottom = height.value / 2.0 - 68.0
+    val top = statusBar.value + 50.0
+    val bottom = height.value / 2.0 - 82.0 // 48dp controls, 10dp gap, 24dp clearance
     val available = (bottom - top).coerceAtLeast(56.0)
     val delta = when (markers.size) {
         0 -> 4.8
@@ -160,7 +160,7 @@ private fun searchRegion(markers: List<MarkerDto>, width: Dp, height: Dp, status
         else -> {
             val vertical = (north - south) / (available * cosLat)
             val horizontal = (east - west) / width.value.coerceAtLeast(1f)
-            (maxOf(vertical, horizontal) * 256 * 1.4).coerceIn(0.02, 5.5)
+            (maxOf(vertical, horizontal) * 256 * 1.4).coerceIn(0.02, 12.0)
         }
     }
     val shift = (height.value - top - bottom) / 2 * delta / 256 * cosLat
@@ -192,6 +192,7 @@ fun ExploreScreen(
     var region by remember { mutableStateOf(Locations.defaultRegion) }
     var targetRegion by remember { mutableStateOf(Locations.defaultRegion) }
     var mapRegionVersion by remember { mutableIntStateOf(0) }
+    var cameraRegion by remember { mutableStateOf(Locations.defaultRegion) }
     var lastRegion by remember { mutableStateOf(Locations.defaultRegion) }
 
     var debouncedRegion by remember { mutableStateOf(Locations.defaultRegion) }
@@ -235,6 +236,7 @@ fun ExploreScreen(
     fun animateMapTo(newRegion: RegionDto) {
         targetRegion = newRegion
         region = newRegion
+        cameraRegion = newRegion
         mapRegionVersion++
     }
 
@@ -247,7 +249,6 @@ fun ExploreScreen(
         animateMapTo(preSearchRegion)
     }
 
-    BackHandler(enabled = isTabVisible && isSearching && selectedMarker == null) { exitSearch() }
     LaunchedEffect(isSearching) {
         if (isSearching) searchFocus.requestFocus()
     }
@@ -291,7 +292,7 @@ fun ExploreScreen(
     ) {
         if (loc != null) {
             if (saveLastRegion && selectedMarker == null && !isAdding) {
-                lastRegion = region
+                lastRegion = cameraRegion
             }
             val isCompact = compactOverride ?: submitSheetCompact
             val detent = detentOverride ?: sheetDetent
@@ -328,7 +329,7 @@ fun ExploreScreen(
     fun selectMarkerAndNavigate(marker: MarkerDto) {
         focusManager.clearFocus()
         if (selectedMarker == null) {
-            lastRegion = region
+            lastRegion = cameraRegion
         }
         selectedMarker = marker
         sheetDetent = SheetDetent.MEDIUM
@@ -344,6 +345,15 @@ fun ExploreScreen(
         selectedMarker = null
         sheetDetent = SheetDetent.MEDIUM
         if (!isSearching) animateMapTo(lastRegion)
+    }
+
+    var showFilters by remember(isSearching, selectedMarker, isAdding) { mutableStateOf(false) }
+    BackHandler(enabled = isTabVisible && (showFilters || (!isAdding && (selectedMarker != null || isSearching)))) {
+        when {
+            showFilters -> showFilters = false
+            selectedMarker != null && !isAdding -> dismissSelectedMarker()
+            isSearching -> exitSearch()
+        }
     }
 
     LaunchedEffect(sheetDetent) {
@@ -378,7 +388,7 @@ fun ExploreScreen(
             isSearching -> ExploreContextualAction.None
             else -> ExploreContextualAction.AddMarker(
                 onClick = {
-                    lastRegion = region
+                    lastRegion = cameraRegion
                     activeDraft = null
                     submitSessionKey++
                     submitSheetCompact = true
@@ -408,7 +418,7 @@ fun ExploreScreen(
             null
         }
         selectedMarker = null
-        lastRegion = region
+        lastRegion = cameraRegion
         activeDraft = draft
         submitSessionKey++
         newMarkerLocation = draftLoc
@@ -461,15 +471,7 @@ fun ExploreScreen(
             submitSheetCompact = true
             isManualLocationStep = false
             showNewMarkerPin = false
-            selectedMarker = fetched
-            sheetDetent = SheetDetent.MEDIUM
-            navigateToLocation(
-                loc = UserLocationDto(fetched.latitude, fetched.longitude),
-                zoomDelta = Locations.MARKER_ZOOM_DELTA,
-                compactOverride = false,
-                detentOverride = SheetDetent.MEDIUM,
-                saveLastRegion = false,
-            )
+            selectMarkerAndNavigate(fetched)
         }
     }
 
@@ -697,7 +699,12 @@ fun ExploreScreen(
                     }
                 },
                 onRegionChangeComplete = { updatedRegion ->
-                    if (!isSearching) region = updatedRegion
+                    if (!isSearching) {
+                        region = updatedRegion
+                        // Idle bounds span the viewport. Camera targets span 256dp.
+                        val delta = updatedRegion.longitudeDelta * 256.0 / screenWidth.value.coerceAtLeast(1f)
+                        cameraRegion = updatedRegion.copy(latitudeDelta = delta, longitudeDelta = delta)
+                    }
                 },
                 onMapTap = {
                     if (selectedMarker != null && !isAdding) dismissSelectedMarker()
@@ -760,14 +767,12 @@ fun ExploreScreen(
             onDismissMarker = if (selectedMarker != null && !isAdding) ::dismissSelectedMarker else null,
             controls = { modifier ->
                 FloatingExploreControls(
+                    showFilters = showFilters,
+                    onToggleFilters = { showFilters = !showFilters },
                     filters = filters,
                     onToggleFilter = { filters = MarkerTypeHelpers.toggleFilter(filters, it) },
                     onSearchClick = {
-                        // Idle callbacks report full viewport bounds. Camera zoom uses a 256dp span.
-                        val delta = region.longitudeDelta * 256.0 / screenWidth.value
-                        preSearchRegion = if (region == targetRegion) region else {
-                            region.copy(latitudeDelta = delta, longitudeDelta = delta)
-                        }
+                        preSearchRegion = cameraRegion
                         sheetDetent = SheetDetent.MEDIUM
                         isSearching = true
                     },
@@ -900,6 +905,8 @@ fun ExploreScreen(
                 )
 
                 else -> MarkersCard(
+                    showSearchPrompt = isSearching && searchQuery.isBlank(),
+                    showDistance = !isSearching || userLocation != null,
                     isSearching = isSearching,
                     markers = if (isSearching) filteredSearchResults else cachedMarkers,
                     isLoading = if (isSearching) searchLoading else isLoading,
@@ -1217,6 +1224,8 @@ private fun ExploreBottomOverlay(
 
 @Composable
 private fun FloatingExploreControls(
+    showFilters: Boolean,
+    onToggleFilters: () -> Unit,
     filters: List<MarkerFilterOption>,
     onToggleFilter: (MarkerType) -> Unit,
     onSearchClick: () -> Unit,
@@ -1229,7 +1238,6 @@ private fun FloatingExploreControls(
     val palette = lahmPalette
     val isSearching = query != null
     val focusManager = LocalFocusManager.current
-    var showFilters by remember(isSearching) { mutableStateOf(false) }
     val hasFilteredSubset = filters.any { !it.isSelected }
 
     Column(
@@ -1323,7 +1331,7 @@ private fun FloatingExploreControls(
             Surface(
                 onClick = {
                     if (!showFilters) focusManager.clearFocus()
-                    showFilters = !showFilters
+                    onToggleFilters()
                 },
                 modifier = Modifier
                     .height(48.dp)
@@ -1347,12 +1355,14 @@ private fun FloatingExploreControls(
                         tint = if (showFilters) palette.onPrimary else palette.primary,
                         modifier = Modifier.size(18.dp),
                     )
-                    Text(
-                        text = "Filter",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (showFilters) palette.onPrimary else palette.textPrimary,
-                    )
+                    if (!isSearching) {
+                        Text(
+                            text = "Filter",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (showFilters) palette.onPrimary else palette.textPrimary,
+                        )
+                    }
                     if (hasFilteredSubset && !showFilters) {
                         Box(
                             modifier = Modifier
@@ -1457,6 +1467,8 @@ private fun FloatingExploreControls(
 
 @Composable
 private fun MarkersCard(
+    showSearchPrompt: Boolean,
+    showDistance: Boolean,
     isSearching: Boolean,
     markers: List<MarkerDto>?,
     isLoading: Boolean,
@@ -1504,17 +1516,27 @@ private fun MarkersCard(
 
         LahmDivider()
 
-        MarkersList(
-            markers = markers,
-            isLoading = isLoading,
-            hasError = hasError,
-            onRetry = onRetry,
-            onSelectMarker = onSelectMarker,
-            bottomContentPadding = dockClearanceBottom,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-        )
+        if (showSearchPrompt) {
+            Text(
+                text = "Type a marker name or keyword to search across Louisiana.",
+                fontSize = 14.sp,
+                color = palette.textSecondary,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+            )
+        } else {
+            MarkersList(
+                showDistance = showDistance,
+                markers = markers,
+                isLoading = isLoading,
+                hasError = hasError,
+                onRetry = onRetry,
+                onSelectMarker = onSelectMarker,
+                bottomContentPadding = dockClearanceBottom,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            )
+        }
     }
 }
 
