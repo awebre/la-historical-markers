@@ -7,6 +7,7 @@ struct SettingScreen: View {
     @Environment(\.openURL) private var openURL
 
     @State private var showFeedbackSheet = false
+    @State private var showDeleteAccount = false
     @State private var isSigningOut = false
     @State private var moderationInitialTab: ModerationTab? = nil
     @State private var showEditNameAlert = false
@@ -58,6 +59,9 @@ struct SettingScreen: View {
             .padding(.bottom, 108)
         }
         .background(LahmColors.mediumBackground.ignoresSafeArea())
+        .sheet(isPresented: $showDeleteAccount) {
+            DeleteAccountSheet()
+        }
         .sheet(isPresented: $showFeedbackSheet) {
             FeedbackSheetView(
                 onSubmitSuccess: {
@@ -192,6 +196,15 @@ struct SettingScreen: View {
                     ) {
                         Task { await signOut() }
                     }
+
+                    settingsDivider(leadingInset: 54)
+
+                    Button("Delete Account", role: .destructive) { showDeleteAccount = true }
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                        .padding(.leading, 54)
+                        .disabled(isSigningOut)
+                        .accessibilityIdentifier(TestIds.shared.SETTINGS_DELETE_ACCOUNT_BUTTON)
                 }
                 .settingsCardStyle()
             } else {
@@ -572,5 +585,129 @@ private struct SettingsRow: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .modifier(OptionalTestId(testId: testId))
+    }
+}
+
+private struct DeleteAccountSheet: View {
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+    @State private var summary: AccountDeletionSummaryDto?
+    @State private var isLoadingSummary = true
+    @State private var deletePending = false
+    @State private var isDeleting = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Delete Account")
+                    .font(.system(.title, design: .serif, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("This cannot be undone.").bold()
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Deleted immediately").font(.headline)
+                    Text("Your account, passkey credentials, display name, push notification tokens, private Authored tracking and review notices will be deleted.")
+                    Divider()
+                    Text("What remains").font(.headline)
+                    Text("Your approved markers and photos will stay in the public Louisiana Historical Markers archive. They will no longer be linked to your account.")
+                    Text("Afterward, you can remove the saved passkey from the Passwords app on your device.")
+                        .font(.footnote)
+                        .foregroundStyle(LahmColors.textSecondary)
+                }
+                .padding()
+                .settingsCardStyle()
+
+                if isLoadingSummary {
+                    ProgressView("Checking submissions…").controlSize(.small)
+                } else if summary == nil {
+                    VStack(alignment: .leading) {
+                        Text("Couldn’t check your account details. You can still continue.")
+                        Button("Retry") { Task { await loadSummary() } }
+                            .disabled(isDeleting)
+                    }
+                }
+                if summary?.isSoleActiveAdmin == true {
+                    Label("You are the only active administrator. Promote another admin before deleting your account.", systemImage: "exclamationmark.triangle.fill")
+                        .padding()
+                        .background(LahmColors.red500.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                }
+                if summary == nil || (summary?.totalPendingCount ?? 0) > 0 {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Also delete my pending submissions", isOn: $deletePending)
+                            .font(.headline)
+                            .disabled(isDeleting)
+                            .accessibilityIdentifier(TestIds.shared.DELETE_ACCOUNT_PENDING_TOGGLE)
+                        if let summary {
+                            Text(pendingCounts(summary)).font(.subheadline.bold())
+                        }
+                        Text("Off keeps pending submissions in the moderation queue anonymously. On permanently deletes them.")
+                            .font(.subheadline)
+                            .foregroundStyle(LahmColors.textSecondary)
+                    }
+                    .padding()
+                    .settingsCardStyle()
+                }
+                if let errorMessage {
+                    Text(errorMessage).foregroundStyle(LahmColors.red500)
+                }
+                Button(role: .destructive) {
+                    isDeleting = true
+                    Task { await deleteAccount() }
+                } label: {
+                    HStack {
+                        if isDeleting { ProgressView().tint(.white) }
+                        Text("Delete Account").bold()
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(LahmColors.red500)
+                .disabled(isDeleting || isLoadingSummary || summary?.isSoleActiveAdmin == true)
+                .accessibilityIdentifier(TestIds.shared.DELETE_ACCOUNT_CONFIRM_BUTTON)
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .disabled(isDeleting)
+            }
+            .foregroundStyle(LahmColors.textPrimary)
+            .padding(20)
+        }
+        .background(LahmColors.mediumBackground.ignoresSafeArea())
+        .interactiveDismissDisabled(isDeleting)
+        .task { await loadSummary() }
+    }
+
+    private func pendingCounts(_ summary: AccountDeletionSummaryDto) -> String {
+        let markers = summary.pendingMarkersCount
+        let photos = summary.pendingPhotosCount
+        var counts: [String] = []
+        if markers > 0 { counts.append("\(markers) pending marker\(markers == 1 ? "" : "s")") }
+        if photos > 0 { counts.append("\(photos) pending photo\(photos == 1 ? "" : "s")") }
+        return counts.joined(separator: " and ")
+    }
+
+    private func loadSummary() async {
+        isLoadingSummary = true
+        defer { isLoadingSummary = false }
+        summary = try? await appState.container.authSession.getAccountDeletionSummary()
+        if summary?.totalPendingCount == 0 { deletePending = false }
+    }
+
+    private func deleteAccount() async {
+        defer { isDeleting = false }
+        errorMessage = nil
+        do {
+            let result = try await appState.container.authSession.deleteAccount(deletePendingSubmissions: deletePending)
+            guard result.deleted else {
+                errorMessage = "Your account wasn’t deleted. Please try again."
+                return
+            }
+            await appState.finishAccountDeletion()
+            dismiss()
+            appState.showToast("Account deleted")
+        } catch {
+            errorMessage = "Couldn’t delete your account. Please try again."
+            await loadSummary()
+        }
     }
 }

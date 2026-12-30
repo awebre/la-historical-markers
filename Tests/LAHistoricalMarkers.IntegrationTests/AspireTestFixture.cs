@@ -29,6 +29,7 @@ public sealed class AspireTestFixture : IAsyncLifetime
     public HttpClient ApiClient { get; private set; } = null!;
     public Uri ApiBaseUri { get; private set; } = null!;
     public string SqlConnectionString { get; private set; } = string.Empty;
+    public string BlobConnectionString { get; private set; } = string.Empty;
     public MockFcmServer MockFcm => mockFcm ?? throw new InvalidOperationException("MockFcm not started.");
     public bool IsAotMode { get; private set; }
 
@@ -65,6 +66,8 @@ public sealed class AspireTestFixture : IAsyncLifetime
         ApiClient = new HttpClient { BaseAddress = ApiBaseUri, Timeout = TimeSpan.FromSeconds(30) };
         SqlConnectionString = await app.GetConnectionStringAsync("LaHistoricalMarkers", startupCts.Token)
             ?? throw new InvalidOperationException("Unable to resolve test SQL connection string.");
+        BlobConnectionString = await app.GetConnectionStringAsync("blobs", startupCts.Token)
+            ?? throw new InvalidOperationException("Unable to resolve test blob connection string.");
 
         // Wait until /api responds 200 OK
         for (var i = 0; i < 40; i++)

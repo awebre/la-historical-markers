@@ -1,6 +1,8 @@
 package com.austinwebre.lahistoricalmarkers.network
 
 import com.austinwebre.lahistoricalmarkers.config.AppConfig
+import com.austinwebre.lahistoricalmarkers.model.AccountDeletionResponseDto
+import com.austinwebre.lahistoricalmarkers.model.AccountDeletionSummaryDto
 import com.austinwebre.lahistoricalmarkers.model.AnonymousPasskeyRegisterOptionsRequest
 import com.austinwebre.lahistoricalmarkers.model.AuthTokenResponse
 import com.austinwebre.lahistoricalmarkers.model.AuthUserDto
@@ -24,6 +26,7 @@ import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.parameter
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -295,6 +298,38 @@ class AuthApiClient internal constructor(
             throw ApiException(
                 response.status.value,
                 extractApiErrorMessage(response, "Failed to load current user"),
+            )
+        }
+        return response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun getAccountDeletionSummary(accessToken: String): AccountDeletionSummaryDto {
+        val response = client.get("$apiBaseUrl/auth/me/deletion-summary") {
+            bearerAuth(accessToken)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to load account deletion summary"),
+            )
+        }
+        return response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun deleteAccount(
+        accessToken: String,
+        deletePendingSubmissions: Boolean = false,
+    ): AccountDeletionResponseDto {
+        val response = client.delete("$apiBaseUrl/auth/me") {
+            bearerAuth(accessToken)
+            parameter("deletePendingSubmissions", deletePendingSubmissions)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to delete account"),
             )
         }
         return response.body()

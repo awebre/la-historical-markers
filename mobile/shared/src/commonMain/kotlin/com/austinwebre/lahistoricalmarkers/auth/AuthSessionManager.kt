@@ -1,5 +1,7 @@
 package com.austinwebre.lahistoricalmarkers.auth
 
+import com.austinwebre.lahistoricalmarkers.model.AccountDeletionResponseDto
+import com.austinwebre.lahistoricalmarkers.model.AccountDeletionSummaryDto
 import com.austinwebre.lahistoricalmarkers.model.AuthSessionSnapshot
 import com.austinwebre.lahistoricalmarkers.model.AuthTokenResponse
 import com.austinwebre.lahistoricalmarkers.model.AuthUserDto
@@ -141,10 +143,14 @@ class AuthSessionManager(
         forceRefresh: Boolean,
         failedAccessToken: String?,
     ): String = mutex.withLock {
+        getValidAccessTokenLocked(forceRefresh, failedAccessToken)
+    }
+
+    private suspend fun getValidAccessTokenLocked(forceRefresh: Boolean, failedAccessToken: String?): String {
         val existing = accessToken
         val hasValidCachedToken = existing != null && nowMs() + REFRESH_BUFFER_MS < accessTokenExpiresAtMs
         if (hasValidCachedToken && (!forceRefresh || (failedAccessToken != null && existing != failedAccessToken))) {
-            return@withLock existing
+            return existing
         }
 
         val storedRefreshToken = storage.read(KEY_REFRESH_TOKEN)?.takeIf { it.isNotBlank() }
@@ -162,7 +168,7 @@ class AuthSessionManager(
                 applyTokenResponseLocked(refreshed)
                 refreshed
             }
-            return@withLock response.accessToken
+            return response.accessToken
         } catch (ce: CancellationException) {
             throw ce
         } catch (apiEx: ApiException) {
@@ -335,6 +341,26 @@ class AuthSessionManager(
         }
         return user
     }
+
+    @Throws(Throwable::class)
+    suspend fun getAccountDeletionSummary(): AccountDeletionSummaryDto =
+        withValidToken { authApi.getAccountDeletionSummary(it) }
+
+    @Throws(Throwable::class)
+    suspend fun deleteAccount(deletePendingSubmissions: Boolean = false): AccountDeletionResponseDto =
+        mutex.withLock {
+            // Keep a 401 retry and local cleanup bound to the same account.
+            val token = getValidAccessTokenLocked(forceRefresh = false, failedAccessToken = null)
+            val response = try {
+                authApi.deleteAccount(token, deletePendingSubmissions)
+            } catch (e: ApiException) {
+                if (e.statusCode != HttpStatusCode.Unauthorized.value) throw e
+                val refreshed = getValidAccessTokenLocked(forceRefresh = true, failedAccessToken = token)
+                authApi.deleteAccount(refreshed, deletePendingSubmissions)
+            }
+            if (response.deleted) clearSessionLocked()
+            response
+        }
 
     @Throws(Throwable::class)
     suspend fun getPasskeys(): List<PasskeySummaryDto> =

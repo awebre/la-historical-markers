@@ -1,12 +1,14 @@
 package com.austinwebre.lahistoricalmarkers.auth
 
 import com.austinwebre.lahistoricalmarkers.config.AppConfig
+import com.austinwebre.lahistoricalmarkers.network.ApiException
 import com.austinwebre.lahistoricalmarkers.network.AuthApiClient
 import com.austinwebre.lahistoricalmarkers.storage.InMemorySecureTokenStorage
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
@@ -16,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -307,5 +310,103 @@ class AuthSessionManagerTest {
 
         assertEquals("rt-stepup-session", storage.read(AuthSessionManager.KEY_REFRESH_TOKEN))
         assertTrue(revokedTokenBody?.contains("rt-old-session") == true)
+    }
+
+    @Test
+    fun accountDeletionSummaryLoadsCountsWithRefreshedToken() = runTest {
+        val storage = InMemorySecureTokenStorage().apply {
+            write(AuthSessionManager.KEY_REFRESH_TOKEN, "rt")
+        }
+        val headers = headersOf(HttpHeaders.ContentType, "application/json")
+        val engine = MockEngine { request ->
+            if (request.url.encodedPath == "/api/auth/sessions/refresh") {
+                respond(tokenJson("access", "rotated"), headers = headers)
+            } else {
+                assertEquals(HttpMethod.Get, request.method)
+                assertEquals("/api/auth/me/deletion-summary", request.url.encodedPath)
+                assertEquals("Bearer access", request.headers[HttpHeaders.Authorization])
+                respond(
+                    """{"displayName":"Admin","pendingMarkersCount":2,"pendingPhotosCount":3,
+                        "approvedMarkersCount":4,"approvedPhotosCount":5,"isSoleActiveAdmin":true}""",
+                    headers = headers,
+                )
+            }
+        }
+
+        val summary = AuthSessionManager(AuthApiClient(config, engine), storage).getAccountDeletionSummary()
+        assertEquals("Admin", summary.displayName)
+        assertEquals(5, summary.totalPendingCount)
+        assertEquals(9, summary.totalApprovedCount)
+        assertTrue(summary.isSoleActiveAdmin)
+    }
+
+    @Test
+    fun deleteAccountRetriesUnauthorizedAndClearsSessionWithoutLogout() = runTest {
+        val storage = InMemorySecureTokenStorage().apply {
+            write(AuthSessionManager.KEY_REFRESH_TOKEN, "rt")
+        }
+        val headers = headersOf(HttpHeaders.ContentType, "application/json")
+        var refreshes = 0
+        val engine = MockEngine { request ->
+            if (request.url.encodedPath == "/api/auth/sessions/refresh") {
+                refreshes++
+                respond(tokenJson("access-$refreshes", "rotated-$refreshes"), headers = headers)
+            } else {
+                assertEquals(HttpMethod.Delete, request.method)
+                assertEquals("/api/auth/me", request.url.encodedPath)
+                assertEquals("true", request.url.parameters["deletePendingSubmissions"])
+                assertEquals("Bearer access-$refreshes", request.headers[HttpHeaders.Authorization])
+                if (refreshes == 1) {
+                    respond("", HttpStatusCode.Unauthorized)
+                } else {
+                    respond(
+                        """{"deleted":true,"deletedPendingMarkersCount":2,"deletedPendingPhotosCount":3,
+                            "anonymizedApprovedMarkersCount":4,"anonymizedApprovedPhotosCount":5}""",
+                        headers = headers,
+                    )
+                }
+            }
+        }
+
+        val session = AuthSessionManager(AuthApiClient(config, engine), storage)
+        val result = session.deleteAccount(deletePendingSubmissions = true)
+        assertTrue(result.deleted)
+        assertEquals(2, result.deletedPendingMarkersCount)
+        assertEquals(3, result.deletedPendingPhotosCount)
+        assertEquals(4, result.anonymizedApprovedMarkersCount)
+        assertEquals(5, result.anonymizedApprovedPhotosCount)
+        assertEquals(4, engine.requestHistory.size)
+        assertNull(storage.read(AuthSessionManager.KEY_REFRESH_TOKEN))
+        assertNull(storage.read(AuthSessionManager.KEY_CACHED_USER))
+        assertNull(session.currentSnapshot.user)
+        assertNull(session.currentSnapshot.accessToken)
+        assertFalse(session.currentSnapshot.isRestoring)
+    }
+
+    @Test
+    fun deleteAccountConflictPreservesSessionAndServerMessage() = runTest {
+        val storage = InMemorySecureTokenStorage().apply {
+            write(AuthSessionManager.KEY_REFRESH_TOKEN, "rt")
+        }
+        val headers = headersOf(HttpHeaders.ContentType, "application/json")
+        val engine = MockEngine { request ->
+            if (request.url.encodedPath == "/api/auth/sessions/refresh") {
+                respond(tokenJson("access", "rotated"), headers = headers)
+            } else {
+                assertEquals("false", request.url.parameters["deletePendingSubmissions"])
+                respond("""{"message":"Only active admin."}""", HttpStatusCode.Conflict, headers)
+            }
+        }
+
+        val session = AuthSessionManager(AuthApiClient(config, engine), storage)
+        session.restoreSession()
+        val before = session.currentSnapshot
+        val cachedUser = storage.read(AuthSessionManager.KEY_CACHED_USER)
+        val error = assertFailsWith<ApiException> { session.deleteAccount() }
+        assertEquals(409, error.statusCode)
+        assertEquals("Only active admin.", error.message)
+        assertEquals(before, session.currentSnapshot)
+        assertEquals("rotated", storage.read(AuthSessionManager.KEY_REFRESH_TOKEN))
+        assertEquals(cachedUser, storage.read(AuthSessionManager.KEY_CACHED_USER))
     }
 }

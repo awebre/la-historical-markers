@@ -88,6 +88,7 @@ public static class AuthFeatureRegistration
         var jwtTokenService = new JwtTokenService(jwtSettings);
         services.AddSingleton(jwtTokenService);
         services.AddScoped<SessionService>();
+        services.AddScoped<AccountDeletionService>();
         services.AddScoped<AuthChallengeService>();
         services.AddScoped<InviteService>();
         services.AddScoped<BootstrapInviteSeeder>();

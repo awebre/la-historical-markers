@@ -163,8 +163,7 @@ object PushNotificationManager {
             if (!token.isNullOrBlank() && snapshot.isSignedIn) {
                 runCatching { container.moderationApi.unregisterPushToken(token) }
             }
-            disableAndDeleteFcmToken(context)
-            prefs.clearRegistration()
+            clearLocalRegistration(container, context)
             return disabledToast
         }
     }
@@ -174,6 +173,10 @@ object PushNotificationManager {
         if (!token.isNullOrBlank()) {
             runCatching { container.moderationApi.unregisterPushToken(token) }
         }
+        clearLocalRegistration(container, context)
+    }
+
+    fun clearLocalRegistration(container: AppContainer, context: Context?) {
         if (context != null) {
             disableAndDeleteFcmToken(context)
         }

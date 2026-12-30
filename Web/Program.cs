@@ -100,6 +100,7 @@ app.Use((context, next) =>
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapWellKnownAuthEndpoints();
+app.MapGet("/delete-account", AccountDeletionPage.Render).AllowAnonymous();
 app.UseFastEndpoints(c =>
 {
     c.Binding.ReflectionCache.AddFromLAHistoricalMarkersWeb();

@@ -27,6 +27,28 @@ data class AuthTokenResponse(
 )
 
 @Serializable
+data class AccountDeletionSummaryDto(
+    val displayName: String = "",
+    val pendingMarkersCount: Int = 0,
+    val pendingPhotosCount: Int = 0,
+    val approvedMarkersCount: Int = 0,
+    val approvedPhotosCount: Int = 0,
+    val isSoleActiveAdmin: Boolean = false,
+) {
+    val totalPendingCount: Int get() = pendingMarkersCount + pendingPhotosCount
+    val totalApprovedCount: Int get() = approvedMarkersCount + approvedPhotosCount
+}
+
+@Serializable
+data class AccountDeletionResponseDto(
+    val deleted: Boolean = true,
+    val deletedPendingMarkersCount: Int = 0,
+    val deletedPendingPhotosCount: Int = 0,
+    val anonymizedApprovedMarkersCount: Int = 0,
+    val anonymizedApprovedPhotosCount: Int = 0,
+)
+
+@Serializable
 data class PasskeyOptionsResponse(
     val challengeId: String,
     val optionsJson: String,

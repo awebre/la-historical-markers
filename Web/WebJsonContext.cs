@@ -34,6 +34,10 @@ namespace LAHistoricalMarkers.Web;
 [JsonSerializable(typeof(PendingPhotoDto))]
 [JsonSerializable(typeof(List<PendingPhotoDto>))]
 [JsonSerializable(typeof(AuthError))]
+[JsonSerializable(typeof(AccountDeletionSummaryDto))]
+[JsonSerializable(typeof(DeleteAccountRequest))]
+[JsonSerializable(typeof(AccountDeletionResponseDto))]
+[JsonSerializable(typeof(AccountDeletionConflict))]
 [JsonSerializable(typeof(AppleAssociation))]
 [JsonSerializable(typeof(AssetLink[]))]
 #if DEBUG

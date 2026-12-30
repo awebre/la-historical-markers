@@ -1,6 +1,7 @@
 import Foundation
 import MapKit
 import SwiftUI
+import UserNotifications
 import Shared
 
 enum AppTab: Hashable {
@@ -251,6 +252,34 @@ final class AppState: ObservableObject {
         try? await container.authSession.dismissSubmissionOutcome(outcomeId: id)
     }
 
+    func finishAccountDeletion() async {
+        authSession = container.authSession.currentSnapshot
+        requestedModerationTab = nil
+        adminDestination = nil
+        openMyMarkersAuthoredTrigger = 0
+        let repository = container.savedMarkersRepository
+        repository.clearAuthoredApprovalStatus()
+        authoredApprovalStatus = [:]
+        submissionOutcomes = []
+        for marker in savedMarkers {
+            let remaining = marker.categories.filter { $0.type != SavedMarkerCategory.companion.TYPE_AUTHORED }
+            guard remaining.count != marker.categories.count else { continue }
+            if remaining.isEmpty {
+                repository.removeMarker(markerId: marker.id)
+            } else {
+                repository.updateMarker(marker: SavedMarker(
+                    id: marker.id, name: marker.name, type: marker.type,
+                    latitude: marker.latitude, longitude: marker.longitude, categories: remaining
+                ))
+            }
+        }
+        refreshSavedMarkers()
+        let notifications = UNUserNotificationCenter.current()
+        notifications.removeAllDeliveredNotifications()
+        try? await notifications.setBadgeCount(0)
+        await PushNotificationManager.shared.clearLocalRegistration(for: self)
+    }
+
     func syncAuthoredMarkers() async {
         guard authSession.isSignedIn else {
             container.savedMarkersRepository.clearAuthoredApprovalStatus()
@@ -258,7 +287,9 @@ final class AppState: ObservableObject {
             submissionOutcomes = []
             return
         }
+        let userId = authSession.user?.id
         if let response = try? await container.authSession.getAuthoredSubmissions() {
+            guard container.authSession.currentSnapshot.user?.id == userId else { return }
             container.savedMarkersRepository.syncAuthoredSubmissions(response: response)
             refreshSavedMarkers()
             var map: [Int32: Bool] = [:]
@@ -272,6 +303,7 @@ final class AppState: ObservableObject {
         guard let serverMarkers = try? await container.authSession.getAuthoredMarkers() else {
             return
         }
+        guard container.authSession.currentSnapshot.user?.id == userId else { return }
         container.savedMarkersRepository.syncAuthoredMarkers(serverAuthored: serverMarkers)
         refreshSavedMarkers()
         var map: [Int32: Bool] = [:]

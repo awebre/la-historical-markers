@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,6 +44,9 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -69,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
@@ -93,6 +98,9 @@ import com.austinwebre.lahistoricalmarkers.android.notifications.PushNotificatio
 import com.austinwebre.lahistoricalmarkers.android.theme.lahmPalette
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
 import com.austinwebre.lahistoricalmarkers.model.AuthUserDto
+import com.austinwebre.lahistoricalmarkers.model.AccountDeletionSummaryDto
+import com.austinwebre.lahistoricalmarkers.network.ApiException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -199,7 +207,22 @@ fun SettingScreen(
                     }
                 }
 
+                var showDeleteDialog by remember(signedInUser.id) { mutableStateOf(false) }
+                if (showDeleteDialog) {
+                    DeleteAccountDialog(
+                        container = container,
+                        onDismiss = { showDeleteDialog = false },
+                        onDeleted = {
+                            PushNotificationManager.clearLocalRegistration(container, context)
+                            container.savedMarkersRepository.clearAuthoredApprovalStatus()
+                            showDeleteDialog = false
+                            toastMessage = "Account deleted"
+                        },
+                    )
+                }
+
                 SignedInAccountCard(
+                    onDeleteAccount = { showDeleteDialog = true },
                     user = signedInUser,
                     isSigningOut = isSigningOut,
                     isSavingDisplayName = isSavingDisplayName,
@@ -501,6 +524,7 @@ private fun SignedInAccountCard(
     onEditDisplayName: () -> Unit,
     onOpenDashboard: () -> Unit,
     onManagePasskeys: () -> Unit,
+    onDeleteAccount: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     val palette = lahmPalette
@@ -622,6 +646,13 @@ private fun SignedInAccountCard(
                 onClick = onSignOut,
                 modifier = Modifier.testTag(TestIds.AUTH_SIGN_OUT_BUTTON),
             )
+            TextButton(
+                onClick = onDeleteAccount,
+                enabled = !isSigningOut && !isSavingDisplayName,
+                modifier = Modifier.padding(start = 44.dp).testTag(TestIds.SETTINGS_DELETE_ACCOUNT_BUTTON),
+            ) {
+                Text("Delete Account", color = palette.alert, fontSize = 14.sp)
+            }
         }
     }
 }
@@ -947,6 +978,112 @@ private fun FeedbackDialog(
                             .fillMaxWidth()
                             .testTag(TestIds.FEEDBACK_SUBMIT_BUTTON),
                     )
+                }
+            }
+        }
+    }
+}
+
+private fun AccountDeletionSummaryDto.pendingDescription(): String = buildList {
+    if (pendingMarkersCount > 0) add(if (pendingMarkersCount == 1) "1 pending marker" else "$pendingMarkersCount pending markers")
+    if (pendingPhotosCount > 0) add(if (pendingPhotosCount == 1) "1 pending photo" else "$pendingPhotosCount pending photos")
+}.joinToString(" and ")
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun DeleteAccountDialog(container: AppContainer, onDismiss: () -> Unit, onDeleted: () -> Unit) {
+    val palette = lahmPalette
+    val scope = rememberCoroutineScope()
+    var summary by remember { mutableStateOf<AccountDeletionSummaryDto?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var deleting by remember { mutableStateOf(false) }
+    var deletePending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val soleAdmin = summary?.isSoleActiveAdmin == true
+    val adminWarning = "You are the only active administrator. Promote another admin before deleting your account."
+
+    LaunchedEffect(container) {
+        summary = try {
+            container.authSession.getAccountDeletionSummary()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        loading = false
+    }
+
+    Dialog(
+        onDismissRequest = { if (!deleting) onDismiss() },
+        properties = DialogProperties(dismissOnBackPress = !deleting, dismissOnClickOutside = !deleting),
+    ) {
+        Surface(shape = RoundedCornerShape(20.dp), color = palette.surface, contentColor = palette.textPrimary) {
+            Column(
+                modifier = Modifier.semantics { testTagsAsResourceId = true }
+                    .verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Delete Account", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("This cannot be undone.", color = palette.alert, fontWeight = FontWeight.SemiBold)
+                Text("Your account, passkey credentials, display name, push notification tokens, private Authored tracking and review notices will be deleted immediately.")
+                Text("Your approved markers and photos will stay in the public Louisiana Historical Markers archive, but will no longer be linked to your account.")
+                if (loading) {
+                    CircularProgressIndicator(Modifier.size(24.dp), color = palette.primary)
+                } else if (summary == null) {
+                    Text("Couldn’t load pending counts. You can still continue or cancel and try again.", color = palette.textSecondary)
+                }
+                if (soleAdmin) {
+                    Text(
+                        adminWarning,
+                        modifier = Modifier.background(palette.alert.copy(alpha = 0.1f), RoundedCornerShape(8.dp)).padding(12.dp),
+                        color = palette.alert,
+                    )
+                }
+                if (!loading && (summary?.totalPendingCount != 0)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().testTag(TestIds.DELETE_ACCOUNT_PENDING_TOGGLE)
+                            .toggleable(deletePending, enabled = !deleting, role = Role.Checkbox) { deletePending = it },
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Checkbox(checked = deletePending, onCheckedChange = null, enabled = !deleting)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Also delete my pending submissions", fontWeight = FontWeight.SemiBold)
+                            summary?.let { Text(it.pendingDescription()) }
+                            Text("Off keeps pending submissions in the moderation queue anonymously. On permanently deletes them.", color = palette.textSecondary)
+                        }
+                    }
+                }
+                error?.let { Text(it, color = palette.alert) }
+                Button(
+                    modifier = Modifier.fillMaxWidth().testTag(TestIds.DELETE_ACCOUNT_CONFIRM_BUTTON),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.alert, contentColor = Color.White),
+                    enabled = !deleting && !loading && !soleAdmin && error != adminWarning,
+                    onClick = {
+                        deleting = true
+                        error = null
+                        scope.launch {
+                            val deleted = try {
+                                container.authSession.deleteAccount(deletePending).deleted
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                if (e is ApiException && e.statusCode == 409) error = adminWarning
+                                false
+                            }
+                            if (deleted) {
+                                onDeleted()
+                            } else {
+                                deleting = false
+                                if (error == null) error = "Couldn’t delete your account. Please try again."
+                            }
+                        }
+                    },
+                ) {
+                    if (deleting) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else Text("Delete Account")
+                }
+                TextButton(onClick = onDismiss, enabled = !deleting, modifier = Modifier.fillMaxWidth()) {
+                    Text("Cancel", color = palette.primary)
                 }
             }
         }

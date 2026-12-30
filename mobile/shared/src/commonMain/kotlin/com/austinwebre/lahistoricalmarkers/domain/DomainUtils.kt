@@ -322,6 +322,9 @@ object TestIds {
     const val SAVED_DONE_BUTTON = "saved_done_button"
 
     // Settings
+    const val SETTINGS_DELETE_ACCOUNT_BUTTON = "settings_delete_account_button"
+    const val DELETE_ACCOUNT_PENDING_TOGGLE = "delete_account_pending_toggle"
+    const val DELETE_ACCOUNT_CONFIRM_BUTTON = "delete_account_confirm_button"
     const val SETTINGS_FEEDBACK_ROW = "settings_feedback_row"
     const val LINK_WEBSITE = "link_website"
     const val LINK_GITHUB = "link_github"

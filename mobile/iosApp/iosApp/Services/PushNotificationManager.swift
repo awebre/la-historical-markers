@@ -228,18 +228,22 @@ final class PushNotificationManager: ObservableObject {
         if let tokenToRemove, !tokenToRemove.isEmpty {
             try? await appState.container.moderationApi.unregisterPushToken(deviceToken: tokenToRemove)
         }
-        if isFirebaseAvailable {
-            Messaging.messaging().isAutoInitEnabled = false
-            try? await Messaging.messaging().deleteToken()
-        }
+        await clearLocalRegistration(for: appState)
+    }
+
+    func clearLocalRegistration(for appState: AppState) async {
+        pendingTapPayload = nil
         latestToken = nil
         appState.container.pushPreferencesRepository.clearRegistration()
         isEnabled = false
         submissionUpdatesEnabled = false
+        if isFirebaseAvailable {
+            Messaging.messaging().isAutoInitEnabled = false
+            try? await Messaging.messaging().deleteToken()
+        }
     }
 
     func handleRefreshedToken(_ token: String) async {
-        latestToken = token
         guard let appState else { return }
         guard isAnyEnabled(for: appState) else { return }
         _ = await registerTokenWithBackend(token, appState: appState)
@@ -321,6 +325,7 @@ final class PushNotificationManager: ObservableObject {
 
     @discardableResult
     private func registerTokenWithBackend(_ token: String, appState: AppState) async -> Bool {
+        guard appState.authSession.isSignedIn, isAnyEnabled(for: appState) else { return false }
         latestToken = token
         let user = appState.authSession.user
         let isModerator = appState.authSession.isSignedIn && (user?.isModerator == true || user?.isAdmin == true)
@@ -336,6 +341,7 @@ final class PushNotificationManager: ObservableObject {
         )
         do {
             _ = try await appState.container.moderationApi.registerPushToken(request: request)
+            guard latestToken == token else { return false }
             appState.container.pushPreferencesRepository.setLastRegisteredToken(token: token)
             return true
         } catch {
