@@ -4,10 +4,10 @@ Tracking the setup of **LA Historical Markers** (`com.austinwebre.lahistoricalma
 
 ## Current Status
 
-- **Current step:** Ready to resume **Data safety** once **Delete My Account** (in-app + `https://api.lahistoricalmarkers.com/delete-account` + privacy policy `#account-deletion`) is deployed to Azure and mobile builds.
+- **Current step:** **10/11 Play Console setup items complete** (Data safety saved with live `https://api.lahistoricalmarkers.com/delete-account` URL; store listing assets & copy drafted). Next: upload the first signed `.aab` (`android-release-2.0-56`) manually to **Internal testing** and grab Play's **App Signing SHA-256**.
 - **Package Name:** `com.austinwebre.lahistoricalmarkers.v2`
 - **Privacy Policy URL:** `https://lahistoricalmarkers.com/privacy-policy/`
-- **Latest Signed `.aab` Artifact:** `android-release-2.0-55` from [run #52814631648](https://github.com/awebre/la-historical-markers/actions/runs/52814631648) (`gh run download 52814631648 --repo awebre/la-historical-markers -n android-release-2.0-55`) *(re-download newer build after Delete Account ships)*
+- **Latest Signed `.aab` Artifact:** `android-release-2.0-56` from [run #52826563151](https://github.com/awebre/la-historical-markers/actions/runs/52826563151) (downloaded locally to `.e2e-artifacts/play-upload/android-release-2.0-56/`)
 
 ---
 
@@ -21,6 +21,8 @@ Tracking the setup of **LA Historical Markers** (`com.austinwebre.lahistoricalma
 - [x] **Content ratings (IARC):** Reference/Educational, no violence/chat/live location sharing
 - [x] **Target audience:** 13+ / 18+ (under 13 unchecked; does not appeal to children)
 - [x] **Declarations:** News (No), Government (No), Financial (None), Health (None), Advertising ID (No)
+- [x] **Data safety:** Completed with live Delete Account URL (`https://api.lahistoricalmarkers.com/delete-account`)
+- [x] **Main store listing assets & copy:** Generated (`store-assets/google-play/`, `store-assets/store-copy.md`) and uploaded as draft in Play Console *(confirm remaining 1/11 checklist item on Store Listing / tags)*
 
 ---
 
@@ -68,10 +70,11 @@ Tracking the setup of **LA Historical Markers** (`com.austinwebre.lahistoricalma
 - [ ] Verify Android Passkey signup/sign-in and `/invite` App Links on a Play-installed build.
 
 ### 4. Main Store Listing & Graphics
-- [ ] Short description (≤80 chars) & full description
-- [ ] App icon (512×512 PNG)
-- [ ] Feature graphic (1024×500 PNG)
-- [ ] Phone screenshots (at least 2; ideally 4–6 showing Explore map, Search, Marker Detail, Offline Favorites, Submit)
+- [x] Short description (≤80 chars) & full description (`store-assets/store-copy.md`)
+- [x] App icon (512×512 PNG — `store-assets/google-play/app-icon-512.png`)
+- [x] Feature graphic (1024×500 PNG — `store-assets/google-play/feature-graphic-1024x500.png`)
+- [x] Phone screenshots (`store-assets/google-play/01-explore.png` – `05-contribute.png`)
+- [ ] Confirm tags (`Travel guide`, `Maps & navigation`) and mark the final 11/11 Dashboard store listing item complete
 
 ### 5. Automate GitHub Actions Play Uploads (Optional, After Step 2)
 - [ ] Create a Google Cloud / Play Console service account with **Release to testing tracks** (or **Release manager**) permission on `com.austinwebre.lahistoricalmarkers.v2`.
