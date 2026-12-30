@@ -141,7 +141,9 @@ class MainActivity : ComponentActivity() {
             ),
         )
 
-        appContainer = (application as LahmApplication).appContainer
+        val lahmApp = application as LahmApplication
+        lahmApp.applyDebugEndpointOverrides(intent)
+        appContainer = lahmApp.appContainer
 
         intent?.dataString?.let { pendingDeepLink.value = it }
         PushNotificationManager.extractPushRoute(intent)?.let { pendingPushRoute.value = it }

@@ -32,6 +32,7 @@ public sealed class FcmPushService : IDisposable
     private readonly HttpClient httpClient;
     private readonly ILogger<FcmPushService> logger;
     private readonly FcmServiceAccountCredentials? credentials;
+    private readonly string fcmBaseUrl;
     private readonly SemaphoreSlim tokenLock = new(1, 1);
 
     private string? cachedAccessToken;
@@ -47,6 +48,9 @@ public sealed class FcmPushService : IDisposable
         this.httpClient = httpClient;
         this.logger = logger;
         credentials = TryParseCredentials(settings.ServiceAccountJson, logger);
+        fcmBaseUrl = string.IsNullOrWhiteSpace(settings.EndpointBaseUrl)
+            ? "https://fcm.googleapis.com"
+            : settings.EndpointBaseUrl.Trim().TrimEnd('/');
     }
 
     public async Task<FcmDeliveryStatus> SendToTokenAsync(
@@ -70,7 +74,7 @@ public sealed class FcmPushService : IDisposable
             return FcmDeliveryStatus.Failed;
         }
 
-        var endpoint = $"https://fcm.googleapis.com/v1/projects/{Uri.EscapeDataString(credentials.ProjectId)}/messages:send";
+        var endpoint = $"{fcmBaseUrl}/v1/projects/{Uri.EscapeDataString(credentials.ProjectId)}/messages:send";
         var payload = new FcmSendRequest
         {
             Message = new FcmMessagePayload

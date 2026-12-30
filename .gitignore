@@ -380,3 +380,4 @@ e2e/.e2e/
 # Firebase client config (injected via GitHub Secrets in CI)
 mobile/iosApp/iosApp/GoogleService-Info.plist
 mobile/androidApp/google-services.json
+.e2e-artifacts/

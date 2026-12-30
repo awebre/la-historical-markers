@@ -21,6 +21,21 @@ export async function ensureApiHealthy(): Promise<void> {
   }
 }
 
+/**
+ * Resets the local/Testing SQL database back to the canonical 5 seeded markers + local-test-otp
+ * in ~150ms via the DEBUG-only POST /api/dev/reset endpoint (no-ops cleanly if unavailable).
+ */
+export async function resetLocalDatabase(): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/api/dev/reset`, { method: 'POST' });
+  if (res.status === 204 || res.ok) {
+    return true;
+  }
+  if (res.status === 404) {
+    return false;
+  }
+  throw new Error(`POST /api/dev/reset failed with HTTP ${res.status}`);
+}
+
 export async function getMarkerById(id: number): Promise<MarkerDto> {
   const res = await fetch(`${API_BASE}/api/markers/${id}`);
   if (!res.ok) {

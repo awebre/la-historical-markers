@@ -91,9 +91,24 @@ final class AppState: ObservableObject {
 
     init() {
         let info = Bundle.main.infoDictionary ?? [:]
+        var resolvedApiUrl = (info["API_URL"] as? String) ?? "http://localhost:5295"
+        var resolvedPhotosUrl = (info["PHOTOS_URL"] as? String) ?? "http://localhost:10000/devstoreaccount1/marker-photos"
+        #if DEBUG
+        let env = ProcessInfo.processInfo.environment
+        if let overrideApi = env["LAHM_API_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines), !overrideApi.isEmpty {
+            resolvedApiUrl = overrideApi
+        } else if let defaultApi = UserDefaults.standard.string(forKey: "LAHM_API_URL")?.trimmingCharacters(in: .whitespacesAndNewlines), !defaultApi.isEmpty {
+            resolvedApiUrl = defaultApi
+        }
+        if let overridePhotos = env["LAHM_PHOTOS_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines), !overridePhotos.isEmpty {
+            resolvedPhotosUrl = overridePhotos
+        } else if let defaultPhotos = UserDefaults.standard.string(forKey: "LAHM_PHOTOS_URL")?.trimmingCharacters(in: .whitespacesAndNewlines), !defaultPhotos.isEmpty {
+            resolvedPhotosUrl = defaultPhotos
+        }
+        #endif
         let config = AppConfig(
-            apiUrl: (info["API_URL"] as? String) ?? "http://localhost:5295",
-            photosUrl: (info["PHOTOS_URL"] as? String) ?? "http://localhost:10000/devstoreaccount1/marker-photos",
+            apiUrl: resolvedApiUrl,
+            photosUrl: resolvedPhotosUrl,
             websiteUrl: (info["WEBSITE_URL"] as? String) ?? "https://lahistoricalmarkers.com",
             privacyPolicyUrl: (info["PRIVACY_POLICY_URL"] as? String) ?? "https://lahistoricalmarkers.com/privacy-policy/",
             githubUrl: (info["GITHUB_URL"] as? String) ?? "https://github.com/awebre/la-historical-markers",

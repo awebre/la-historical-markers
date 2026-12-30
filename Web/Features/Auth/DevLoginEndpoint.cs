@@ -40,7 +40,7 @@ public sealed class DevLoginEndpoint : Endpoint<DevLoginRequest, AuthTokenRespon
 
     public override async Task HandleAsync(DevLoginRequest req, CancellationToken ct)
     {
-        if (!environment.IsEnvironment("local"))
+        if (!environment.IsEnvironment("local") && !environment.IsEnvironment("Testing"))
         {
             await Send.NotFoundAsync(ct);
             return;

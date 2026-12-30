@@ -4,11 +4,12 @@ import { acp, claudeCode } from '@e2e-dev/acp';
 
 const IOS_BUNDLE_ID = 'com.austinwebre.lahistoricalmarkers';
 const ANDROID_PACKAGE_ID = 'com.austinwebre.lahistoricalmarkers.v2';
+const WORKERS = Number(process.env.E2E_WORKERS ?? '1') || 1;
 
 export default defineConfig({
   projectId: 'la-historical-markers-mobile',
   tests: 'tests/**/*.e2e.ts',
-  workers: 1,
+  workers: WORKERS,
   launchTimeout: 180_000,
   timeout: 180_000,
   actionTimeout: 30_000,
@@ -23,7 +24,9 @@ export default defineConfig({
       }),
       app: {
         bundleId: IOS_BUNDLE_ID,
-        appPath: '../mobile/iosApp/build/Build/Products/Debug-iphonesimulator/LAHistoricalMarkers.app',
+        appPath:
+          process.env.IOS_APP_PATH ??
+          '../mobile/iosApp/build/Build/Products/Debug-iphonesimulator/LAHistoricalMarkers.app',
         permissions: {
           location: 'grant',
           photos: 'grant',
@@ -38,7 +41,9 @@ export default defineConfig({
       }),
       app: {
         bundleId: ANDROID_PACKAGE_ID,
-        appPath: '../mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk',
+        appPath:
+          process.env.ANDROID_APK_PATH ??
+          '../mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk',
         permissions: {
           location: 'grant',
           camera: 'grant',

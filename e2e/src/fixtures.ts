@@ -136,6 +136,67 @@ async function setSimulatedLocation(
   await device.setLocation(coords);
 }
 
+const IOS_BUNDLE_ID = 'com.austinwebre.lahistoricalmarkers';
+const ANDROID_PACKAGE_ID = 'com.austinwebre.lahistoricalmarkers.v2';
+const ANDROID_MAIN_ACTIVITY = `${ANDROID_PACKAGE_ID}/com.austinwebre.lahistoricalmarkers.android.MainActivity`;
+
+/**
+ * Applies dynamic isolated-Aspire API_URL / PHOTOS_URL overrides to the Debug mobile app
+ * when running against non-default ports (Option B).
+ */
+function applyDynamicEndpointOverrides(device: Device): boolean {
+  const apiUrl = process.env.API_URL?.trim();
+  const photosUrl = process.env.PHOTOS_URL?.trim();
+  const hasCustomApi = Boolean(apiUrl && apiUrl !== 'http://localhost:5295');
+  const hasCustomPhotos = Boolean(
+    photosUrl && photosUrl !== 'http://localhost:10000/devstoreaccount1/marker-photos',
+  );
+  if (!hasCustomApi && !hasCustomPhotos) {
+    return false;
+  }
+
+  const deviceId = device.unstable_raw.deviceId;
+  if (device.unstable_raw.platform === 'ios') {
+    if (apiUrl) {
+      execFileSync('xcrun', [
+        'simctl',
+        'spawn',
+        deviceId,
+        'defaults',
+        'write',
+        IOS_BUNDLE_ID,
+        'LAHM_API_URL',
+        '-string',
+        apiUrl,
+      ]);
+    }
+    if (photosUrl) {
+      execFileSync('xcrun', [
+        'simctl',
+        'spawn',
+        deviceId,
+        'defaults',
+        'write',
+        IOS_BUNDLE_ID,
+        'LAHM_PHOTOS_URL',
+        '-string',
+        photosUrl,
+      ]);
+    }
+    return false;
+  }
+
+  const args = ['-s', deviceId, 'shell', 'am', 'start', '-S', '-n', ANDROID_MAIN_ACTIVITY];
+  if (apiUrl) {
+    args.push('-e', 'LAHM_API_URL', apiUrl);
+  }
+  if (photosUrl) {
+    args.push('-e', 'LAHM_PHOTOS_URL', photosUrl);
+  }
+  execFileSync('adb', args);
+  return true;
+}
+
 export async function setupDeviceInBatonRouge({
   device,
   app,
@@ -148,8 +209,21 @@ export async function setupDeviceInBatonRouge({
 
   if (clearState) {
     await app.clearState();
+    const relaunchedAndroid = applyDynamicEndpointOverrides(device);
+    if (!relaunchedAndroid && device.unstable_raw.platform === 'ios' && (process.env.API_URL || process.env.PHOTOS_URL)) {
+      // Terminate & reopen so UserDefaults endpoint overrides are read at AppState.init()
+      try {
+        execFileSync('xcrun', ['simctl', 'terminate', device.unstable_raw.deviceId, IOS_BUNDLE_ID]);
+      } catch {
+        // App may already be terminated.
+      }
+      await app.open();
+    }
   } else {
-    await app.open();
+    const relaunchedAndroid = applyDynamicEndpointOverrides(device);
+    if (!relaunchedAndroid) {
+      await app.open();
+    }
   }
 
   // Dismiss any leftover iOS system confirmation alert (e.g. "Open in LAHM?" from a deep link).
@@ -166,7 +240,9 @@ export async function setupDeviceInBatonRouge({
   await setSimulatedLocation(device, BATON_ROUGE_COORDS);
 
   if (acceptTerms) {
-    await acceptTermsIfVisible(screen);
+    // Only wait the full 8s when state was cleared; otherwise use a fast 1.5s probe
+    // so specs with already-accepted terms don't burn 8s waiting for a hidden modal.
+    await acceptTermsIfVisible(screen, clearState ? 8_000 : 1_500);
   }
 }
 
