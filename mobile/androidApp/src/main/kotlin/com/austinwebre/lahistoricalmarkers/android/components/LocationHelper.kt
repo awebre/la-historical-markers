@@ -40,6 +40,7 @@ fun hasLocationPermission(context: Context): Boolean {
 @SuppressLint("MissingPermission")
 fun fetchCurrentLocation(
     context: Context,
+    forceFresh: Boolean = false,
     onLocation: (UserLocationDto) -> Unit,
 ) {
     if (!hasLocationPermission(context)) return
@@ -68,6 +69,11 @@ fun fetchCurrentLocation(
                     }
                 }
         }
+    }
+
+    if (forceFresh) {
+        requestFreshFix()
+        return
     }
 
     // Use a recent cached fix (< 2 min old) immediately so recentering never stalls indoors.

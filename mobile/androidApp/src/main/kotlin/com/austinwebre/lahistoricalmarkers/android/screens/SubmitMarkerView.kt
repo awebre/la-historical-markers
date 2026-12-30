@@ -300,6 +300,7 @@ fun SubmitMarkerView(
         isEditingLocationFromReview = editingFromReview
         step = next
         if (next == SubmitStep.MANUAL_LOCATION) {
+            locationRequestSeq++
             val effective = location ?: initialUserLocation ?: Locations.center
             if (location == null) {
                 onLocationChange(effective, false, null)
@@ -324,7 +325,7 @@ fun SubmitMarkerView(
         if (hasLocationPermission(context)) {
             permissionGranted = true
             val seq = ++locationRequestSeq
-            fetchCurrentLocation(context) { loc ->
+            fetchCurrentLocation(context, forceFresh = explicit) { loc ->
                 if (seq == locationRequestSeq) {
                     val allowed = explicit || (useDeviceLocation && draftId == null && step != SubmitStep.REVIEW)
                     if (allowed) {

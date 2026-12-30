@@ -1584,6 +1584,7 @@ struct SubmitMarkerView: View {
             step = next
         }
         if next == .manualLocation {
+            locationRequestToken = UUID()
             let effective = location ?? locationManager.currentLocation ?? Locations.shared.center
             if location == nil {
                 location = effective
@@ -1601,7 +1602,7 @@ struct SubmitMarkerView: View {
     private func requestDeviceLocation(focusAfterFetch: Bool, explicit: Bool = false) {
         let token = UUID()
         locationRequestToken = token
-        locationManager.requestOneShotLocation { loc in
+        locationManager.requestOneShotLocation(forceFresh: explicit) { loc in
             guard locationRequestToken == token else { return }
             if !explicit {
                 guard useDeviceLocation,

@@ -29,7 +29,7 @@ final class LocationManager: NSObject, ObservableObject {
         }
     }
 
-    func requestOneShotLocation(completion: ((UserLocationDto) -> Void)? = nil) {
+    func requestOneShotLocation(forceFresh: Bool = false, completion: ((UserLocationDto) -> Void)? = nil) {
         if let completion {
             oneShotCallbacks.append(completion)
         }
@@ -37,7 +37,7 @@ final class LocationManager: NSObject, ObservableObject {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways:
-            if let existing = manager.location {
+            if !forceFresh, let existing = manager.location {
                 let dto = UserLocationDto(
                     latitude: existing.coordinate.latitude,
                     longitude: existing.coordinate.longitude
@@ -109,8 +109,17 @@ extension LocationManager: CLLocationManagerDelegate {
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        let fallback = manager.location.map {
+            UserLocationDto(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude)
+        }
         Task { @MainActor [weak self] in
-            self?.oneShotCallbacks.removeAll()
+            guard let self else { return }
+            if let fallback, !self.oneShotCallbacks.isEmpty {
+                self.currentLocation = fallback
+                self.flushOneShotCallbacks(with: fallback)
+            } else {
+                self.oneShotCallbacks.removeAll()
+            }
         }
     }
 }
