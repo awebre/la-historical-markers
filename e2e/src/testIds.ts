@@ -89,6 +89,7 @@ export const TestIds = {
   AUTH_USERNAME_INPUT: 'auth_username_input',
   AUTH_DISPLAY_NAME_INPUT: 'auth_display_name_input',
   AUTH_CREATE_PASSKEY_BUTTON: 'auth_create_passkey_button',
+  AUTH_CREATE_ANONYMOUS_BUTTON: 'auth_create_anonymous_button',
   AUTH_DEV_LOGIN_BUTTON: 'auth_dev_login_button',
   AUTH_SIGN_OUT_BUTTON: 'auth_sign_out_button',
 
@@ -106,4 +107,5 @@ export const TestIds = {
   DUPLICATE_MERGE_BUTTON: 'duplicate_merge_button',
   DUPLICATE_NOT_DUPLICATES_BUTTON: 'duplicate_not_duplicates_button',
   MERGE_MARKERS_SUBMIT_BUTTON: 'merge_markers_submit_button',
+  MODERATION_NOTIFICATIONS_SWITCH: 'moderation_notifications_switch',
 } as const;

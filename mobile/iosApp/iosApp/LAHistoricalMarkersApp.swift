@@ -3,6 +3,7 @@ import Shared
 
 @main
 struct LAHistoricalMarkersApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var appState = AppState()
     @StateObject private var locationManager = LocationManager()
 
@@ -98,6 +99,7 @@ private struct MainShellView: View {
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .onAppear {
+            PushNotificationManager.shared.attach(appState: appState)
             syncPresentedCover()
             syncPresentedAuthSheet()
         }

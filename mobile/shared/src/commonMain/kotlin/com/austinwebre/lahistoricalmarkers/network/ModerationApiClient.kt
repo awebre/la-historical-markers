@@ -12,6 +12,8 @@ import com.austinwebre.lahistoricalmarkers.model.MarkerDuplicateCheckRequestDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerDuplicateCheckResponseDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerReportDto
 import com.austinwebre.lahistoricalmarkers.model.MergeMarkersRequestDto
+import com.austinwebre.lahistoricalmarkers.model.PushTokenStatusDto
+import com.austinwebre.lahistoricalmarkers.model.RegisterPushTokenRequestDto
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
@@ -311,6 +313,55 @@ class ModerationApiClient internal constructor(
         }
         response.body()
     }
+
+    @Throws(Throwable::class)
+    suspend fun registerPushToken(
+        request: RegisterPushTokenRequestDto,
+    ): PushTokenStatusDto = withAuthenticatedRequest { token ->
+        val response = client.put("$apiBaseUrl/moderation/push-tokens") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to register push notifications"),
+            )
+        }
+        response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun getPushTokenStatus(deviceToken: String): PushTokenStatusDto =
+        withAuthenticatedRequest { token ->
+            val response = client.get("$apiBaseUrl/moderation/push-tokens/status") {
+                bearerAuth(token)
+                parameter("token", deviceToken)
+            }
+            if (!response.status.isSuccess()) {
+                throw ApiException(
+                    response.status.value,
+                    extractApiErrorMessage(response, "Failed to check push notification status"),
+                )
+            }
+            response.body()
+        }
+
+    @Throws(Throwable::class)
+    suspend fun unregisterPushToken(deviceToken: String) =
+        withAuthenticatedRequest { token ->
+            val response = client.delete("$apiBaseUrl/moderation/push-tokens") {
+                bearerAuth(token)
+                parameter("token", deviceToken)
+            }
+            if (!response.status.isSuccess()) {
+                throw ApiException(
+                    response.status.value,
+                    extractApiErrorMessage(response, "Failed to unregister push notifications"),
+                )
+            }
+        }
 
     fun close() {
         if (ownsClient) {

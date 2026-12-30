@@ -646,6 +646,36 @@ public class DapperUserStore : BaseSqlService, IUserStore<AppUser>, IUserPasskey
                         new { UserId = user.Id, Role = invite.TargetRole, cancellationToken }, transaction);
                 }
             }
+            else if (string.Equals(challenge.Purpose, AuthChallengeService.PurposeRegisterAnonymous, StringComparison.Ordinal))
+            {
+                var userId = challenge.UserId ?? Guid.NewGuid();
+                var userName = (challenge.UserName ?? $"explorer-{userId:N}"[..17]).Trim();
+                var displayName = string.IsNullOrWhiteSpace(challenge.DisplayName) ? "LAHM Explorer" : challenge.DisplayName.Trim();
+
+                user = new AppUser
+                {
+                    Id = userId,
+                    UserName = userName,
+                    DisplayName = displayName,
+                    SecurityStamp = Guid.NewGuid().ToString("N"),
+                    IsActive = true,
+                    CreatedAt = DateTimeOffset.UtcNow
+                };
+
+                try
+                {
+                    await connection.ExecuteAsync(
+                        @"
+                            INSERT INTO [dbo].[Users] ([Id], [UserName], [DisplayName], [SecurityStamp], [IsActive], [CreatedAt])
+                            VALUES (@Id, @UserName, @DisplayName, @SecurityStamp, @IsActive, @CreatedAt)",
+                        new { user.Id, user.UserName, user.DisplayName, user.SecurityStamp, user.IsActive, user.CreatedAt, cancellationToken }, transaction);
+                }
+                catch (SqlException ex) when (ex.Number is 2627 or 2601)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return (false, "Could not create anonymous account. Please try again.", null, Array.Empty<string>());
+                }
+            }
             else
             {
                 if (!challenge.UserId.HasValue)

@@ -58,7 +58,7 @@ struct AuthSheetView: View {
 
                         BrassKicker(text: isInviteMode ? "INVITE REDEMPTION" : "FIELD GUIDE ACCOUNT")
 
-                        Text(isInviteMode ? "Create Your Passkey" : "Account & Moderation")
+                        Text(isInviteMode ? "Create Your Passkey" : "Account & Passkeys")
                             .font(LahmTypography.serifTitle(26, weight: .bold))
                             .foregroundColor(LahmColors.textPrimary)
                             .multilineTextAlignment(.center)
@@ -66,7 +66,7 @@ struct AuthSheetView: View {
                         Text(
                             isInviteMode
                                 ? "Enter your invite or device-link code to register a passkey on this device."
-                                : "Sign in with a passkey to review community submissions, resolve reports, and manage invites."
+                                : "Sign in or create an anonymous passkey account — no email needed — to track markers you submit."
                         )
                         .font(.system(size: 14.5))
                         .foregroundColor(LahmColors.textSecondary)
@@ -142,7 +142,7 @@ struct AuthSheetView: View {
     private var signInModeCard: some View {
         VStack(spacing: 14) {
             LahmButton(
-                title: isWorking ? "Signing In..." : "Sign In with Passkey",
+                title: isWorking ? "Working..." : "Sign In with Passkey",
                 color: LahmColors.primary,
                 style: .solid,
                 systemImage: "person.badge.key.fill",
@@ -152,6 +152,23 @@ struct AuthSheetView: View {
             ) {
                 Task { await signInWithPasskey() }
             }
+
+            LahmButton(
+                title: isWorking ? "Working..." : "Create Anonymous Account",
+                color: LahmColors.secondaryPin,
+                style: .tonal,
+                systemImage: "person.crop.circle.badge.plus",
+                fullWidth: true,
+                disabled: isWorking,
+                testId: TestIds.shared.AUTH_CREATE_ANONYMOUS_BUTTON
+            ) {
+                Task { await createAnonymousAccount() }
+            }
+
+            Text("Uses only a passkey — no email or personal info stored.")
+                .font(.system(size: 12))
+                .foregroundColor(LahmColors.textSecondary)
+                .multilineTextAlignment(.center)
 
             Rectangle()
                 .fill(LahmColors.separator)
@@ -337,6 +354,31 @@ struct AuthSheetView: View {
             errorMessage = error.localizedDescription.isEmpty
                 ? "Unable to sign in with passkey."
                 : error.localizedDescription
+        }
+    }
+
+    private func createAnonymousAccount() async {
+        errorMessage = ""
+        isWorking = true
+        defer { isWorking = false }
+
+        do {
+            let options = try await appState.container.authApi.requestAnonymousPasskeyRegisterOptions(displayName: nil)
+            let credentialJson = try await IosPasskeyProvider.shared.register(optionsJson: options.optionsJson)
+            _ = try await appState.container.authSession.completeAnonymousPasskeyRegistration(
+                challengeId: options.challengeId,
+                credentialJson: credentialJson,
+                deviceLabel: IosPasskeyProvider.defaultDeviceLabel
+            )
+            appState.showToast("Anonymous account created.")
+            onDismiss()
+        } catch let providerError as PasskeyProviderError where providerError.isCancellation {
+            // Cancelled cleanly.
+        } catch {
+            let raw = error.localizedDescription
+            errorMessage = raw.isEmpty
+                ? "Passkeys require iCloud Keychain and a device passcode. You can still submit markers without an account."
+                : raw
         }
     }
 

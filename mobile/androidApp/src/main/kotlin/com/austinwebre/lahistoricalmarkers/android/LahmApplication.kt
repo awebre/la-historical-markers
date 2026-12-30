@@ -3,11 +3,17 @@ package com.austinwebre.lahistoricalmarkers.android
 import android.app.Application
 import com.austinwebre.lahistoricalmarkers.AppContainer
 import com.austinwebre.lahistoricalmarkers.BuildConfig
+import com.austinwebre.lahistoricalmarkers.android.notifications.PushNotificationManager
 import com.austinwebre.lahistoricalmarkers.android.storage.AndroidSecureTokenStorage
 import com.austinwebre.lahistoricalmarkers.config.AppConfig
 import com.austinwebre.lahistoricalmarkers.storage.SharedPreferencesKeyValueStore
 
 class LahmApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        PushNotificationManager.ensureNotificationChannel(this)
+    }
+
     val appContainer: AppContainer by lazy {
         val config = AppConfig(
             apiUrl = BuildConfig.API_URL,

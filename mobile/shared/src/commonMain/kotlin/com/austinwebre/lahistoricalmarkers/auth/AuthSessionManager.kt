@@ -5,6 +5,7 @@ import com.austinwebre.lahistoricalmarkers.model.AuthTokenResponse
 import com.austinwebre.lahistoricalmarkers.model.AuthUserDto
 import com.austinwebre.lahistoricalmarkers.model.DeviceLinkCodeResponse
 import com.austinwebre.lahistoricalmarkers.model.InviteSummaryDto
+import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.model.PasskeyOptionsResponse
 import com.austinwebre.lahistoricalmarkers.model.PasskeySummaryDto
 import com.austinwebre.lahistoricalmarkers.network.ApiException
@@ -292,6 +293,27 @@ class AuthSessionManager(
         withValidToken { token ->
             authApi.requestPasskeyRegisterOptions(accessToken = token)
         }
+
+    @Throws(Throwable::class)
+    suspend fun completeAnonymousPasskeyRegistration(
+        challengeId: String,
+        credentialJson: String,
+        deviceLabel: String? = null,
+    ): AuthTokenResponse {
+        val response = withContext(NonCancellable) {
+            authApi.verifyAnonymousPasskeyRegister(
+                challengeId = challengeId,
+                credentialJson = credentialJson,
+                deviceLabel = deviceLabel,
+            )
+        }
+        applyTokenResponseReplacingPrevious(response)
+        return response
+    }
+
+    @Throws(Throwable::class)
+    suspend fun getAuthoredMarkers(): List<MarkerDto> =
+        withValidToken { authApi.getAuthoredMarkers(it) }
 
     @Throws(Throwable::class)
     suspend fun getPasskeys(): List<PasskeySummaryDto> =

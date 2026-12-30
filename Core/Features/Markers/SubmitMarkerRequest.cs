@@ -11,6 +11,7 @@ using LAHistoricalMarkers.Core.Settings;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using System;
+using System.Text.Json.Serialization;
 
 namespace LaHistoricalMarkers.Core.Features.Markers;
 
@@ -24,6 +25,9 @@ public sealed class DuplicateMarkerPhotoException : Exception
 public class SubmitMarkerRequest : MarkerSubmissionDto
 {
     public List<Guid> ImageGuids { get; set; } = new();
+
+    [JsonIgnore]
+    public Guid? SubmittedByUserId { get; set; }
 }
 
 public class SubmitMarkerRequestHandler : IRequestHandler<SubmitMarkerRequest, PendingSubmissionDto>
@@ -117,7 +121,8 @@ public class SubmitMarkerRequestHandler : IRequestHandler<SubmitMarkerRequest, P
                 [IsApproved], 
                 [CreatedTimestamp],
                 [ImageFileName],
-                [Type]
+                [Type],
+                [SubmittedByUserId]
             )
             OUTPUT INSERTED.Id
             VALUES (
@@ -127,7 +132,8 @@ public class SubmitMarkerRequestHandler : IRequestHandler<SubmitMarkerRequest, P
                 0,
                 SYSDATETIMEOFFSET(),
                 @imageFileName,
-                @type
+                @type,
+                @submittedByUserId
             )",
             new
             {
@@ -136,7 +142,8 @@ public class SubmitMarkerRequestHandler : IRequestHandler<SubmitMarkerRequest, P
                 latitude = request.Latitude,
                 longitude = request.Longitude,
                 imageFileName = fileHandle,
-                type = request.Type.ToString()
+                type = request.Type.ToString(),
+                submittedByUserId = request.SubmittedByUserId
             });
 
         foreach (var guid in imageGuids)

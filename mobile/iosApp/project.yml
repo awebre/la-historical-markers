@@ -8,6 +8,10 @@ options:
   fileTypes:
     icon:
       file: true
+packages:
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk
+    from: 11.10.0
 settings:
   base:
     SWIFT_VERSION: "5.10"
@@ -25,6 +29,7 @@ targets:
       - path: iosApp
         excludes:
           - Info-Release.plist
+          - GoogleService-Info.plist
     info:
       path: iosApp/Info.plist
       properties:
@@ -32,6 +37,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
+        FirebaseMessagingAutoInitEnabled: false
+        FirebaseDataCollectionDefaultEnabled: false
         UILaunchScreen:
           UIColorName: ""
         UISupportedInterfaceOrientations:
@@ -93,7 +100,22 @@ targets:
           fi
           cd "$SRCROOT/.."
           ./gradlew :shared:embedAndSignAppleFrameworkForXcode
-    dependencies: []
+    postBuildScripts:
+      - name: Copy Optional Firebase Config
+        basedOnDependencyAnalysis: false
+        script: |
+          PLIST_SRC="$SRCROOT/iosApp/GoogleService-Info.plist"
+          PLIST_DST="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/GoogleService-Info.plist"
+          if [ -f "$PLIST_SRC" ]; then
+            cp "$PLIST_SRC" "$PLIST_DST"
+          else
+            rm -f "$PLIST_DST"
+          fi
+    dependencies:
+      - package: Firebase
+        product: FirebaseCore
+      - package: Firebase
+        product: FirebaseMessaging
 schemes:
   LAHistoricalMarkers:
     build:

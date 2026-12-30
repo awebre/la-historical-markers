@@ -2,7 +2,8 @@ import { defineConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 import { acp, claudeCode } from '@e2e-dev/acp';
 
-const BUNDLE_ID = 'com.austinwebre.lahistoricalmarkers';
+const IOS_BUNDLE_ID = 'com.austinwebre.lahistoricalmarkers';
+const ANDROID_PACKAGE_ID = 'com.austinwebre.lahistoricalmarkers.v2';
 
 export default defineConfig({
   projectId: 'la-historical-markers-mobile',
@@ -21,7 +22,7 @@ export default defineConfig({
         device: process.env.IOS_DEVICE ?? 'iPhone 17 Pro',
       }),
       app: {
-        bundleId: BUNDLE_ID,
+        bundleId: IOS_BUNDLE_ID,
         appPath: '../mobile/iosApp/build/Build/Products/Debug-iphonesimulator/LAHistoricalMarkers.app',
         permissions: {
           location: 'grant',
@@ -36,7 +37,7 @@ export default defineConfig({
         device: process.env.ANDROID_DEVICE ?? 'Pixel_7_API_34',
       }),
       app: {
-        bundleId: BUNDLE_ID,
+        bundleId: ANDROID_PACKAGE_ID,
         appPath: '../mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk',
         permissions: {
           location: 'grant',

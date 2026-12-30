@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -53,6 +54,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.austinwebre.lahistoricalmarkers.AppContainer
+import com.austinwebre.lahistoricalmarkers.android.auth.AndroidPasskeyProvider
+import com.austinwebre.lahistoricalmarkers.android.auth.PasskeyCancelledException
+import com.austinwebre.lahistoricalmarkers.android.auth.currentAndroidDeviceLabel
 import com.austinwebre.lahistoricalmarkers.android.components.ConfirmDialog
 import com.austinwebre.lahistoricalmarkers.android.components.CoordinateInputFields
 import com.austinwebre.lahistoricalmarkers.android.components.DetachedFloatingCluster
@@ -432,6 +436,37 @@ fun SubmitMarkerView(
         }
     }
 
+    val authState by container.authSession.state.collectAsState()
+    val passkeyProvider = remember { AndroidPasskeyProvider() }
+    var isCreatingAccount by remember { mutableStateOf(false) }
+
+    fun createAnonymousAccountInline() {
+        if (isCreatingAccount || isSubmitting) return
+        isCreatingAccount = true
+        error = ""
+        scope.launch {
+            try {
+                val options = container.authApi.requestAnonymousPasskeyRegisterOptions()
+                val credentialJson = passkeyProvider.register(
+                    activityContext = context,
+                    optionsJson = options.optionsJson,
+                )
+                container.authSession.completeAnonymousPasskeyRegistration(
+                    challengeId = options.challengeId,
+                    credentialJson = credentialJson,
+                    deviceLabel = currentAndroidDeviceLabel(),
+                )
+            } catch (_: PasskeyCancelledException) {
+                // Cancelled cleanly.
+            } catch (t: Throwable) {
+                error = t.message?.takeIf { it.isNotBlank() }
+                    ?: "Passkeys require a device screen lock and passkey provider. You can still submit without an account."
+            } finally {
+                isCreatingAccount = false
+            }
+        }
+    }
+
     fun submitMarker() {
         val loc = location ?: return
         if (name.isBlank() || description.isBlank() || isSubmitting) return
@@ -441,8 +476,13 @@ fun SubmitMarkerView(
         error = ""
         scope.launch {
             runCatching {
+                val accessToken = if (authState.isSignedIn) {
+                    runCatching { container.authSession.getValidAccessToken(forceRefresh = false) }.getOrNull()
+                } else {
+                    null
+                }
                 container.api.submitMarker(
-                    SubmitMarkerRequestDto(
+                    request = SubmitMarkerRequestDto(
                         name = name.trim(),
                         description = description.trim(),
                         latitude = loc.latitude,
@@ -451,6 +491,7 @@ fun SubmitMarkerView(
                         imageGuids = photoManager.uploadedGuids,
                         deepLinkBaseUrl = container.config.deepLinkBaseUrl,
                     ),
+                    accessToken = accessToken,
                 )
             }.onSuccess { pending ->
                 isSubmitting = false
@@ -468,6 +509,12 @@ fun SubmitMarkerView(
                         ),
                     ),
                 )
+                if (container.authSession.currentSnapshot.isSignedIn) {
+                    scope.launch {
+                        runCatching { container.authSession.getAuthoredMarkers() }
+                            .onSuccess { container.savedMarkersRepository.syncAuthoredMarkers(it) }
+                    }
+                }
                 onSuccess(name.trim())
             }.onFailure { ex ->
                 isSubmitting = false
@@ -796,6 +843,58 @@ fun SubmitMarkerView(
                                 },
                                 enabled = !isSubmitting,
                             )
+
+                            if (!authState.isSignedIn) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = palette.surfaceSecondary,
+                                    border = BorderStroke(1.dp, palette.borderSubtle),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Key,
+                                            contentDescription = null,
+                                            tint = palette.primary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Track this submission?",
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.textPrimary,
+                                            )
+                                            Text(
+                                                text = "Optional anonymous passkey — no email needed.",
+                                                fontSize = 12.sp,
+                                                color = palette.textSecondary,
+                                            )
+                                        }
+                                        Surface(
+                                            onClick = { createAnonymousAccountInline() },
+                                            enabled = !isCreatingAccount && !isSubmitting,
+                                            shape = CircleShape,
+                                            color = palette.primary,
+                                        ) {
+                                            Text(
+                                                text = if (isCreatingAccount) "Saving..." else "Set Up",
+                                                color = palette.onPrimary,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             Text(
                                 text = "Please update the marker location in order to enter the name and description.",

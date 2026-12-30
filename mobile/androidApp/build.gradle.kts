@@ -5,6 +5,10 @@ plugins {
     alias(libs.plugins.composeCompiler)
 }
 
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 val debugApiUrl = providers.gradleProperty("API_URL").orElse("http://localhost:5295").get()
 val debugPhotosUrl = providers.gradleProperty("PHOTOS_URL").orElse("http://localhost:10000/devstoreaccount1/marker-photos").get()
 val releaseApiUrl = providers.gradleProperty("API_URL").orElse("https://api.lahistoricalmarkers.com").get()
@@ -53,7 +57,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.austinwebre.lahistoricalmarkers"
+        applicationId = "com.austinwebre.lahistoricalmarkers.v2"
         minSdk = 26
         targetSdk = 36
         versionCode = appVersionCode
@@ -143,4 +147,7 @@ dependencies {
 
     implementation("androidx.credentials:credentials:1.5.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
 }

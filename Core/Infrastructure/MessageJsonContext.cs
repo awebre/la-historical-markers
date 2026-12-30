@@ -6,6 +6,7 @@ using LaHistoricalMarkers.Core.Features.Emails;
 using LaHistoricalMarkers.Core.Features.Feedback;
 using LaHistoricalMarkers.Core.Features.Markers;
 using LaHistoricalMarkers.Core.Features.Moderation;
+using LaHistoricalMarkers.Core.Features.Notifications;
 
 namespace LaHistoricalMarkers.Core.Infrastructure;
 
@@ -15,6 +16,11 @@ namespace LaHistoricalMarkers.Core.Infrastructure;
 [JsonSerializable(typeof(UserReportDto))]
 [JsonSerializable(typeof(UserFeedbackDto))]
 [JsonSerializable(typeof(ResendEmailService.ResendEmailRequest))]
+[JsonSerializable(typeof(FcmServiceAccountCredentials))]
+[JsonSerializable(typeof(FcmOAuthTokenResponse))]
+[JsonSerializable(typeof(FcmJwtHeader))]
+[JsonSerializable(typeof(FcmJwtClaimSet))]
+[JsonSerializable(typeof(FcmSendRequest))]
 internal partial class MessageJsonContext : JsonSerializerContext
 {
     public static JsonTypeInfo<T> For<T>() =>

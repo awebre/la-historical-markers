@@ -40,12 +40,19 @@ final class AppState: ObservableObject {
     @Published var authSession: AuthSessionSnapshot
     @Published var termsAccepted: Bool
     @Published var savedMarkers: [SavedMarker]
+    @Published var authoredApprovalStatus: [Int32: Bool] = [:]
     @Published var toastMessage: String? = nil
 
     // Shared Explore contextual dock orb state
     @Published var contextualOrb: ContextualOrbMode = .addMarker
     @Published var addMarkerTrigger: Int = 0
     @Published var moderationResetToPendingTrigger: Int = 0
+    @Published var requestedModerationTab: String? = nil
+
+    func openModerationTab(_ tabKey: String) {
+        requestedModerationTab = tabKey
+        selectedTab = .moderate
+    }
 
     func triggerAddMarker() {
         addMarkerTrigger += 1
@@ -94,9 +101,18 @@ final class AppState: ObservableObject {
         self.savedMarkers = Self.readSavedMarkers(container.savedMarkersRepository.savedMarkers.value)
 
         self.authObserverTask = Task { [weak self] in
+            var wasSignedIn = false
             for await snapshot in container.authSession.state {
                 guard !Task.isCancelled else { break }
                 self?.authSession = snapshot
+                if snapshot.isSignedIn && !wasSignedIn {
+                    await self?.syncAuthoredMarkers()
+                } else if !snapshot.isSignedIn && wasSignedIn {
+                    self?.container.savedMarkersRepository.clearAuthoredApprovalStatus()
+                    self?.authoredApprovalStatus = [:]
+                }
+                wasSignedIn = snapshot.isSignedIn
+                await PushNotificationManager.shared.syncIfEligible()
             }
         }
         self.authRestoreTask = Task {
@@ -145,6 +161,24 @@ final class AppState: ObservableObject {
 
     func allCustomCategories() -> [String] {
         container.savedMarkersRepository.getAllCustomCategories()
+    }
+
+    func syncAuthoredMarkers() async {
+        guard authSession.isSignedIn else {
+            container.savedMarkersRepository.clearAuthoredApprovalStatus()
+            authoredApprovalStatus = [:]
+            return
+        }
+        guard let serverMarkers = try? await container.authSession.getAuthoredMarkers() else {
+            return
+        }
+        container.savedMarkersRepository.syncAuthoredMarkers(serverAuthored: serverMarkers)
+        refreshSavedMarkers()
+        var map: [Int32: Bool] = [:]
+        for marker in serverMarkers {
+            map[marker.id] = marker.isApproved
+        }
+        authoredApprovalStatus = map
     }
 
     func showToast(_ message: String, durationSeconds: Double = 3.0) {

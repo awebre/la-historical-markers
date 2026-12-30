@@ -1,6 +1,7 @@
 package com.austinwebre.lahistoricalmarkers.network
 
 import com.austinwebre.lahistoricalmarkers.config.AppConfig
+import com.austinwebre.lahistoricalmarkers.model.AnonymousPasskeyRegisterOptionsRequest
 import com.austinwebre.lahistoricalmarkers.model.AuthTokenResponse
 import com.austinwebre.lahistoricalmarkers.model.AuthUserDto
 import com.austinwebre.lahistoricalmarkers.model.CreateInviteRequest
@@ -8,6 +9,7 @@ import com.austinwebre.lahistoricalmarkers.model.DevLoginRequest
 import com.austinwebre.lahistoricalmarkers.model.DeviceLinkCodeResponse
 import com.austinwebre.lahistoricalmarkers.model.InviteSummaryDto
 import com.austinwebre.lahistoricalmarkers.model.LogoutSessionRequest
+import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.model.PasskeyLoginOptionsRequest
 import com.austinwebre.lahistoricalmarkers.model.PasskeyOptionsResponse
 import com.austinwebre.lahistoricalmarkers.model.PasskeyRegisterOptionsRequest
@@ -93,6 +95,62 @@ class AuthApiClient internal constructor(
             throw ApiException(
                 response.status.value,
                 extractApiErrorMessage(response, "Failed to verify passkey registration"),
+            )
+        }
+        return response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun requestAnonymousPasskeyRegisterOptions(
+        displayName: String? = null,
+    ): PasskeyOptionsResponse {
+        val response = client.post("$apiBaseUrl/auth/passkeys/register/anonymous/options") {
+            contentType(ContentType.Application.Json)
+            setBody(AnonymousPasskeyRegisterOptionsRequest(displayName = displayName))
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to start anonymous passkey registration"),
+            )
+        }
+        return response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun verifyAnonymousPasskeyRegister(
+        challengeId: String,
+        credentialJson: String,
+        deviceLabel: String? = null,
+    ): AuthTokenResponse {
+        val response = client.post("$apiBaseUrl/auth/passkeys/register/anonymous/verify") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                PasskeyVerifyRequest(
+                    challengeId = challengeId,
+                    credentialJson = credentialJson,
+                    deviceLabel = deviceLabel,
+                ),
+            )
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to complete anonymous passkey registration"),
+            )
+        }
+        return response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun getAuthoredMarkers(accessToken: String): List<MarkerDto> {
+        val response = client.get("$apiBaseUrl/auth/authored-markers") {
+            bearerAuth(accessToken)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to load authored markers"),
             )
         }
         return response.body()

@@ -832,6 +832,13 @@ public class ModerationService : BaseSqlService
 
             string? newImageFileName = keptGuids.Count > 0 ? $"{keptGuids[0]:D}.png" : null;
 
+            // Preserve creator attribution if the surviving marker has none and the merged source had one.
+            // Never overwrite an existing creator with the moderator performing the merge.
+            var sourceSubmittedByUserId = await connection.QuerySingleOrDefaultAsync<Guid?>(
+                "SELECT [SubmittedByUserId] FROM [dbo].[Marker] WHERE [Id] = @SourceId",
+                new { SourceId = cmd.SourceMarkerId, cancellationToken },
+                transaction);
+
             // Update surviving target marker
             await connection.ExecuteAsync(
                 @"
@@ -841,7 +848,8 @@ public class ModerationService : BaseSqlService
                         [Location] = GEOGRAPHY::Point(@Latitude, @Longitude, 4326),
                         [Type] = @Type,
                         [IsApproved] = @IsApproved,
-                        [ImageFileName] = @ImageFileName
+                        [ImageFileName] = @ImageFileName,
+                        [SubmittedByUserId] = COALESCE([SubmittedByUserId], @SourceSubmittedByUserId)
                     WHERE [Id] = @TargetId",
                 new
                 {
@@ -852,6 +860,7 @@ public class ModerationService : BaseSqlService
                     Type = cmd.Type.ToString(),
                     IsApproved = cmd.IsApproved,
                     ImageFileName = newImageFileName,
+                    SourceSubmittedByUserId = sourceSubmittedByUserId,
                     TargetId = cmd.TargetMarkerId,
                     cancellationToken,
                 },

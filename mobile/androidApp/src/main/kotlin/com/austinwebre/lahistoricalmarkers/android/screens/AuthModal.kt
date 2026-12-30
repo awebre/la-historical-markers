@@ -150,6 +150,37 @@ fun AuthModal(
         }
     }
 
+    fun handleCreateAnonymousAccount() {
+        scope.launch {
+            errorMessage = null
+            isBusy = true
+            busyLabel = "Creating account..."
+            try {
+                val options = container.authApi.requestAnonymousPasskeyRegisterOptions()
+                val credentialJson = passkeyProvider.register(
+                    activityContext = context,
+                    optionsJson = options.optionsJson,
+                )
+                val tokenResponse = container.authSession.completeAnonymousPasskeyRegistration(
+                    challengeId = options.challengeId,
+                    credentialJson = credentialJson,
+                    deviceLabel = currentAndroidDeviceLabel(),
+                )
+                onSignedIn(tokenResponse.user)
+            } catch (_: PasskeyCancelledException) {
+                // User cancelled biometric / passkey prompt — stay quiet.
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                errorMessage = t.message?.takeIf { it.isNotBlank() }
+                    ?: "Passkeys require a device screen lock and passkey provider. You can still submit markers without an account."
+            } finally {
+                isBusy = false
+                busyLabel = null
+            }
+        }
+    }
+
     fun handlePasskeyRegister() {
         val trimmedCode = inviteCode.trim()
         if (trimmedCode.isBlank()) {
@@ -275,7 +306,7 @@ fun AuthModal(
                             text = if (isInviteMode) {
                                 "Create Your Passkey"
                             } else {
-                                "Account & Moderation"
+                                "Account & Passkeys"
                             },
                             fontFamily = FontFamily.Serif,
                             fontSize = 24.sp,
@@ -291,7 +322,7 @@ fun AuthModal(
                             text = if (isInviteMode) {
                                 "Enter your invite or device link code to register a passkey on this device."
                             } else {
-                                "Sign in passwordlessly with your device passkey to review markers, reports, and feedback."
+                                "Sign in or create an anonymous passkey account — no email needed — to track markers you submit."
                             },
                             fontSize = 14.sp,
                             lineHeight = 20.sp,
@@ -330,6 +361,28 @@ fun AuthModal(
                                     )
 
                                     Spacer(modifier = Modifier.height(10.dp))
+
+                                    LahmButton(
+                                        text = if (isBusy) (busyLabel ?: "Working...") else "Create Anonymous Account",
+                                        color = palette.goGreen,
+                                        enabled = !isBusy,
+                                        elevated = false,
+                                        onClick = { handleCreateAnonymousAccount() },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag(TestIds.AUTH_CREATE_ANONYMOUS_BUTTON),
+                                    )
+
+                                    Spacer(modifier = Modifier.height(6.dp))
+
+                                    Text(
+                                        text = "Uses only a passkey — no email or personal info stored.",
+                                        fontSize = 12.sp,
+                                        color = palette.textSecondary,
+                                        textAlign = TextAlign.Center,
+                                    )
+
+                                    Spacer(modifier = Modifier.height(8.dp))
 
                                     TextButton(
                                         onClick = {

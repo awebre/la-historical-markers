@@ -4,6 +4,7 @@ using LaHistoricalMarkers.Core.Features.Authentication;
 using LaHistoricalMarkers.Core.Features.Emails;
 using LaHistoricalMarkers.Core.Features.Feedback;
 using LaHistoricalMarkers.Core.Features.Moderation;
+using LaHistoricalMarkers.Core.Features.Notifications;
 using LaHistoricalMarkers.Core.Infrastructure;
 using LAHistoricalMarkers.Core.Settings;
 using LAHistoricalMarkers.QueueWorkers.Workers;
@@ -81,6 +82,11 @@ var host = Host.CreateDefaultBuilder(args)
         services.AddSingleton(jwtSettings);
 
         services.AddSingleton<HttpClient>();
+        services.AddSingleton<FcmSettings>(sp =>
+            sp.GetRequiredService<IConfiguration>().GetSection("Fcm").Get<FcmSettings>() ?? new FcmSettings());
+        services.AddSingleton<PushTokenService>();
+        services.AddSingleton<FcmPushService>();
+        services.AddSingleton<ModeratorPushService>();
         services.AddSingleton<IEmailService>(sp =>
             new ResendEmailService(
                 sp.GetRequiredService<HttpClient>(),

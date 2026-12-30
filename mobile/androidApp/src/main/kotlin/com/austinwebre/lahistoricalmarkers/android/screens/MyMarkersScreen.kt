@@ -233,8 +233,19 @@ fun PassportStampMedallion(
 @Composable
 fun MyMarkersScreen(container: AppContainer) {
     val palette = lahmPalette
+    val authState by container.authSession.state.collectAsState()
     val savedMarkers by container.savedMarkersRepository.savedMarkers.collectAsState()
+    val authoredApprovalStatus by container.savedMarkersRepository.authoredApprovalStatus.collectAsState()
     var selectedMarker by remember { mutableStateOf<SavedMarker?>(null) }
+
+    LaunchedEffect(authState.isSignedIn, authState.user?.id) {
+        if (authState.isSignedIn) {
+            runCatching { container.authSession.getAuthoredMarkers() }
+                .onSuccess { container.savedMarkersRepository.syncAuthoredMarkers(it) }
+        } else {
+            container.savedMarkersRepository.clearAuthoredApprovalStatus()
+        }
+    }
     var modalVisible by remember { mutableStateOf(false) }
     var sheetDetent by remember { mutableStateOf(SheetDetent.MEDIUM) }
     var selectedCategoryKey by remember { mutableStateOf<String?>(null) }
@@ -330,6 +341,7 @@ fun MyMarkersScreen(container: AppContainer) {
             stats = stats,
             selectedCategoryKey = selectedCategoryKey,
             selectedStatLabel = selectedStat?.label,
+            authoredApprovalStatus = authoredApprovalStatus,
             onToggleCategoryKey = { key ->
                 selectedCategoryKey = if (selectedCategoryKey == key) null else key
             },
@@ -370,6 +382,7 @@ private fun MyMarkersBottomOverlay(
     stats: List<CategoryStat>,
     selectedCategoryKey: String?,
     selectedStatLabel: String?,
+    authoredApprovalStatus: Map<Int, Boolean>,
     onToggleCategoryKey: (String?) -> Unit,
     onSelectMarker: (SavedMarker) -> Unit,
     modifier: Modifier = Modifier,
@@ -518,6 +531,7 @@ private fun MyMarkersBottomOverlay(
                 stats = stats,
                 selectedCategoryKey = selectedCategoryKey,
                 selectedStatLabel = selectedStatLabel,
+                authoredApprovalStatus = authoredApprovalStatus,
                 onToggleCategoryKey = { key ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onToggleCategoryKey(key)
@@ -547,6 +561,7 @@ fun SavedMarkerStats(
     stats: List<CategoryStat>,
     selectedCategoryKey: String? = null,
     selectedStatLabel: String? = null,
+    authoredApprovalStatus: Map<Int, Boolean> = emptyMap(),
     onToggleCategoryKey: (String?) -> Unit = {},
     bottomClearance: Dp = 86.dp,
     headerDragModifier: Modifier = Modifier,
@@ -729,13 +744,34 @@ fun SavedMarkerStats(
                                 ) {
                                     MarkerIconPlaque(type = marker.type, size = 22.dp)
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = marker.name,
-                                            fontFamily = FontFamily.Serif,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = palette.textPrimary,
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = marker.name,
+                                                fontFamily = FontFamily.Serif,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.textPrimary,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            val approved = authoredApprovalStatus[marker.id]
+                                            if (approved != null) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = (if (approved) palette.goGreen else palette.accent).copy(alpha = 0.2f),
+                                                ) {
+                                                    Text(
+                                                        text = if (approved) "Live" else "Pending",
+                                                        color = if (approved) palette.goGreen else palette.primary,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
                                         val labels = marker.categories.map { it.displayLabel }.filter { it.isNotBlank() }
                                         if (labels.isNotEmpty()) {
                                             Text(

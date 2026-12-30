@@ -17,6 +17,7 @@ import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.plugins.onUpload
 import io.ktor.client.plugins.timeout
+import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
 import io.ktor.client.request.forms.formData
 import io.ktor.client.request.forms.submitFormWithBinaryData
@@ -126,8 +127,14 @@ class MarkersApiClient(
     }
 
     @Throws(Throwable::class)
-    suspend fun submitMarker(request: SubmitMarkerRequestDto): PendingSubmissionDto {
+    suspend fun submitMarker(
+        request: SubmitMarkerRequestDto,
+        accessToken: String? = null,
+    ): PendingSubmissionDto {
         val response = client.post("$apiBaseUrl/markers") {
+            if (!accessToken.isNullOrBlank()) {
+                bearerAuth(accessToken)
+            }
             contentType(ContentType.Application.Json)
             setBody(request)
         }

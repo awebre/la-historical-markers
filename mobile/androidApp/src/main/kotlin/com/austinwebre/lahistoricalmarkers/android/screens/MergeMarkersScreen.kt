@@ -1,5 +1,9 @@
 package com.austinwebre.lahistoricalmarkers.android.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.location.Location
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -25,9 +29,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Streetview
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -41,6 +53,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,15 +64,20 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.austinwebre.lahistoricalmarkers.AppContainer
+import com.austinwebre.lahistoricalmarkers.android.components.CenteredTargetMapPin
 import com.austinwebre.lahistoricalmarkers.android.components.ConfirmDialog
+import com.austinwebre.lahistoricalmarkers.android.components.CoordinateInputFields
 import com.austinwebre.lahistoricalmarkers.android.components.EditorialKicker
 import com.austinwebre.lahistoricalmarkers.android.components.FormGroup
 import com.austinwebre.lahistoricalmarkers.android.components.FormLabel
@@ -69,19 +87,31 @@ import com.austinwebre.lahistoricalmarkers.android.components.LahmDivider
 import com.austinwebre.lahistoricalmarkers.android.components.MapPin
 import com.austinwebre.lahistoricalmarkers.android.components.MapWithBorder
 import com.austinwebre.lahistoricalmarkers.android.components.MarkerTypeSelector
+import com.austinwebre.lahistoricalmarkers.android.components.hasGoogleMapsApiKey
+import com.austinwebre.lahistoricalmarkers.android.components.openGoogleStreetView
 import com.austinwebre.lahistoricalmarkers.android.theme.lahmPalette
+import com.austinwebre.lahistoricalmarkers.domain.Locations
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
 import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerPhotoEntry
 import com.austinwebre.lahistoricalmarkers.model.MergeMarkersRequestDto
 import com.austinwebre.lahistoricalmarkers.model.RegionDto
+import com.austinwebre.lahistoricalmarkers.model.UserLocationDto
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private val MergeTopBarLight = Color(0xFF432812)
 private val MergeTopBarDark = Color(0xFF17120D)
 private val MergeTopBarText = Color(0xFFFAF6F0)
+
+private enum class MergeLocationMode {
+    FIRST,
+    SECOND,
+    CUSTOM,
+}
 
 private data class MergePhotoItem(
     val entry: MarkerPhotoEntry,
@@ -98,8 +128,10 @@ fun MergeMarkersScreen(
     onNavigateBack: () -> Unit,
 ) {
     val palette = lahmPalette
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val photosBaseUrl = container.config.photosUrl
+    val supportsSatelliteToggle = remember(context) { hasGoogleMapsApiKey(context) }
 
     val defaultKeepFirst = remember(firstMarker.id, secondMarker.id, firstMarker.isApproved, secondMarker.isApproved) {
         when {
@@ -129,7 +161,16 @@ fun MergeMarkersScreen(
     }
 
     var keepFirst by remember { mutableStateOf(defaultKeepFirst) }
-    var useFirstLocation by remember { mutableStateOf(defaultKeepFirst) }
+    var locationMode by remember {
+        mutableStateOf(if (defaultKeepFirst) MergeLocationMode.FIRST else MergeLocationMode.SECOND)
+    }
+    var customLat by remember { mutableStateOf(initialPrimary.latitude) }
+    var customLng by remember { mutableStateOf(initialPrimary.longitude) }
+    var coordinatesValid by remember { mutableStateOf(true) }
+    var isHybridMap by remember { mutableStateOf(false) }
+    var isMapMoving by remember { mutableStateOf(false) }
+    var copiedCoordinates by remember { mutableStateOf(false) }
+    var expandedPhoto by remember { mutableStateOf<MergePhotoItem?>(null) }
     var name by remember {
         mutableStateOf(initialPrimary.name.ifBlank { initialSecondary.name })
     }
@@ -151,11 +192,43 @@ fun MergeMarkersScreen(
 
     val survivingMarker = if (keepFirst) firstMarker else secondMarker
     val deletedMarker = if (keepFirst) secondMarker else firstMarker
-    val chosenLat = if (useFirstLocation) firstMarker.latitude else secondMarker.latitude
-    val chosenLng = if (useFirstLocation) firstMarker.longitude else secondMarker.longitude
-    val canSubmit = !isMerging && name.trim().isNotEmpty()
+    val chosenLat = when (locationMode) {
+        MergeLocationMode.FIRST -> firstMarker.latitude
+        MergeLocationMode.SECOND -> secondMarker.latitude
+        MergeLocationMode.CUSTOM -> customLat
+    }
+    val chosenLng = when (locationMode) {
+        MergeLocationMode.FIRST -> firstMarker.longitude
+        MergeLocationMode.SECOND -> secondMarker.longitude
+        MergeLocationMode.CUSTOM -> customLng
+    }
+    val selectedPinLabel = when (locationMode) {
+        MergeLocationMode.FIRST -> "Pin A (#${firstMarker.id})"
+        MergeLocationMode.SECOND -> "Pin B (#${secondMarker.id})"
+        MergeLocationMode.CUSTOM -> "Custom Pin"
+    }
+    val distanceBetweenPinsText = remember(firstMarker, secondMarker) {
+        val results = FloatArray(1)
+        Location.distanceBetween(
+            firstMarker.latitude,
+            firstMarker.longitude,
+            secondMarker.latitude,
+            secondMarker.longitude,
+            results,
+        )
+        val meters = results[0].toDouble()
+        val feet = meters * 3.28084
+        if (feet < 1000.0) {
+            "${feet.roundToInt()} ft apart"
+        } else {
+            String.format(Locale.US, "%.2f mi apart", meters / 1609.344)
+        }
+    }
+    val canSubmit = !isMerging &&
+        name.trim().isNotEmpty() &&
+        (locationMode != MergeLocationMode.CUSTOM || coordinatesValid)
 
-    val mapRegion = remember(firstMarker, secondMarker) {
+    val bothPinsRegion = remember(firstMarker, secondMarker) {
         val midLat = (firstMarker.latitude + secondMarker.latitude) / 2.0
         val midLng = (firstMarker.longitude + secondMarker.longitude) / 2.0
         val spanLat = maxOf(0.004, abs(firstMarker.latitude - secondMarker.latitude) * 2.4)
@@ -166,6 +239,23 @@ fun MergeMarkersScreen(
             latitudeDelta = spanLat,
             longitudeDelta = spanLng,
         )
+    }
+    var mapRegion by remember(bothPinsRegion) { mutableStateOf(bothPinsRegion) }
+    var regionVersion by remember { mutableIntStateOf(0) }
+
+    fun focusMapOn(latitude: Double, longitude: Double, delta: Double) {
+        mapRegion = RegionDto(
+            latitude = latitude,
+            longitude = longitude,
+            latitudeDelta = delta,
+            longitudeDelta = delta,
+        )
+        regionVersion++
+    }
+
+    fun focusMapOnBothPins() {
+        mapRegion = bothPinsRegion
+        regionVersion++
     }
 
     val mapPins = remember(firstMarker, secondMarker) {
@@ -468,6 +558,23 @@ fun MergeMarkersScreen(
                                                         .clip(CircleShape)
                                                         .background(Color.Black.copy(alpha = 0.45f)),
                                                 )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .padding(6.dp)
+                                                        .size(26.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color.Black.copy(alpha = 0.62f))
+                                                        .clickable { expandedPhoto = item },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.OpenInFull,
+                                                        contentDescription = "Expand photo from ${item.sourceLabel}",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
                                             }
 
                                             if (isKept) {
@@ -507,7 +614,7 @@ fun MergeMarkersScreen(
                     }
                 }
 
-                // 3. Location picker
+                // 3. Location picker & placement verification tools
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -518,56 +625,297 @@ fun MergeMarkersScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        EditorialKicker(text = "3. PIN LOCATION")
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            MapWithBorder(
-                                region = mapRegion,
-                                pins = mapPins,
-                                singlePin = com.austinwebre.lahistoricalmarkers.model.UserLocationDto(
-                                    latitude = chosenLat,
-                                    longitude = chosenLng,
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(170.dp),
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            EditorialKicker(text = "3. PIN LOCATION")
                             Surface(
                                 shape = CircleShape,
-                                color = palette.primary.copy(alpha = 0.92f),
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(8.dp),
+                                color = palette.accent.copy(alpha = 0.22f),
                             ) {
                                 Text(
-                                    text = if (useFirstLocation) "Using A (#${firstMarker.id})" else "Using B (#${secondMarker.id})",
-                                    color = palette.onPrimary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    text = distanceBetweenPinsText,
+                                    color = palette.primary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                                 )
                             }
                         }
+
+                        val isAdjustingPin = locationMode == MergeLocationMode.CUSTOM
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            MapWithBorder(
+                                region = mapRegion,
+                                regionVersion = regionVersion,
+                                pins = mapPins,
+                                singlePin = if (isAdjustingPin) {
+                                    null
+                                } else {
+                                    UserLocationDto(latitude = chosenLat, longitude = chosenLng)
+                                },
+                                isHybrid = isHybridMap,
+                                onCameraMovingChange = { moving ->
+                                    if (isAdjustingPin) {
+                                        isMapMoving = moving
+                                    }
+                                },
+                                onCameraMove = { movingRegion ->
+                                    if (isAdjustingPin) {
+                                        if (abs(movingRegion.latitude - customLat) > 1e-6 ||
+                                            abs(movingRegion.longitude - customLng) > 1e-6
+                                        ) {
+                                            customLat = movingRegion.latitude
+                                            customLng = movingRegion.longitude
+                                            coordinatesValid = true
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(if (isAdjustingPin) 220.dp else 190.dp),
+                            )
+
+                            if (isAdjustingPin) {
+                                CenteredTargetMapPin(
+                                    type = markerType,
+                                    isMoving = isMapMoving,
+                                    modifier = Modifier.align(Alignment.Center),
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = palette.primary.copy(alpha = 0.94f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.OpenWith,
+                                            contentDescription = null,
+                                            tint = palette.onPrimary,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = "Pan map to position pin",
+                                            color = palette.onPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = palette.primary.copy(alpha = 0.92f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(8.dp),
+                                ) {
+                                    Text(
+                                        text = "Using $selectedPinLabel",
+                                        color = palette.onPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+
+                            if (supportsSatelliteToggle) {
+                                Surface(
+                                    onClick = { isHybridMap = !isHybridMap },
+                                    shape = CircleShape,
+                                    color = (if (palette.isDark) MergeTopBarDark else MergeTopBarLight).copy(alpha = 0.88f),
+                                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isHybridMap) Icons.Filled.Map else Icons.Filled.SatelliteAlt,
+                                            contentDescription = if (isHybridMap) "Standard map" else "Satellite map",
+                                            tint = MergeTopBarText,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = if (isHybridMap) "Map" else "Satellite",
+                                            color = MergeTopBarText,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Zoom controls
                         Row(
                             modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Zoom:",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textSecondary,
+                            )
+                            MergeZoomPill(label = "Both") { focusMapOnBothPins() }
+                            MergeZoomPill(label = "Pin A") {
+                                focusMapOn(firstMarker.latitude, firstMarker.longitude, Locations.MARKER_ZOOM_DELTA)
+                            }
+                            MergeZoomPill(label = "Pin B") {
+                                focusMapOn(secondMarker.latitude, secondMarker.longitude, Locations.MARKER_ZOOM_DELTA)
+                            }
+                        }
+
+                        // 3-way placement selector
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             MergeQuickChip(
                                 label = "Use A (#${firstMarker.id})",
-                                selected = useFirstLocation,
-                                onClick = { useFirstLocation = true },
+                                selected = locationMode == MergeLocationMode.FIRST,
+                                onClick = {
+                                    locationMode = MergeLocationMode.FIRST
+                                    coordinatesValid = true
+                                    focusMapOn(firstMarker.latitude, firstMarker.longitude, Locations.MARKER_ZOOM_DELTA)
+                                },
                             )
                             MergeQuickChip(
                                 label = "Use B (#${secondMarker.id})",
-                                selected = !useFirstLocation,
-                                onClick = { useFirstLocation = false },
+                                selected = locationMode == MergeLocationMode.SECOND,
+                                onClick = {
+                                    locationMode = MergeLocationMode.SECOND
+                                    coordinatesValid = true
+                                    focusMapOn(secondMarker.latitude, secondMarker.longitude, Locations.MARKER_ZOOM_DELTA)
+                                },
+                            )
+                            MergeQuickChip(
+                                label = "Adjust Pin",
+                                selected = locationMode == MergeLocationMode.CUSTOM,
+                                onClick = {
+                                    if (locationMode != MergeLocationMode.CUSTOM) {
+                                        customLat = chosenLat
+                                        customLng = chosenLng
+                                        coordinatesValid = true
+                                        locationMode = MergeLocationMode.CUSTOM
+                                        focusMapOn(chosenLat, chosenLng, Locations.MARKER_ZOOM_DELTA)
+                                    }
+                                },
                             )
                         }
-                        Text(
-                            text = String.format(Locale.US, "Selected pin: %.5f, %.5f", chosenLat, chosenLng),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            color = palette.textSecondary,
-                        )
+
+                        // Coordinates + Copy
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = String.format(Locale.US, "%s: %.5f, %.5f", selectedPinLabel, chosenLat, chosenLng),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Surface(
+                                onClick = {
+                                    val coords = String.format(Locale.US, "%.6f, %.6f", chosenLat, chosenLng)
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("Marker Coordinates", coords))
+                                    copiedCoordinates = true
+                                    scope.launch {
+                                        delay(2000)
+                                        copiedCoordinates = false
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = palette.surfaceSecondary,
+                                border = BorderStroke(1.dp, palette.borderSubtle),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (copiedCoordinates) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                                        contentDescription = "Copy coordinates",
+                                        tint = if (copiedCoordinates) palette.goGreen else palette.primary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = if (copiedCoordinates) "Copied" else "Copy",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (copiedCoordinates) palette.goGreen else palette.primary,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isAdjustingPin) {
+                            CoordinateInputFields(
+                                latitude = customLat,
+                                longitude = customLng,
+                                enabled = !isMerging,
+                                onValidityChange = { coordinatesValid = it },
+                                onCoordinateChange = { newLat, newLng ->
+                                    customLat = newLat
+                                    customLng = newLng
+                                    focusMapOn(newLat, newLng, Locations.MARKER_ZOOM_DELTA)
+                                },
+                            )
+                        }
+
+                        // One-tap Google Street View comparison buttons
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            MergeStreetViewButton(
+                                label = "Street View A",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    openGoogleStreetView(context, firstMarker.latitude, firstMarker.longitude)
+                                },
+                            )
+                            MergeStreetViewButton(
+                                label = "Street View B",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    openGoogleStreetView(context, secondMarker.latitude, secondMarker.longitude)
+                                },
+                            )
+                            if (isAdjustingPin) {
+                                MergeStreetViewButton(
+                                    label = "Custom",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        openGoogleStreetView(context, customLat, customLng)
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -696,6 +1044,54 @@ fun MergeMarkersScreen(
             onDismiss = { showConfirm = false },
         )
     }
+
+    expandedPhoto?.let { preview ->
+        Dialog(
+            onDismissRequest = { expandedPhoto = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+            ) {
+                AsyncImage(
+                    model = preview.entry.url,
+                    contentDescription = "Photo from ${preview.sourceLabel}",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 56.dp),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Photo from ${preview.sourceLabel}",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    IconButton(
+                        onClick = { expandedPhoto = null },
+                        modifier = Modifier.testTag(TestIds.PHOTO_FULLSCREEN_CLOSE),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close",
+                            tint = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -775,5 +1171,66 @@ private fun MergeQuickChip(
             color = if (selected) palette.onPrimary else palette.primary,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
         )
+    }
+}
+
+@Composable
+private fun MergeZoomPill(
+    label: String,
+    onClick: () -> Unit,
+) {
+    val palette = lahmPalette
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = palette.surfaceSecondary,
+        border = BorderStroke(1.dp, palette.borderSubtle),
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.primary,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun MergeStreetViewButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val palette = lahmPalette
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = palette.primary,
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Streetview,
+                contentDescription = null,
+                tint = palette.onPrimary,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                color = palette.onPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

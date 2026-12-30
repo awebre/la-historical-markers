@@ -13,7 +13,7 @@ public class PasskeySettings
         "694EQ53NPH.com.austinwebre.lahistoricalmarkers"
     };
 
-    public string AndroidPackageName { get; set; } = "com.austinwebre.lahistoricalmarkers";
+    public string AndroidPackageName { get; set; } = "com.austinwebre.lahistoricalmarkers.v2";
 
     public string[] AndroidSha256Fingerprints { get; set; } = Array.Empty<string>();
 }

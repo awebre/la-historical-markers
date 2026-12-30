@@ -237,3 +237,153 @@ public sealed class PasskeyRegisterVerifyEndpoint : Endpoint<PasskeyRegisterVeri
         await Send.OkAsync(response, ct);
     }
 }
+
+public sealed class AnonymousPasskeyRegisterOptionsRequest
+{
+    public string? DisplayName { get; set; }
+}
+
+public sealed class AnonymousPasskeyRegisterOptionsEndpoint
+    : Endpoint<AnonymousPasskeyRegisterOptionsRequest, PasskeyOptionsResponse>
+{
+    private readonly IPasskeyHandler<AppUser> passkeyHandler;
+    private readonly AuthChallengeService challengeService;
+
+    public AnonymousPasskeyRegisterOptionsEndpoint(
+        IPasskeyHandler<AppUser> passkeyHandler,
+        AuthChallengeService challengeService)
+    {
+        this.passkeyHandler = passkeyHandler;
+        this.challengeService = challengeService;
+    }
+
+    public override void Configure()
+    {
+        Post("auth/passkeys/register/anonymous/options");
+        AllowAnonymous();
+    }
+
+    public override async Task HandleAsync(AnonymousPasskeyRegisterOptionsRequest req, CancellationToken ct)
+    {
+        var targetUserId = Guid.NewGuid();
+        var suffix = targetUserId.ToString("N")[..8];
+        var userName = $"explorer-{suffix}";
+        var rawDisplay = string.IsNullOrWhiteSpace(req.DisplayName)
+            ? "LAHM Explorer"
+            : req.DisplayName.Trim();
+        if (rawDisplay.Length > 128)
+        {
+            rawDisplay = rawDisplay[..128];
+        }
+
+        var userEntity = new PasskeyUserEntity
+        {
+            Id = targetUserId.ToString(),
+            Name = userName,
+            DisplayName = rawDisplay
+        };
+
+        var creationResult = await passkeyHandler.MakeCreationOptionsAsync(userEntity, HttpContext);
+        var stateJson = creationResult.AttestationState
+            ?? throw new InvalidOperationException("Passkey handler returned null attestation state.");
+        var challengeId = await challengeService.SaveChallengeAsync(
+            AuthChallengeService.PurposeRegisterAnonymous,
+            stateJson,
+            userId: targetUserId,
+            inviteId: null,
+            userName: userName,
+            displayName: rawDisplay,
+            cancellationToken: ct);
+
+        await Send.OkAsync(new PasskeyOptionsResponse(challengeId, creationResult.CreationOptionsJson), ct);
+    }
+}
+
+public sealed class AnonymousPasskeyRegisterVerifyEndpoint
+    : Endpoint<PasskeyRegisterVerifyRequest, AuthTokenResponse>
+{
+    private readonly IPasskeyHandler<AppUser> passkeyHandler;
+    private readonly AuthChallengeService challengeService;
+    private readonly DapperUserStore userStore;
+    private readonly SessionService sessionService;
+
+    public AnonymousPasskeyRegisterVerifyEndpoint(
+        IPasskeyHandler<AppUser> passkeyHandler,
+        AuthChallengeService challengeService,
+        DapperUserStore userStore,
+        SessionService sessionService)
+    {
+        this.passkeyHandler = passkeyHandler;
+        this.challengeService = challengeService;
+        this.userStore = userStore;
+        this.sessionService = sessionService;
+    }
+
+    public override void Configure()
+    {
+        Post("auth/passkeys/register/anonymous/verify");
+        AllowAnonymous();
+    }
+
+    public override async Task HandleAsync(PasskeyRegisterVerifyRequest req, CancellationToken ct)
+    {
+        if (req.ChallengeId == Guid.Empty || string.IsNullOrWhiteSpace(req.CredentialJson))
+        {
+            AddError("ChallengeId and CredentialJson are required.");
+            await Send.ErrorsAsync(400, ct);
+            return;
+        }
+
+        var challenge = await challengeService.ConsumeChallengeAsync(
+            req.ChallengeId,
+            AuthChallengeService.PurposeRegisterAnonymous,
+            ct);
+
+        if (challenge is null)
+        {
+            AddError("Registration challenge is invalid or expired.");
+            await Send.ErrorsAsync(400, ct);
+            return;
+        }
+
+        var attestationResult = await passkeyHandler.PerformAttestationAsync(new PasskeyAttestationContext
+        {
+            HttpContext = HttpContext,
+            CredentialJson = req.CredentialJson,
+            AttestationState = challenge.StateJson
+        });
+
+        if (!attestationResult.Succeeded || attestationResult.Passkey is null)
+        {
+            AddError(attestationResult.Failure?.Message ?? "Passkey attestation failed.");
+            await Send.ErrorsAsync(400, ct);
+            return;
+        }
+
+        var rawLabel = string.IsNullOrWhiteSpace(req.DeviceLabel)
+            ? "Passkey"
+            : req.DeviceLabel.Trim();
+        attestationResult.Passkey.Name = rawLabel.Length <= 128 ? rawLabel : rawLabel[..128];
+
+        var (success, error, user, roles) = await userStore.CompletePasskeyRegistrationAsync(
+            challenge,
+            attestationResult.Passkey,
+            ct);
+
+        if (!success || user is null)
+        {
+            AddError(error ?? "Unable to complete passkey registration.");
+            await Send.ErrorsAsync(400, ct);
+            return;
+        }
+
+        var response = await sessionService.CreateSessionAsync(
+            user,
+            roles,
+            req.DeviceLabel,
+            ct,
+            credentialId: attestationResult.Passkey.CredentialId,
+            passkeyVerifiedAt: DateTimeOffset.UtcNow);
+        await Send.OkAsync(response, ct);
+    }
+}

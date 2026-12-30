@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreLocation
 import MapKit
 import Shared
 
@@ -6,6 +7,18 @@ struct MergeDestination: Identifiable {
     let id = UUID()
     let first: MarkerDto
     let second: MarkerDto
+}
+
+private enum MergeLocationMode: Equatable {
+    case first
+    case second
+    case custom
+}
+
+private struct MergePhotoPreviewItem: Identifiable {
+    let id = UUID()
+    let urlString: String
+    let caption: String
 }
 
 struct MergeMarkersView: View {
@@ -16,7 +29,21 @@ struct MergeMarkersView: View {
     let onDismiss: () -> Void
 
     @State private var keepFirst: Bool
-    @State private var useFirstLocation: Bool
+    @State private var locationMode: MergeLocationMode
+    @State private var customLatitude: Double
+    @State private var customLongitude: Double
+    @State private var coordinatesValid = true
+    @State private var isHybridMap = false
+    @State private var isMapMoving = false
+    @State private var suppressCenterPinUpdates = false
+    @State private var suppressCameraTask: Task<Void, Never>? = nil
+    @State private var coordinateFocusTask: Task<Void, Never>? = nil
+    @State private var cameraNudgeSign: Double = 1.0
+    @State private var copiedCoordinates = false
+    @State private var lookAroundScene: MKLookAroundScene? = nil
+    @State private var lookAroundSceneId = UUID()
+    @State private var showLookAroundViewer = false
+    @State private var expandedPhoto: MergePhotoPreviewItem? = nil
     @State private var name: String
     @State private var descriptionText: String
     @State private var markerType: MarkerType
@@ -70,7 +97,9 @@ struct MergeMarkersView: View {
         let spanLng = max(0.004, abs(firstMarker.longitude - secondMarker.longitude) * 2.4)
 
         _keepFirst = State(initialValue: defaultKeepFirst)
-        _useFirstLocation = State(initialValue: defaultKeepFirst)
+        _locationMode = State(initialValue: defaultKeepFirst ? .first : .second)
+        _customLatitude = State(initialValue: primary.latitude)
+        _customLongitude = State(initialValue: primary.longitude)
         _name = State(initialValue: primary.name.isEmpty ? (defaultKeepFirst ? secondMarker.name : firstMarker.name) : primary.name)
         _descriptionText = State(initialValue: primary.description_.isEmpty ? (defaultKeepFirst ? secondMarker.description_ : firstMarker.description_) : primary.description_)
         _markerType = State(initialValue: primary.type)
@@ -93,13 +122,44 @@ struct MergeMarkersView: View {
     }
 
     private var chosenLocation: (lat: Double, lng: Double) {
-        useFirstLocation
-            ? (firstMarker.latitude, firstMarker.longitude)
-            : (secondMarker.latitude, secondMarker.longitude)
+        switch locationMode {
+        case .first:
+            return (firstMarker.latitude, firstMarker.longitude)
+        case .second:
+            return (secondMarker.latitude, secondMarker.longitude)
+        case .custom:
+            return (customLatitude, customLongitude)
+        }
+    }
+
+    private var selectedPinLabel: String {
+        switch locationMode {
+        case .first: return "Pin A (#\(firstMarker.id))"
+        case .second: return "Pin B (#\(secondMarker.id))"
+        case .custom: return "Custom Pin"
+        }
+    }
+
+    private var distanceBetweenPinsText: String {
+        let locA = CLLocation(latitude: firstMarker.latitude, longitude: firstMarker.longitude)
+        let locB = CLLocation(latitude: secondMarker.latitude, longitude: secondMarker.longitude)
+        let meters = locA.distance(from: locB)
+        let feet = meters * 3.28084
+        if feet < 1000 {
+            return "\(Int(feet.rounded())) ft apart"
+        }
+        let miles = meters / 1609.344
+        return String(format: "%.2f mi apart", miles)
+    }
+
+    private var lookAroundTaskKey: String {
+        String(format: "%.5f,%.5f", chosenLocation.lat, chosenLocation.lng)
     }
 
     private var canSubmit: Bool {
-        !isMerging && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isMerging
+            && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (locationMode != .custom || coordinatesValid)
     }
 
     var body: some View {
@@ -205,6 +265,20 @@ struct MergeMarkersView: View {
             Text(
                 "Keep marker #\(survivingMarker.id) with \(selectedPhotoGuids.count) \(selectedPhotoGuids.count == 1 ? "photo" : "photos") and permanently delete marker #\(deletedMarker.id)? Any reports and photo references will transfer to #\(survivingMarker.id)."
             )
+        }
+        .task(id: lookAroundTaskKey) {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            await fetchLookAroundScene(latitude: chosenLocation.lat, longitude: chosenLocation.lng)
+        }
+        .fullScreenCover(item: $expandedPhoto) { preview in
+            MergePhotoLightbox(urlString: preview.urlString, caption: preview.caption) {
+                expandedPhoto = nil
+            }
+        }
+        .onDisappear {
+            suppressCameraTask?.cancel()
+            coordinateFocusTask?.cancel()
         }
     }
 
@@ -352,6 +426,23 @@ struct MergeMarkersView: View {
                                     .background(Circle().fill(Color.black.opacity(0.45)))
                                     .padding(6)
                             }
+                            .overlay(alignment: .bottomTrailing) {
+                                Button {
+                                    expandedPhoto = MergePhotoPreviewItem(
+                                        urlString: item.entry.url,
+                                        caption: "Photo from \(item.sourceLabel)"
+                                    )
+                                } label: {
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(6)
+                                        .background(Color.black.opacity(0.62), in: Circle())
+                                        .padding(6)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Expand photo from \(item.sourceLabel)")
+                            }
                             .onTapGesture {
                                 togglePhotoSelection(item.entry.guid)
                             }
@@ -389,62 +480,265 @@ struct MergeMarkersView: View {
 
     private var locationSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            BrassKicker(text: "3. PIN LOCATION")
-
-            Map(position: $cameraPosition, interactionModes: []) {
-                Annotation("A (#\(firstMarker.id))", coordinate: firstMarker.coordinate, anchor: .bottom) {
-                    VStack(spacing: 2) {
-                        Text("A")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(useFirstLocation ? LahmColors.primary : Color.gray, in: Capsule())
-                        MarkerIconPlaque(type: firstMarker.type, size: useFirstLocation ? 28 : 22)
-                            .opacity(useFirstLocation ? 1.0 : 0.65)
-                    }
-                }
-                .annotationTitles(.hidden)
-
-                Annotation("B (#\(secondMarker.id))", coordinate: secondMarker.coordinate, anchor: .bottom) {
-                    VStack(spacing: 2) {
-                        Text("B")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(!useFirstLocation ? LahmColors.primary : Color.gray, in: Capsule())
-                        MarkerIconPlaque(type: secondMarker.type, size: !useFirstLocation ? 28 : 22)
-                            .opacity(!useFirstLocation ? 1.0 : 0.65)
-                    }
-                }
-                .annotationTitles(.hidden)
+            HStack {
+                BrassKicker(text: "3. PIN LOCATION")
+                Spacer()
+                Text(distanceBetweenPinsText)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(LahmColors.primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(LahmColors.accent.opacity(0.2), in: Capsule())
             }
-            .frame(height: 170)
+
+            ZStack {
+                Map(
+                    position: $cameraPosition,
+                    interactionModes: locationMode == .custom ? [.pan, .zoom] : []
+                ) {
+                    Annotation("A (#\(firstMarker.id))", coordinate: firstMarker.coordinate, anchor: .bottom) {
+                        VStack(spacing: 2) {
+                            Text("A")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(locationMode == .first ? LahmColors.primary : Color.gray, in: Capsule())
+                            MarkerIconPlaque(type: firstMarker.type, size: locationMode == .first ? 28 : 22)
+                                .opacity(locationMode == .first ? 1.0 : 0.65)
+                        }
+                    }
+                    .annotationTitles(.hidden)
+
+                    Annotation("B (#\(secondMarker.id))", coordinate: secondMarker.coordinate, anchor: .bottom) {
+                        VStack(spacing: 2) {
+                            Text("B")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(locationMode == .second ? LahmColors.primary : Color.gray, in: Capsule())
+                            MarkerIconPlaque(type: secondMarker.type, size: locationMode == .second ? 28 : 22)
+                                .opacity(locationMode == .second ? 1.0 : 0.65)
+                        }
+                    }
+                    .annotationTitles(.hidden)
+                }
+                .mapStyle(isHybridMap ? .hybrid(elevation: .realistic) : .standard(elevation: .realistic))
+                .onMapCameraChange(frequency: .continuous) { context in
+                    guard locationMode == .custom, !suppressCenterPinUpdates else { return }
+                    isMapMoving = true
+                    customLatitude = context.region.center.latitude
+                    customLongitude = context.region.center.longitude
+                }
+                .onMapCameraChange(frequency: .onEnd) { context in
+                    guard locationMode == .custom, !suppressCenterPinUpdates else { return }
+                    isMapMoving = false
+                    customLatitude = context.region.center.latitude
+                    customLongitude = context.region.center.longitude
+                    coordinatesValid = true
+                }
+
+                if locationMode == .custom {
+                    VStack(spacing: 0) {
+                        MarkerIconPlaque(type: markerType, size: 32)
+                            .shadow(color: Color.black.opacity(0.35), radius: 5, y: 2)
+                            .offset(y: isMapMoving ? -8 : 0)
+                        Circle()
+                            .fill(Color.black.opacity(0.28))
+                            .frame(width: isMapMoving ? 10 : 7, height: isMapMoving ? 5 : 3.5)
+                            .offset(y: 2)
+                    }
+                    .offset(y: -18)
+                    .allowsHitTesting(false)
+                    .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isMapMoving)
+                }
+
+                VStack {
+                    HStack {
+                        if locationMode == .custom {
+                            Label("Pan map to position pin", systemImage: "arrow.up.and.down.and.arrow.left.and.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(LahmColors.onPrimary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(LahmColors.primary.opacity(0.92), in: Capsule())
+                        }
+                        Spacer()
+                        Button {
+                            isHybridMap.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: isHybridMap ? "map.fill" : "globe.americas.fill")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text(isHybridMap ? "Map" : "Satellite")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                            }
+                            .foregroundColor(LahmColors.lightText)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(LahmColors.plaqueHeaderBar.opacity(0.88), in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(LahmColors.accent.opacity(0.5), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                }
+                .padding(8)
+            }
+            .frame(height: locationMode == .custom ? 220 : 190)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(LahmColors.separator, lineWidth: 1)
             )
 
+            // Map zoom presets
+            HStack(spacing: 6) {
+                Text("Zoom:")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(LahmColors.textSecondary)
+                zoomPill("Both") {
+                    focusMapOnBothPins()
+                }
+                zoomPill("Pin A") {
+                    focusMapOn(latitude: firstMarker.latitude, longitude: firstMarker.longitude, delta: Locations.shared.MARKER_ZOOM_DELTA)
+                }
+                zoomPill("Pin B") {
+                    focusMapOn(latitude: secondMarker.latitude, longitude: secondMarker.longitude, delta: Locations.shared.MARKER_ZOOM_DELTA)
+                }
+                Spacer()
+            }
+
+            // 3-way placement selector
             HStack(spacing: 8) {
                 quickPickChip(
                     title: "Use A (#\(firstMarker.id))",
-                    isSelected: useFirstLocation
+                    isSelected: locationMode == .first
                 ) {
-                    useFirstLocation = true
+                    locationMode = .first
+                    coordinatesValid = true
+                    focusMapOn(latitude: firstMarker.latitude, longitude: firstMarker.longitude, delta: Locations.shared.MARKER_ZOOM_DELTA)
                 }
                 quickPickChip(
                     title: "Use B (#\(secondMarker.id))",
-                    isSelected: !useFirstLocation
+                    isSelected: locationMode == .second
                 ) {
-                    useFirstLocation = false
+                    locationMode = .second
+                    coordinatesValid = true
+                    focusMapOn(latitude: secondMarker.latitude, longitude: secondMarker.longitude, delta: Locations.shared.MARKER_ZOOM_DELTA)
+                }
+                quickPickChip(
+                    title: "Adjust Pin",
+                    isSelected: locationMode == .custom
+                ) {
+                    if locationMode != .custom {
+                        let start = chosenLocation
+                        customLatitude = start.lat
+                        customLongitude = start.lng
+                        coordinatesValid = true
+                        locationMode = .custom
+                        focusMapOn(latitude: start.lat, longitude: start.lng, delta: Locations.shared.MARKER_ZOOM_DELTA)
+                    }
                 }
             }
 
-            Text(String(format: "Selected pin: %.5f, %.5f", chosenLocation.lat, chosenLocation.lng))
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundColor(LahmColors.textSecondary)
+            // Coordinates + Copy
+            HStack(spacing: 8) {
+                Text(String(format: "%@: %.5f, %.5f", selectedPinLabel, chosenLocation.lat, chosenLocation.lng))
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundColor(LahmColors.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 4)
+                Button {
+                    copySelectedCoordinates()
+                } label: {
+                    Label(copiedCoordinates ? "Copied" : "Copy", systemImage: copiedCoordinates ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(copiedCoordinates ? LahmColors.secondaryPin : LahmColors.primary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(LahmColors.lightBackground, in: Capsule())
+                        .overlay(Capsule().strokeBorder(LahmColors.separator, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if locationMode == .custom {
+                CoordinateInputFields(
+                    latitude: customLatitude,
+                    longitude: customLongitude,
+                    disabled: isMerging,
+                    onValidityChange: { coordinatesValid = $0 }
+                ) { newLat, newLng in
+                    customLatitude = newLat
+                    customLongitude = newLng
+                    scheduleCoordinateFocus(latitude: newLat, longitude: newLng)
+                }
+            }
+
+            // One-tap Google Street View comparison buttons
+            HStack(spacing: 8) {
+                streetViewButton(title: "Street View A") {
+                    openGoogleStreetView(latitude: firstMarker.latitude, longitude: firstMarker.longitude)
+                }
+                streetViewButton(title: "Street View B") {
+                    openGoogleStreetView(latitude: secondMarker.latitude, longitude: secondMarker.longitude)
+                }
+                if locationMode == .custom {
+                    streetViewButton(title: "Custom") {
+                        openGoogleStreetView(latitude: customLatitude, longitude: customLongitude)
+                    }
+                }
+            }
+
+            // Live Apple Look Around preview for whichever pin is currently selected
+            if let lookAroundScene {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "binoculars.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(LahmColors.primary)
+                        Text("LOOK AROUND — \(selectedPinLabel.uppercased())")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .tracking(0.6)
+                            .foregroundColor(LahmColors.textSecondary)
+                    }
+
+                    Button {
+                        showLookAroundViewer = true
+                    } label: {
+                        ZStack(alignment: .bottomTrailing) {
+                            LookAroundPreview(initialScene: lookAroundScene)
+                                .id(lookAroundSceneId)
+                                .allowsHitTesting(false)
+
+                            Label("Explore", systemImage: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(LahmColors.lightText)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(LahmColors.plaqueHeaderBar.opacity(0.86), in: Capsule())
+                                .padding(8)
+                        }
+                        .frame(height: 132)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(LahmColors.separator, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .lookAroundViewer(
+                        isPresented: $showLookAroundViewer,
+                        initialScene: lookAroundScene
+                    )
+                }
+                .padding(.top, 2)
+            }
         }
         .padding(14)
         .background(LahmColors.surfaceSecondary.opacity(0.6), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -452,6 +746,119 @@ struct MergeMarkersView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(LahmColors.separator, lineWidth: 1)
         )
+    }
+
+    private func zoomPill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(LahmColors.primary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(LahmColors.lightBackground, in: Capsule())
+                .overlay(Capsule().strokeBorder(LahmColors.separator, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func streetViewButton(title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "figure.walk.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .foregroundColor(LahmColors.onPrimary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(LahmColors.primary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func focusMapOnBothPins() {
+        let midLat = (firstMarker.latitude + secondMarker.latitude) / 2.0
+        let midLng = (firstMarker.longitude + secondMarker.longitude) / 2.0
+        let spanLat = max(0.004, abs(firstMarker.latitude - secondMarker.latitude) * 2.4)
+        let spanLng = max(0.004, abs(firstMarker.longitude - secondMarker.longitude) * 2.4)
+        suppressCameraTask?.cancel()
+        suppressCenterPinUpdates = true
+        let nudge = cameraNudgeSign * 1e-6
+        cameraNudgeSign *= -1
+        withAnimation(.easeInOut(duration: 0.28)) {
+            cameraPosition = .region(MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: midLat, longitude: midLng),
+                span: MKCoordinateSpan(latitudeDelta: spanLat + nudge, longitudeDelta: spanLng + nudge)
+            ))
+        }
+        suppressCameraTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            suppressCenterPinUpdates = false
+            isMapMoving = false
+        }
+    }
+
+    private func focusMapOn(latitude: Double, longitude: Double, delta: Double) {
+        suppressCameraTask?.cancel()
+        suppressCenterPinUpdates = true
+        let nudge = cameraNudgeSign * 1e-6
+        cameraNudgeSign *= -1
+        withAnimation(.easeInOut(duration: 0.28)) {
+            cameraPosition = .region(MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
+                span: MKCoordinateSpan(latitudeDelta: max(0.0002, delta + nudge), longitudeDelta: max(0.0002, delta + nudge))
+            ))
+        }
+        suppressCameraTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            suppressCenterPinUpdates = false
+            isMapMoving = false
+        }
+    }
+
+    private func scheduleCoordinateFocus(latitude: Double, longitude: Double) {
+        coordinateFocusTask?.cancel()
+        coordinateFocusTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            focusMapOn(latitude: latitude, longitude: longitude, delta: Locations.shared.MARKER_ZOOM_DELTA)
+        }
+    }
+
+    private func fetchLookAroundScene(latitude: Double, longitude: Double) async {
+        let request = MKLookAroundSceneRequest(coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude))
+        if let scene = try? await request.scene {
+            guard !Task.isCancelled else { return }
+            lookAroundScene = scene
+            lookAroundSceneId = UUID()
+        } else if !Task.isCancelled {
+            lookAroundScene = nil
+        }
+    }
+
+    private func copySelectedCoordinates() {
+        UIPasteboard.general.string = String(format: "%.6f, %.6f", chosenLocation.lat, chosenLocation.lng)
+        copiedCoordinates = true
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            copiedCoordinates = false
+        }
+    }
+
+    private func openGoogleStreetView(latitude: Double, longitude: Double) {
+        let appUrlString = "comgooglemaps://?center=\(latitude),\(longitude)&mapmode=streetview"
+        if let appUrl = URL(string: appUrlString), UIApplication.shared.canOpenURL(appUrl) {
+            UIApplication.shared.open(appUrl)
+            return
+        }
+        if let webUrl = URL(string: "https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=\(latitude),\(longitude)") {
+            UIApplication.shared.open(webUrl)
+        }
     }
 
     private var detailsSection: some View {
@@ -599,6 +1006,68 @@ struct MergeMarkersView: View {
             self.error = error.localizedDescription.isEmpty
                 ? "Failed to merge markers. Please try again."
                 : error.localizedDescription
+        }
+    }
+}
+
+private struct MergePhotoLightbox: View {
+    let urlString: String
+    let caption: String
+    let onDismiss: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private func close() {
+        onDismiss()
+        dismiss()
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let url = URL(string: urlString) {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    case .failure:
+                        VStack(spacing: 8) {
+                            Image(systemName: "photo.badge.exclamationmark")
+                                .font(.system(size: 32))
+                                .foregroundColor(.white.opacity(0.7))
+                            Text("Could not load photo.")
+                                .foregroundColor(.white.opacity(0.7))
+                        }
+                    default:
+                        ProgressView().tint(.white)
+                    }
+                }
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack {
+                Text(caption)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.85))
+                Spacer()
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 44, height: 44)
+                        .lahmGlassCircle(tint: Color.black.opacity(0.55), interactive: true)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier(TestIds.shared.PHOTO_FULLSCREEN_CLOSE)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
+            .background(Color.black)
         }
     }
 }

@@ -11,6 +11,7 @@ using LaHistoricalMarkers.Core.Features.FileStorage;
 using LaHistoricalMarkers.Core.Features.MarkerPhotos;
 using LaHistoricalMarkers.Core.Features.Markers;
 using LaHistoricalMarkers.Core.Features.Moderation;
+using LaHistoricalMarkers.Core.Features.Notifications;
 using LaHistoricalMarkers.Core.Infrastructure;
 using LAHistoricalMarkers.Core.Settings;
 using LAHistoricalMarkers.Web;
@@ -44,6 +45,7 @@ builder.Services.AddScoped<OtpAuthService>();
 builder.Services.AddScoped<MarkersService>();
 builder.Services.AddSingleton<QueueService>();
 builder.Services.AddScoped<ModerationService>();
+builder.Services.AddScoped<PushTokenService>();
 
 builder.Services.AddScoped<GetMarkerByIdRequestHandler>();
 builder.Services.AddScoped<GetMarkerCountQueryHandler>();
@@ -52,6 +54,7 @@ builder.Services.AddScoped<GetMarkerTextSearchRequestHandler>();
 builder.Services.AddScoped<UploadPhotoRequestHandler>();
 builder.Services.AddScoped<DeleteMarkerPhotoRequestHandler>();
 builder.Services.AddScoped<SubmitMarkerRequestHandler>();
+builder.Services.AddScoped<GetAuthoredMarkersRequestHandler>();
 builder.Services.AddScoped<GetMarkerPhotosByMarkerIdsQueryHandler>();
 
 //Bind settings from config

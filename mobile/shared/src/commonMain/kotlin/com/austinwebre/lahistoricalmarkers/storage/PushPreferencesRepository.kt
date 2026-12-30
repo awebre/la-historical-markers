@@ -1,0 +1,43 @@
+package com.austinwebre.lahistoricalmarkers.storage
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+class PushPreferencesRepository(
+    private val store: KeyValueStore,
+) {
+    companion object {
+        const val KEY_MODERATOR_PUSH_ENABLED = "MODERATOR_PUSH_ENABLED"
+        const val KEY_LAST_FCM_TOKEN = "LAST_REGISTERED_FCM_TOKEN"
+    }
+
+    private val _isEnabled = MutableStateFlow(store.getString(KEY_MODERATOR_PUSH_ENABLED) == "true")
+    val isEnabled: StateFlow<Boolean> = _isEnabled.asStateFlow()
+
+    val currentEnabled: Boolean
+        get() = _isEnabled.value
+
+    fun setEnabled(enabled: Boolean) {
+        store.putString(KEY_MODERATOR_PUSH_ENABLED, if (enabled) "true" else "false")
+        _isEnabled.value = enabled
+    }
+
+    fun getLastRegisteredToken(): String? =
+        store.getString(KEY_LAST_FCM_TOKEN)?.takeIf { it.isNotBlank() }
+
+    fun setLastRegisteredToken(token: String?) {
+        val clean = token?.trim().orEmpty()
+        if (clean.isEmpty()) {
+            store.remove(KEY_LAST_FCM_TOKEN)
+        } else {
+            store.putString(KEY_LAST_FCM_TOKEN, clean)
+        }
+    }
+
+    fun clearRegistration() {
+        store.remove(KEY_LAST_FCM_TOKEN)
+        store.putString(KEY_MODERATOR_PUSH_ENABLED, "false")
+        _isEnabled.value = false
+    }
+}

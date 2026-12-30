@@ -89,6 +89,11 @@ internal data class PasskeyRegisterOptionsRequest(
 )
 
 @Serializable
+internal data class AnonymousPasskeyRegisterOptionsRequest(
+    val displayName: String? = null,
+)
+
+@Serializable
 internal data class PasskeyVerifyRequest(
     val challengeId: String,
     val credentialJson: String,

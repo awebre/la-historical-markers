@@ -12,11 +12,14 @@
 		1AFD5C62AB4CF214D4230ECD /* LAHistoricalMarkersApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D5FD1BF832125E96C5BBFE1 /* LAHistoricalMarkersApp.swift */; };
 		21232DBE0254F726679A7211 /* ExploreScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BE97851E6584F3516A8E0D1 /* ExploreScreen.swift */; };
 		2A4F7AE3BE9216854F155BBB /* IosPasskeyProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FD8B94D3429DE5B62C15E48 /* IosPasskeyProvider.swift */; };
+		31273BA6C85C36B4CEAAD8C8 /* PushNotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9596851DEE96B4807A7DC5EE /* PushNotificationManager.swift */; };
 		333A939569D0F7F48E91904F /* MergeMarkersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33BE630ECB94DB7F6E5BC301 /* MergeMarkersView.swift */; };
 		3E1721F214662765483C2374 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B312989C7DE8782345BA5AE8 /* Assets.xcassets */; };
+		51DAB67BE4FB6007D2CDC83F /* FirebaseMessaging in Frameworks */ = {isa = PBXBuildFile; productRef = 8236AA3879E8698EA91BDC03 /* FirebaseMessaging */; };
 		54118F6C2E1D9549AB392E55 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 7595D7C959956EDB5CFC4E4B /* AppIcon.icon */; };
 		5E4D09F6D27561E6E8194DE9 /* SafariView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 897CDB643EECD2A31D80B1CF /* SafariView.swift */; };
 		640D53DCE0160EAB9C50599E /* OnDeviceIntelligence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D6565BB6B649B3F68FADF49 /* OnDeviceIntelligence.swift */; };
+		6CDE2BEADEB650386B8CC0EF /* FirebaseCore in Frameworks */ = {isa = PBXBuildFile; productRef = EEEED2AD9C733E603A38D526 /* FirebaseCore */; };
 		7A11F8D4154BC1717D2B7A85 /* AdminScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C25DB0BA253AB886BEF7799 /* AdminScreen.swift */; };
 		7EC153D0FFA47FA39C8C779A /* ModerationDashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A06AA6107DB91C436F245C96 /* ModerationDashboardView.swift */; };
 		7F28BEAB77D7E3471F63C48F /* SubmitMarkerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF02BB018410B43DBB620A43 /* SubmitMarkerView.swift */; };
@@ -43,6 +46,7 @@
 		6D6565BB6B649B3F68FADF49 /* OnDeviceIntelligence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceIntelligence.swift; sourceTree = "<group>"; };
 		7595D7C959956EDB5CFC4E4B /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		897CDB643EECD2A31D80B1CF /* SafariView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariView.swift; sourceTree = "<group>"; };
+		9596851DEE96B4807A7DC5EE /* PushNotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushNotificationManager.swift; sourceTree = "<group>"; };
 		9BE97851E6584F3516A8E0D1 /* ExploreScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExploreScreen.swift; sourceTree = "<group>"; };
 		9FD8B94D3429DE5B62C15E48 /* IosPasskeyProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IosPasskeyProvider.swift; sourceTree = "<group>"; };
 		A06AA6107DB91C436F245C96 /* ModerationDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModerationDashboardView.swift; sourceTree = "<group>"; };
@@ -56,6 +60,18 @@
 		D69ED47BC80779EC2DA39D46 /* KeychainTokenStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainTokenStorage.swift; sourceTree = "<group>"; };
 		FB92BB6050A8AF7600D1C30B /* TermsAndConditionsModal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TermsAndConditionsModal.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		85B4B857993469D85BA94254 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6CDE2BEADEB650386B8CC0EF /* FirebaseCore in Frameworks */,
+				51DAB67BE4FB6007D2CDC83F /* FirebaseMessaging in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		1CFFA7D212FD2E352648B44B /* Products */ = {
@@ -106,6 +122,7 @@
 				9FD8B94D3429DE5B62C15E48 /* IosPasskeyProvider.swift */,
 				D69ED47BC80779EC2DA39D46 /* KeychainTokenStorage.swift */,
 				6D6565BB6B649B3F68FADF49 /* OnDeviceIntelligence.swift */,
+				9596851DEE96B4807A7DC5EE /* PushNotificationManager.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -154,6 +171,8 @@
 				8E23CC0856EB684EEA9EDC0E /* Compile Kotlin Shared Framework */,
 				906714B2B0DECE30424B8BED /* Sources */,
 				7E07113E1954FC4E0DCD5CA7 /* Resources */,
+				85B4B857993469D85BA94254 /* Frameworks */,
+				F03E4C2AD918F1273FFE646C /* Copy Optional Firebase Config */,
 			);
 			buildRules = (
 			);
@@ -161,6 +180,8 @@
 			);
 			name = LAHistoricalMarkers;
 			packageProductDependencies = (
+				EEEED2AD9C733E603A38D526 /* FirebaseCore */,
+				8236AA3879E8698EA91BDC03 /* FirebaseMessaging */,
 			);
 			productName = LAHistoricalMarkers;
 			productReference = 49A09BC611FABA0160B7CD46 /* LAHistoricalMarkers.app */;
@@ -190,6 +211,9 @@
 			);
 			mainGroup = BDC7DA2281C7D333E270EE69;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				755D635485C5C5B10BE581A3 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 1CFFA7D212FD2E352648B44B /* Products */;
 			projectDirPath = "";
@@ -232,6 +256,25 @@
 			shellPath = /bin/sh;
 			shellScript = "if [ \"YES\" = \"$OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED\" ]; then\n  echo \"Skipping Gradle build task invocation due to OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED environment variable set to \\\"YES\\\"\"\n  exit 0\nfi\nif [ -z \"$JAVA_HOME\" ] || [ ! -x \"$JAVA_HOME/bin/java\" ]; then\n  if [ -d \"/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home\" ]; then\n    export JAVA_HOME=\"/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home\"\n  else\n    export JAVA_HOME=$(/usr/libexec/java_home -v 21 2>/dev/null || /usr/libexec/java_home)\n  fi\nfi\ncd \"$SRCROOT/..\"\n./gradlew :shared:embedAndSignAppleFrameworkForXcode\n";
 		};
+		F03E4C2AD918F1273FFE646C /* Copy Optional Firebase Config */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Copy Optional Firebase Config";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "PLIST_SRC=\"$SRCROOT/iosApp/GoogleService-Info.plist\"\nPLIST_DST=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/GoogleService-Info.plist\"\nif [ -f \"$PLIST_SRC\" ]; then\n  cp \"$PLIST_SRC\" \"$PLIST_DST\"\nelse\n  rm -f \"$PLIST_DST\"\nfi\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -253,6 +296,7 @@
 				7EC153D0FFA47FA39C8C779A /* ModerationDashboardView.swift in Sources */,
 				D3CB4CCEE69558106D24B85B /* MyMarkersScreen.swift in Sources */,
 				640D53DCE0160EAB9C50599E /* OnDeviceIntelligence.swift in Sources */,
+				31273BA6C85C36B4CEAAD8C8 /* PushNotificationManager.swift in Sources */,
 				5E4D09F6D27561E6E8194DE9 /* SafariView.swift in Sources */,
 				031605C432D51D09E6CD98B1 /* SavedMarkerModal.swift in Sources */,
 				1159697EFE34DAAD80AF3776 /* SettingScreen.swift in Sources */,
@@ -477,6 +521,30 @@
 			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		755D635485C5C5B10BE581A3 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/firebase/firebase-ios-sdk";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 11.10.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		8236AA3879E8698EA91BDC03 /* FirebaseMessaging */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 755D635485C5C5B10BE581A3 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseMessaging;
+		};
+		EEEED2AD9C733E603A38D526 /* FirebaseCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 755D635485C5C5B10BE581A3 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseCore;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 0707E82F64F90EF4EC4D97EE /* Project object */;
 }

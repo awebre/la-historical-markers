@@ -3,6 +3,7 @@ import Shared
 
 struct SettingScreen: View {
     @EnvironmentObject private var appState: AppState
+    @ObservedObject private var pushManager = PushNotificationManager.shared
     @Environment(\.openURL) private var openURL
 
     @StateObject private var keyboard = KeyboardObserver()
@@ -179,17 +180,14 @@ struct SettingScreen: View {
                                     .font(LahmTypography.serifRowTitle(16.5, weight: .bold))
                                     .foregroundColor(LahmColors.textPrimary)
 
-                                if user.isAdmin || user.isModerator {
-                                    Text(user.isAdmin ? "Admin" : "Moderator")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundColor(user.isAdmin ? LahmColors.primary : LahmColors.secondaryPin)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(
-                                            (user.isAdmin ? LahmColors.accent : LahmColors.secondaryPin).opacity(0.16),
-                                            in: Capsule()
-                                        )
-                                }
+                                let roleLabel: String = user.isAdmin ? "Admin" : (user.isModerator ? "Moderator" : "Explorer")
+                                let badgeTint: Color = user.isAdmin ? LahmColors.accent : (user.isModerator ? LahmColors.secondaryPin : LahmColors.primary)
+                                Text(roleLabel)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(user.isAdmin ? LahmColors.primary : badgeTint)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(badgeTint.opacity(0.16), in: Capsule())
                             }
 
                             Text("@\(user.userName)")
@@ -233,6 +231,48 @@ struct SettingScreen: View {
                         trailingChevron: true
                     ) {
                         moderationInitialTab = .passkeys
+                    }
+
+                    if user.isModerator || user.isAdmin {
+                        Rectangle()
+                            .fill(LahmColors.separator)
+                            .frame(height: 0.5)
+                            .padding(.leading, 56)
+
+                        HStack(spacing: 12) {
+                            Image(systemName: "bell.badge.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(LahmColors.accent)
+                                .frame(width: 32, height: 32)
+                                .background(LahmColors.accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Moderation Alerts")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundColor(LahmColors.textPrimary)
+                                Text("New submissions, reports & feedback")
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(LahmColors.textSecondary)
+                            }
+
+                            Spacer()
+
+                            Toggle(
+                                "",
+                                isOn: Binding(
+                                    get: { pushManager.isEnabled },
+                                    set: { newValue in
+                                        Task { await pushManager.setModeratorAlertsEnabled(newValue) }
+                                    }
+                                )
+                            )
+                            .labelsHidden()
+                            .tint(LahmColors.primary)
+                            .disabled(pushManager.isUpdating)
+                            .accessibilityIdentifier(TestIds.shared.MODERATION_NOTIFICATIONS_SWITCH)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
                     }
 
                     Rectangle()
@@ -283,6 +323,7 @@ struct SettingScreen: View {
     private func signOut() async {
         isSigningOut = true
         defer { isSigningOut = false }
+        await PushNotificationManager.shared.unregisterOnSignOut()
         try? await appState.container.authSession.signOut()
         appState.showToast("Signed out.")
     }

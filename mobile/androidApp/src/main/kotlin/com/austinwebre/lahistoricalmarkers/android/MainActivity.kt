@@ -70,6 +70,8 @@ import androidx.compose.ui.zIndex
 import com.austinwebre.lahistoricalmarkers.AppContainer
 import com.austinwebre.lahistoricalmarkers.BuildConfig
 import com.austinwebre.lahistoricalmarkers.android.components.openExternalNavigation
+import com.austinwebre.lahistoricalmarkers.android.notifications.PushNotificationManager
+import com.austinwebre.lahistoricalmarkers.android.notifications.PushRoutePayload
 import com.austinwebre.lahistoricalmarkers.android.screens.AdminScreen
 import com.austinwebre.lahistoricalmarkers.android.screens.AuthModal
 import com.austinwebre.lahistoricalmarkers.android.screens.ExploreScreen
@@ -120,6 +122,7 @@ private data class AuthModalLaunch(
 
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = MutableStateFlow<String?>(null)
+    private val pendingPushRoute = MutableStateFlow<PushRoutePayload?>(null)
     private lateinit var appContainer: AppContainer
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -139,14 +142,18 @@ class MainActivity : ComponentActivity() {
         appContainer = (application as LahmApplication).appContainer
 
         intent?.dataString?.let { pendingDeepLink.value = it }
+        PushNotificationManager.extractPushRoute(intent)?.let { pendingPushRoute.value = it }
 
         setContent {
             val deepLinkUrl by pendingDeepLink.collectAsState()
+            val pushRoute by pendingPushRoute.collectAsState()
             LahmTheme {
                 LahmAppRoot(
                     container = appContainer,
                     incomingDeepLink = deepLinkUrl,
                     onDeepLinkConsumed = { pendingDeepLink.value = null },
+                    incomingPushRoute = pushRoute,
+                    onPushRouteConsumed = { pendingPushRoute.value = null },
                 )
             }
         }
@@ -156,6 +163,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         intent.dataString?.let { pendingDeepLink.value = it }
+        PushNotificationManager.extractPushRoute(intent)?.let { pendingPushRoute.value = it }
     }
 }
 
@@ -165,8 +173,11 @@ private fun LahmAppRoot(
     container: AppContainer,
     incomingDeepLink: String?,
     onDeepLinkConsumed: () -> Unit,
+    incomingPushRoute: PushRoutePayload?,
+    onPushRouteConsumed: () -> Unit,
 ) {
     val palette = lahmPalette
+    val context = LocalContext.current
     val authState by container.authSession.state.collectAsState()
     val showModerationTab = authState.isSignedIn &&
         (authState.user?.isModerator == true || authState.user?.isAdmin == true)
@@ -186,6 +197,35 @@ private fun LahmAppRoot(
         if (!showModerationTab && selectedTab == MainTab.MODERATE) {
             selectedTab = MainTab.EXPLORE
         }
+        if (showModerationTab) {
+            PushNotificationManager.syncIfEligible(context, container)
+        }
+    }
+
+    LaunchedEffect(incomingPushRoute, showModerationTab) {
+        val route = incomingPushRoute ?: return@LaunchedEffect
+        if (authState.isRestoring) return@LaunchedEffect
+        if (showModerationTab) {
+            if (route.type == "pending_marker" && route.markerId != null) {
+                showModerationDashboard = false
+                selectedTab = MainTab.MODERATE
+                activeAdminRoute = AdminRoute(markerId = route.markerId, otp = null)
+            } else {
+                activeAdminRoute = null
+                showModerationDashboard = false
+                moderationInitialTab = when (route.tab) {
+                    "reports" -> ModerationTab.REPORTS
+                    "feedback" -> ModerationTab.FEEDBACK
+                    "duplicates" -> ModerationTab.DUPLICATES
+                    "invites" -> ModerationTab.INVITES
+                    "passkeys" -> ModerationTab.PASSKEYS
+                    else -> ModerationTab.PENDING
+                }
+                selectedTab = MainTab.MODERATE
+                moderationRefreshKey++
+            }
+        }
+        onPushRouteConsumed()
     }
 
     LaunchedEffect(Unit) {

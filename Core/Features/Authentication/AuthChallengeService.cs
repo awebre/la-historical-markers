@@ -10,6 +10,7 @@ namespace LaHistoricalMarkers.Core.Features.Authentication;
 public class AuthChallengeService : BaseSqlService
 {
     public const string PurposeRegister = "register";
+    public const string PurposeRegisterAnonymous = "register_anonymous";
     public const string PurposeLogin = "login";
     private static readonly long CleanupIntervalTicks = TimeSpan.FromMinutes(5).Ticks;
     private static long lastCleanupUtcTicks;

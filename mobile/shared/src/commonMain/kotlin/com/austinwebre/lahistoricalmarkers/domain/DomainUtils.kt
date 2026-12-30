@@ -338,6 +338,7 @@ object TestIds {
     const val AUTH_USERNAME_INPUT = "auth_username_input"
     const val AUTH_DISPLAY_NAME_INPUT = "auth_display_name_input"
     const val AUTH_CREATE_PASSKEY_BUTTON = "auth_create_passkey_button"
+    const val AUTH_CREATE_ANONYMOUS_BUTTON = "auth_create_anonymous_button"
     const val AUTH_DEV_LOGIN_BUTTON = "auth_dev_login_button"
     const val AUTH_SIGN_OUT_BUTTON = "auth_sign_out_button"
 
@@ -355,4 +356,5 @@ object TestIds {
     const val DUPLICATE_MERGE_BUTTON = "duplicate_merge_button"
     const val DUPLICATE_NOT_DUPLICATES_BUTTON = "duplicate_not_duplicates_button"
     const val MERGE_MARKERS_SUBMIT_BUTTON = "merge_markers_submit_button"
+    const val MODERATION_NOTIFICATIONS_SWITCH = "moderation_notifications_switch"
 }

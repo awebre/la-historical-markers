@@ -1,5 +1,6 @@
 package com.austinwebre.lahistoricalmarkers.storage
 
+import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerType
 import com.austinwebre.lahistoricalmarkers.model.SavedMarker
 import com.austinwebre.lahistoricalmarkers.model.SavedMarkerCategory
@@ -82,5 +83,73 @@ class RepositoriesTest {
         assertEquals(MarkerType.OFFICIAL, repo.findById(10)?.type)
         assertEquals(MarkerType.OTHER, repo.findById(11)?.type)
         assertEquals(listOf("Favorites"), repo.getAllCustomCategories())
+    }
+
+    @Test
+    fun syncAuthoredMarkersMergesMetadataAndPreservesLocalCategories() {
+        val store = InMemoryKeyValueStore()
+        val repo = SavedMarkersRepository(store)
+
+        // Existing local bookmark (Visited + custom tag, old title before moderator edit)
+        repo.addMarker(
+            SavedMarker(
+                id = 50,
+                name = "Old Draft Title",
+                type = MarkerType.OFFICIAL,
+                latitude = 30.40,
+                longitude = -91.10,
+                categories = listOf(SavedMarkerCategory.VISITED, SavedMarkerCategory.custom("Roadtrip")),
+            ),
+        )
+        // Non-authored local bookmark should remain untouched
+        repo.addMarker(
+            SavedMarker(
+                id = 99,
+                name = "Visited Elsewhere",
+                type = MarkerType.OTHER,
+                latitude = 29.95,
+                longitude = -90.06,
+                categories = listOf(SavedMarkerCategory.FOR_LATER),
+            ),
+        )
+
+        repo.syncAuthoredMarkers(
+            listOf(
+                MarkerDto(
+                    id = 50,
+                    name = "Cleaned Official Title",
+                    description = "Updated by moderator",
+                    latitude = 30.41,
+                    longitude = -91.11,
+                    isApproved = true,
+                    type = MarkerType.OFFICIAL,
+                ),
+                MarkerDto(
+                    id = 51,
+                    name = "Submitted From Other Phone",
+                    description = "Pending review",
+                    latitude = 30.22,
+                    longitude = -92.02,
+                    isApproved = false,
+                    type = MarkerType.OTHER,
+                ),
+            ),
+        )
+
+        assertEquals(3, repo.savedMarkers.value.size)
+
+        val updated = repo.findById(50)!!
+        assertEquals("Cleaned Official Title", updated.name)
+        assertEquals(30.41, updated.latitude)
+        assertTrue(updated.categories.any { it.type == SavedMarkerCategory.TYPE_AUTHORED })
+        assertTrue(updated.categories.any { it.type == SavedMarkerCategory.TYPE_VISITED })
+        assertTrue(updated.categories.any { it.value == "Roadtrip" })
+
+        val added = repo.findById(51)!!
+        assertEquals("Submitted From Other Phone", added.name)
+        assertEquals(listOf(SavedMarkerCategory.AUTHORED), added.categories)
+
+        assertEquals(mapOf(50 to true, 51 to false), repo.authoredApprovalStatus.value)
+        assertEquals("Visited Elsewhere", repo.findById(99)?.name)
     }
 }

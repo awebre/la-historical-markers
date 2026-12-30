@@ -78,6 +78,10 @@ param resendApiKey string
 @description('Shared >=32-byte HMAC signing key for JWTs and invite code hashes.')
 param jwtSigningKey string
 
+@secure()
+@description('Optional Firebase service account JSON (raw or base64-encoded) for FCM HTTP v1 push notifications.')
+param fcmServiceAccountJson string = ''
+
 // Official Cloudflare IPv4 proxy ranges (https://www.cloudflare.com/ips-v4)
 var cloudflareIpv4Ranges = [
   '173.245.48.0/20'
@@ -337,7 +341,7 @@ resource workersApp 'Microsoft.App/containerApps@2025-01-01' = if (!migrationOnl
     managedEnvironmentId: managedEnvironment.id
     configuration: {
       activeRevisionsMode: 'Single'
-      secrets: [
+      secrets: concat([
         {
           name: 'awebre-sql'
           value: sqlConnectionString
@@ -350,7 +354,12 @@ resource workersApp 'Microsoft.App/containerApps@2025-01-01' = if (!migrationOnl
           name: 'jwt-signing-key'
           value: jwtSigningKey
         }
-      ]
+      ], empty(fcmServiceAccountJson) ? [] : [
+        {
+          name: 'fcm-service-account-json'
+          value: fcmServiceAccountJson
+        }
+      ])
     }
     template: {
       containers: [
@@ -361,7 +370,7 @@ resource workersApp 'Microsoft.App/containerApps@2025-01-01' = if (!migrationOnl
             cpu: json('0.25')
             memory: '0.5Gi'
           }
-          env: [
+          env: concat([
             {
               name: 'ConnectionStrings__DefaultConnection'
               secretRef: 'awebre-sql'
@@ -398,7 +407,12 @@ resource workersApp 'Microsoft.App/containerApps@2025-01-01' = if (!migrationOnl
               name: 'NotificationSettings__DeepLinkBaseUrl'
               value: deepLinkBaseUrl
             }
-          ]
+          ], empty(fcmServiceAccountJson) ? [] : [
+            {
+              name: 'Fcm__ServiceAccountJson'
+              secretRef: 'fcm-service-account-json'
+            }
+          ])
         }
       ]
       scale: {

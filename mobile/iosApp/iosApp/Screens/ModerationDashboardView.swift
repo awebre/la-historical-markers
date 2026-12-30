@@ -185,6 +185,23 @@ struct ModerationDashboardView: View {
                 Task { await loadPending() }
             }
         }
+        .onChange(of: appState.requestedModerationTab) { _, requested in
+            guard embeddedInTab, let requested else { return }
+            let mapped: ModerationTab? = switch requested {
+            case "pending": .pending
+            case "reports": .reports
+            case "feedback": .feedback
+            case "duplicates": .duplicates
+            case "invites": .invites
+            case "passkeys": .passkeys
+            default: nil
+            }
+            if let mapped, availableTabs.contains(mapped) {
+                selectedTab = mapped
+                Task { await loadCurrentTab() }
+            }
+            appState.requestedModerationTab = nil
+        }
         .task(id: selectedTab) {
             await loadCurrentTab()
         }

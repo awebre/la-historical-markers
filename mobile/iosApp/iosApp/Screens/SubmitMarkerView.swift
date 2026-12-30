@@ -479,6 +479,7 @@ struct SubmitMarkerView: View {
     @State private var useDeviceLocation = true
     @State private var coordinatesValid = true
     @State private var isSubmitting = false
+    @State private var isCreatingAccount = false
     @State private var error = ""
     @State private var name = ""
     @State private var descriptionText = ""
@@ -807,6 +808,10 @@ struct SubmitMarkerView: View {
                     disabled: isSubmitting,
                     testId: TestIds.shared.MARKER_DESCRIPTION_INPUT
                 )
+
+                if !appState.authSession.isSignedIn {
+                    anonymousAccountOptInCard
+                }
             } else {
                 Text("Please update the marker location in order to enter the name and description.")
                     .font(.system(size: 14))
@@ -1292,6 +1297,70 @@ struct SubmitMarkerView: View {
         }
     }
 
+    private var anonymousAccountOptInCard: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "person.badge.key.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(LahmColors.primary)
+                .frame(width: 34, height: 34)
+                .background(LahmColors.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Track this submission?")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(LahmColors.textPrimary)
+                Text("Optional anonymous passkey — no email needed.")
+                    .font(.system(size: 12))
+                    .foregroundColor(LahmColors.textSecondary)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                Task { await createAnonymousAccountInline() }
+            } label: {
+                Text(isCreatingAccount ? "Saving..." : "Set Up")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(LahmColors.onPrimary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(LahmColors.primary, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(isCreatingAccount || isSubmitting)
+        }
+        .padding(11)
+        .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(LahmColors.separator, lineWidth: 1)
+        )
+    }
+
+    private func createAnonymousAccountInline() async {
+        guard !isCreatingAccount else { return }
+        isCreatingAccount = true
+        defer { isCreatingAccount = false }
+
+        do {
+            let options = try await appState.container.authApi.requestAnonymousPasskeyRegisterOptions(displayName: nil)
+            let credentialJson = try await IosPasskeyProvider.shared.register(optionsJson: options.optionsJson)
+            _ = try await appState.container.authSession.completeAnonymousPasskeyRegistration(
+                challengeId: options.challengeId,
+                credentialJson: credentialJson,
+                deviceLabel: IosPasskeyProvider.defaultDeviceLabel
+            )
+            appState.showToast("Anonymous account ready — submission will be linked.")
+        } catch let providerError as PasskeyProviderError where providerError.isCancellation {
+            // Cancelled cleanly.
+        } catch {
+            let raw = error.localizedDescription
+            self.error = raw.isEmpty
+                ? "Passkeys require iCloud Keychain and a device passcode. You can still submit without an account."
+                : raw
+        }
+    }
+
     private func submitMarker() async {
         guard let loc = location,
               hasNameAndDescription else {
@@ -1313,8 +1382,15 @@ struct SubmitMarkerView: View {
             deepLinkBaseUrl: appState.container.config.deepLinkBaseUrl
         )
 
+        let accessToken: String? = appState.authSession.isSignedIn
+            ? (try? await appState.container.authSession.getValidAccessToken(forceRefresh: false))
+            : nil
+
         do {
-            let pending = try await appState.container.api.submitMarker(request: request)
+            let pending = try await appState.container.api.submitMarker(
+                request: request,
+                accessToken: accessToken
+            )
             let newMarker = pending.toMarkerDto()
             appState.addSavedMarker(
                 SavedMarker(
@@ -1329,6 +1405,9 @@ struct SubmitMarkerView: View {
                     ]
                 )
             )
+            if appState.authSession.isSignedIn {
+                Task { await appState.syncAuthoredMarkers() }
+            }
             onSuccess(name.trimmingCharacters(in: .whitespacesAndNewlines))
         } catch let apiError as NSError {
             if apiError.localizedDescription.contains("not accepted") {

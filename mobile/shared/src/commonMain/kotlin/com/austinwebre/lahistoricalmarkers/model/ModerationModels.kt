@@ -123,3 +123,21 @@ data class MergeMarkersRequestDto(
     val keepPhotoGuids: List<String>,
     val primaryPhotoGuid: String? = null,
 )
+
+@Serializable
+data class RegisterPushTokenRequestDto(
+    val token: String,
+    val platform: String,
+    val deviceLabel: String? = null,
+    val notifyPendingMarkers: Boolean = true,
+    val notifyReports: Boolean = true,
+    val notifyFeedback: Boolean = true,
+)
+
+@Serializable
+data class PushTokenStatusDto(
+    val registered: Boolean = false,
+    val notifyPendingMarkers: Boolean = true,
+    val notifyReports: Boolean = true,
+    val notifyFeedback: Boolean = true,
+)

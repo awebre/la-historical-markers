@@ -374,3 +374,7 @@ e2e/e2e-results/
 e2e/.e2e/
 
 /Web/wwwroot/openapi/
+
+# Firebase client config (injected via GitHub Secrets in CI)
+mobile/iosApp/iosApp/GoogleService-Info.plist
+mobile/androidApp/google-services.json

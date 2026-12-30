@@ -3,6 +3,7 @@ using FluentValidation;
 using LaHistoricalMarkers.Core.Behaviors;
 using LaHistoricalMarkers.Core.Features.Markers;
 using LAHistoricalMarkers.Web.Endpoints.Configuration;
+using LAHistoricalMarkers.Web.Features.Auth;
 
 namespace LAHistoricalMarkers.Web.Endpoints.Markers;
 
@@ -24,6 +25,12 @@ public class SubmitMarker : PublicApiEndpoint<SubmitMarkerRequest, PendingSubmis
 
     public override async Task HandleAsync(SubmitMarkerRequest req, CancellationToken ct)
     {
+        // Only associate the creator from a verified JWT (never from request body).
+        // Applies to anonymous passkey accounts as well as Moderator/Admin accounts when they create a marker.
+        req.SubmittedByUserId = User.Identity?.IsAuthenticated == true && User.TryGetUserId(out var userId)
+            ? userId
+            : null;
+
         try
         {
             var result = await handler.Send(req, ct);

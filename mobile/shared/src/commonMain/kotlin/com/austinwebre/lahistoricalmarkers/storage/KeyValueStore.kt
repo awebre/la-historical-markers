@@ -1,5 +1,6 @@
 package com.austinwebre.lahistoricalmarkers.storage
 
+import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.model.SavedMarker
 import com.austinwebre.lahistoricalmarkers.model.SavedMarkerCategory
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +62,9 @@ class SavedMarkersRepository(
     private val _savedMarkers = MutableStateFlow(loadFromStore())
     val savedMarkers: StateFlow<List<SavedMarker>> = _savedMarkers.asStateFlow()
 
+    private val _authoredApprovalStatus = MutableStateFlow<Map<Int, Boolean>>(emptyMap())
+    val authoredApprovalStatus: StateFlow<Map<Int, Boolean>> = _authoredApprovalStatus.asStateFlow()
+
     private fun loadFromStore(): List<SavedMarker> {
         val raw = store.getString(KEY_SAVED_MARKERS) ?: return emptyList()
         return runCatching {
@@ -101,4 +105,55 @@ class SavedMarkersRepository(
             .filter { it.type == SavedMarkerCategory.TYPE_CUSTOM && !it.value.isNullOrBlank() }
             .mapNotNull { it.value }
             .distinct()
+
+    /**
+     * Merges markers created by the signed-in account from the server into local My Markers
+     * under the built-in "Authored" category, updating metadata (name/coordinates/type) while
+     * preserving any local categories (Visited, For Later, custom tags) and non-authored bookmarks.
+     */
+    fun syncAuthoredMarkers(serverAuthored: List<MarkerDto>) {
+        val statusMap = serverAuthored.associate { it.id to it.isApproved }
+        _authoredApprovalStatus.value = statusMap
+
+        if (serverAuthored.isEmpty()) return
+
+        val serverById = serverAuthored.associateBy { it.id }
+        val existingById = _savedMarkers.value.associateBy { it.id }
+
+        val updatedExisting = _savedMarkers.value.map { local ->
+            val remote = serverById[local.id] ?: return@map local
+            val hasAuthored = local.categories.any { it.type == SavedMarkerCategory.TYPE_AUTHORED }
+            val mergedCategories = if (hasAuthored) {
+                local.categories
+            } else {
+                listOf(SavedMarkerCategory.AUTHORED) + local.categories
+            }
+            local.copy(
+                name = remote.name.ifBlank { local.name },
+                type = remote.type,
+                latitude = remote.latitude,
+                longitude = remote.longitude,
+                categories = mergedCategories,
+            )
+        }
+
+        val newlyAdded = serverAuthored
+            .filter { it.id !in existingById }
+            .map { remote ->
+                SavedMarker(
+                    id = remote.id,
+                    name = remote.name.ifBlank { "Marker #${remote.id}" },
+                    type = remote.type,
+                    latitude = remote.latitude,
+                    longitude = remote.longitude,
+                    categories = listOf(SavedMarkerCategory.AUTHORED),
+                )
+            }
+
+        persist(newlyAdded + updatedExisting)
+    }
+
+    fun clearAuthoredApprovalStatus() {
+        _authoredApprovalStatus.value = emptyMap()
+    }
 }

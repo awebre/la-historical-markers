@@ -191,6 +191,7 @@ struct MyMarkersScreen: View {
                 displayedMarkers: displayedMarkers,
                 selectedStatLabel: selectedStat?.label,
                 stats: stats,
+                authoredApprovalStatus: appState.authoredApprovalStatus,
                 onSelectMarker: { marker in
                     let delta = Locations.shared.MARKER_ZOOM_DELTA * 2.5
                     withAnimation(.easeInOut(duration: 0.35)) {
@@ -213,6 +214,11 @@ struct MyMarkersScreen: View {
                 selectedCategoryKey = nil
             }
         }
+        .task(id: appState.selectedTab) {
+            if appState.selectedTab == .myMarkers && appState.authSession.isSignedIn {
+                await appState.syncAuthoredMarkers()
+            }
+        }
         .fullScreenCover(item: $editingMarker) { item in
             SavedMarkerModal(marker: item.marker) {
                 editingMarker = nil
@@ -229,6 +235,7 @@ private struct MyMarkersBottomOverlay: View {
     let displayedMarkers: [SavedMarker]
     let selectedStatLabel: String?
     let stats: [CategoryStat]
+    let authoredApprovalStatus: [Int32: Bool]
     let onSelectMarker: (SavedMarker) -> Void
 
     @State private var dragOffset: CGFloat = 0
@@ -379,6 +386,7 @@ private struct MyMarkersBottomOverlay: View {
                         selectedCategoryKey: $selectedCategoryKey,
                         selectedStatLabel: selectedStatLabel,
                         stats: stats,
+                        authoredApprovalStatus: authoredApprovalStatus,
                         bottomClearance: dockClearance,
                         onSelectMarker: onSelectMarker
                     )
@@ -428,6 +436,7 @@ private struct SavedMarkerStatsView: View {
     @Binding var selectedCategoryKey: String?
     let selectedStatLabel: String?
     let stats: [CategoryStat]
+    let authoredApprovalStatus: [Int32: Bool]
     let bottomClearance: CGFloat
     let onSelectMarker: (SavedMarker) -> Void
 
@@ -541,10 +550,24 @@ private struct SavedMarkerStatsView: View {
                                             MarkerIconPlaque(type: marker.type, size: 22)
 
                                             VStack(alignment: .leading, spacing: 2) {
-                                                Text(marker.name)
-                                                    .font(LahmTypography.serifRowTitle(15, weight: .semibold))
-                                                    .foregroundColor(LahmColors.textPrimary)
-                                                    .multilineTextAlignment(.leading)
+                                                HStack(spacing: 6) {
+                                                    Text(marker.name)
+                                                        .font(LahmTypography.serifRowTitle(15, weight: .semibold))
+                                                        .foregroundColor(LahmColors.textPrimary)
+                                                        .multilineTextAlignment(.leading)
+
+                                                    if let isApproved = authoredApprovalStatus[marker.id] {
+                                                        Text(isApproved ? "Live" : "Pending")
+                                                            .font(.system(size: 10, weight: .bold))
+                                                            .foregroundColor(isApproved ? LahmColors.secondaryPin : LahmColors.primary)
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 2)
+                                                            .background(
+                                                                (isApproved ? LahmColors.secondaryPin : LahmColors.accent).opacity(0.18),
+                                                                in: Capsule()
+                                                            )
+                                                    }
+                                                }
 
                                                 let labels = marker.categories.map { $0.displayLabel }.filter { !$0.isEmpty }
                                                 if !labels.isEmpty {

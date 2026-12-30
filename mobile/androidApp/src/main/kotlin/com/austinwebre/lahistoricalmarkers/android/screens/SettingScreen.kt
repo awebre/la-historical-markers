@@ -1,7 +1,11 @@
 package com.austinwebre.lahistoricalmarkers.android.screens
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,10 +36,13 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Laptop
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.austinwebre.lahistoricalmarkers.AppContainer
 import com.austinwebre.lahistoricalmarkers.android.components.EditorialKicker
+import com.austinwebre.lahistoricalmarkers.android.notifications.PushNotificationManager
 import com.austinwebre.lahistoricalmarkers.android.components.FormGroup
 import com.austinwebre.lahistoricalmarkers.android.components.LahmButton
 import com.austinwebre.lahistoricalmarkers.android.components.LahmCardBadge
@@ -238,14 +246,58 @@ fun SettingScreen(
 
             val signedInUser = authState.user?.takeIf { authState.isSignedIn }
             if (signedInUser != null) {
+                val pushEnabled by container.pushPreferencesRepository.isEnabled.collectAsState()
+                var isUpdatingPush by remember { mutableStateOf(false) }
+                val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission(),
+                ) { granted ->
+                    if (granted) {
+                        isUpdatingPush = true
+                        scope.launch {
+                            toastMessage = PushNotificationManager.setModeratorAlertsEnabled(
+                                context = context,
+                                container = container,
+                                enabled = true,
+                            )
+                            isUpdatingPush = false
+                        }
+                    } else {
+                        container.pushPreferencesRepository.setEnabled(false)
+                        toastMessage = "Enable notifications for LAHM in Android Settings."
+                    }
+                }
+
                 SignedInAccountCard(
                     user = signedInUser,
                     isSigningOut = isSigningOut,
+                    pushEnabled = pushEnabled,
+                    isUpdatingPush = isUpdatingPush,
+                    onTogglePush = { enable ->
+                        if (isUpdatingPush) return@SignedInAccountCard
+                        if (enable &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !PushNotificationManager.hasNotificationPermission(context)
+                        ) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            isUpdatingPush = true
+                            scope.launch {
+                                toastMessage = PushNotificationManager.setModeratorAlertsEnabled(
+                                    context = context,
+                                    container = container,
+                                    enabled = enable,
+                                )
+                                isUpdatingPush = false
+                            }
+                        }
+                    },
                     onOpenDashboard = { onOpenModerationDashboard(ModerationTab.PENDING) },
                     onManagePasskeys = { onOpenModerationDashboard(ModerationTab.PASSKEYS) },
                     onSignOut = {
                         isSigningOut = true
                         scope.launch {
+                            PushNotificationManager.unregisterOnSignOut(container, context)
+                            container.savedMarkersRepository.clearAuthoredApprovalStatus()
                             container.authSession.signOut()
                             isSigningOut = false
                             toastMessage = "Signed out."
@@ -384,6 +436,9 @@ private fun LinkRow(
 private fun SignedInAccountCard(
     user: AuthUserDto,
     isSigningOut: Boolean,
+    pushEnabled: Boolean,
+    isUpdatingPush: Boolean,
+    onTogglePush: (Boolean) -> Unit,
     onOpenDashboard: () -> Unit,
     onManagePasskeys: () -> Unit,
     onSignOut: () -> Unit,
@@ -392,7 +447,7 @@ private fun SignedInAccountCard(
     val roleLabel = when {
         user.isAdmin -> "Admin"
         user.isModerator -> "Moderator"
-        else -> "Member"
+        else -> "Explorer"
     }
     val initials = user.displayName
         .trim()
@@ -499,6 +554,54 @@ private fun SignedInAccountCard(
                     tint = palette.textSecondary,
                     modifier = Modifier.size(18.dp),
                 )
+            }
+
+            if (user.isModerator || user.isAdmin) {
+                LahmDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsActive,
+                            contentDescription = "Moderation Alerts",
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column {
+                            Text(
+                                text = "Moderation Alerts",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary,
+                            )
+                            Text(
+                                text = "New submissions, reports & feedback",
+                                fontSize = 12.sp,
+                                color = palette.textSecondary,
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = pushEnabled,
+                        onCheckedChange = onTogglePush,
+                        enabled = !isUpdatingPush,
+                        modifier = Modifier.testTag(TestIds.MODERATION_NOTIFICATIONS_SWITCH),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = palette.onPrimary,
+                            checkedTrackColor = palette.primary,
+                        ),
+                    )
+                }
             }
 
             LahmDivider(modifier = Modifier.padding(horizontal = 16.dp))

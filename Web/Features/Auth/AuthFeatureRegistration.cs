@@ -55,7 +55,7 @@ public static class AuthFeatureRegistration
         }
         if (string.IsNullOrWhiteSpace(passkeySettings.AndroidPackageName))
         {
-            passkeySettings.AndroidPackageName = "com.austinwebre.lahistoricalmarkers";
+            passkeySettings.AndroidPackageName = "com.austinwebre.lahistoricalmarkers.v2";
         }
 
         var authSettings = configuration.GetSection(nameof(AuthSettings)).Get<AuthSettings>() ?? new AuthSettings();

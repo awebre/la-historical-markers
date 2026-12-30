@@ -25,3 +25,4 @@ param androidSha256Fingerprints = readEnvironmentVariable('ANDROID_SHA256_FINGER
 param sqlConnectionString = readEnvironmentVariable('SQL_CONNECTION_STRING')
 param resendApiKey = readEnvironmentVariable('RESEND_API_KEY')
 param jwtSigningKey = readEnvironmentVariable('JWT_SIGNING_KEY')
+param fcmServiceAccountJson = readEnvironmentVariable('FCM_SERVICE_ACCOUNT_JSON', '')
