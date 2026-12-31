@@ -16,6 +16,7 @@ namespace LAHistoricalMarkers.Web;
 [JsonSerializable(typeof(EmptyRequest))]
 [JsonSerializable(typeof(EmptyResponse))]
 [JsonSerializable(typeof(ErrorResponse))]
+[JsonSerializable(typeof(Features.Moderation.DeleteMarkerError))]
 [JsonSerializable(typeof(MarkerApprovalRequest))]
 [JsonSerializable(typeof(EditMarkerRequest))]
 [JsonSerializable(typeof(FeedbackRequest))]

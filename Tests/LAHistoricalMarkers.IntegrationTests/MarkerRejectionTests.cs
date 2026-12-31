@@ -84,6 +84,26 @@ public sealed class MarkerRejectionTests(AspireTestFixture fixture)
         Assert.Equal(1, (int)(await cmd.ExecuteScalarAsync())!);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnapprovedModeratorEditPreservesRejection(bool includePhotos)
+    {
+        var mod = await UserAsync("Moderator");
+        var id = await Submit(await UserAsync(), "Rejected edit");
+        await Reject(id, mod);
+        using var request = fixture.AuthedRequest(HttpMethod.Put, $"/api/markers/{id}", mod, new
+        {
+            name = "Edited", description = "Updated", latitude = 30, longitude = -91, type = 0,
+            isApproved = false, photoGuids = includePhotos ? Array.Empty<string>() : null
+        });
+        using var response = await fixture.ApiClient.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var rejected = await Send(HttpMethod.Get, "moderation/rejected", mod);
+        var marker = Assert.Single(rejected.EnumerateArray(), row => row.GetProperty("id").GetInt32() == id);
+        Assert.Equal("Check date", marker.GetProperty("rejectionReason").GetString());
+    }
+
     [Fact]
     public async Task DirectApprovalDismissesRejection()
     {
@@ -95,6 +115,12 @@ public sealed class MarkerRejectionTests(AspireTestFixture fixture)
         using var response = await fixture.ApiClient.SendAsync(request);
         response.EnsureSuccessStatusCode();
         await AssertRejectionDismissed(id, owner);
+
+        using var delete = fixture.AuthedRequest(HttpMethod.Delete, $"/api/moderation/markers/{id}", mod);
+        using var forbidden = await fixture.ApiClient.SendAsync(delete);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        var error = await forbidden.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Only admins can delete approved markers.", error.GetProperty("message").GetString());
     }
 
     [Fact]
@@ -108,20 +134,25 @@ public sealed class MarkerRejectionTests(AspireTestFixture fixture)
         await AssertRejectionDismissed(id, owner);
     }
 
-    [Fact]
-    public async Task MergeDismissesRejection()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MergeDismissesRejection(bool isApproved)
     {
         var owner = await UserAsync();
         var mod = await UserAsync("Moderator");
         var id = await Submit(owner, "Merge source");
-        var target = await Submit(await UserAsync(), "Merge target");
+        var targetOwner = await UserAsync();
+        var target = await Submit(targetOwner, "Merge target");
+        await Reject(target, mod);
         await Reject(id, mod);
         await Send(HttpMethod.Post, $"moderation/markers/{target}/merge", mod, new
         {
             sourceMarkerId = id, name = "Merged", description = "Combined", latitude = 30,
-            longitude = -91, type = 0, isApproved = true, keepPhotoGuids = Array.Empty<string>()
+            longitude = -91, type = 0, isApproved, keepPhotoGuids = Array.Empty<string>()
         });
         await AssertRejectionDismissed(id, owner);
+        await AssertRejectionDismissed(target, targetOwner);
         var submissions = await Send(HttpMethod.Get, "auth/submissions", owner);
         Assert.Equal("merged", submissions.GetProperty("outcomes")[0].GetProperty("outcome").GetString());
     }
@@ -149,17 +180,20 @@ public sealed class MarkerRejectionTests(AspireTestFixture fixture)
     }
 
     [Fact]
-    public async Task MigrationEnforcesApprovalConsistency()
+    public async Task LegacyApprovalRemovesPendingMarkerFromQueue()
     {
+        var mod = await UserAsync("Moderator");
+        var id = await Submit(await UserAsync(), "Legacy approval");
+        bool HasId(JsonElement row) => row.GetProperty("id").GetInt32() == id;
+        Assert.Contains((await Send(HttpMethod.Get, "moderation/pending", mod)).EnumerateArray(), HasId);
+
         await using var db = new SqlConnection(fixture.SqlConnectionString);
         await db.OpenAsync();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = """
-            INSERT dbo.Marker (Name, Description, Location, IsApproved, ModerationStatus, CreatedTimestamp, Type)
-            VALUES ('Invalid', '', geography::Point(30,-91,4326), 1, 'Rejected', SYSUTCDATETIME(), 'Official')
-            """;
-        var error = await Assert.ThrowsAsync<SqlException>(() => cmd.ExecuteNonQueryAsync());
-        Assert.Contains("CK_Marker_ModerationStatus_IsApproved", error.Message);
+        cmd.CommandText = "UPDATE dbo.Marker SET IsApproved = 1 WHERE Id = @id AND ModerationStatus = 'Pending'";
+        cmd.Parameters.AddWithValue("@id", id);
+        Assert.Equal(1, await cmd.ExecuteNonQueryAsync());
+        Assert.DoesNotContain((await Send(HttpMethod.Get, "moderation/pending", mod)).EnumerateArray(), HasId);
     }
 
     [Fact]

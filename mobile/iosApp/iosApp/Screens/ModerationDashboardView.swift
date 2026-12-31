@@ -1928,13 +1928,15 @@ struct ModerationDashboardView: View {
 
                 Spacer()
 
-                LahmButton(
-                    title: "Delete",
-                    color: LahmColors.alert,
-                    style: .tonal,
-                    systemImage: "trash"
-                ) {
-                    duplicateMarkerToDelete = marker
+                if !marker.isApproved || isAdmin {
+                    LahmButton(
+                        title: "Delete",
+                        color: LahmColors.alert,
+                        style: .tonal,
+                        systemImage: "trash"
+                    ) {
+                        duplicateMarkerToDelete = marker
+                    }
                 }
             }
         }

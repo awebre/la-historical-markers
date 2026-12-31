@@ -41,7 +41,7 @@ public partial class ModerationService : BaseSqlService
         using var transaction = connection.BeginTransaction();
         // Hold the marker through OTP creation so deletion cannot invalidate its foreign key.
         if (await connection.ExecuteScalarAsync<int>(
-            "SELECT COUNT(*) FROM dbo.Marker WITH (HOLDLOCK) WHERE Id = @Id AND ModerationStatus = 'Pending'", new { pending.Id }, transaction) == 0)
+            "SELECT COUNT(*) FROM dbo.Marker WITH (HOLDLOCK) WHERE Id = @Id AND ModerationStatus = 'Pending' AND IsApproved = 0", new { pending.Id }, transaction) == 0)
         {
             transaction.Commit();
             return ApprovalEmailResult.NoLongerPending;
@@ -259,7 +259,7 @@ public partial class ModerationService : BaseSqlService
                     ,NULLIF(u.[DisplayName], '') AS [SubmittedByDisplayName]
                 FROM [dbo].[Marker] m
                 LEFT JOIN [dbo].[Users] u ON u.[Id] = m.[SubmittedByUserId]
-                WHERE m.[ModerationStatus] = @status
+                WHERE m.[ModerationStatus] = @status AND m.[IsApproved] = 0
                 ORDER BY COALESCE(CASE WHEN @status = 'Rejected' THEN m.[RejectedAt] END, m.[CreatedTimestamp]) DESC,
                          m.[CreatedTimestamp] DESC",
             new { status, cancellationToken })).ToList();
@@ -995,8 +995,7 @@ public partial class ModerationService : BaseSqlService
                 transaction);
 
             await SubmissionOutcomeService.DismissRejectionsAsync(connection, transaction, cmd.SourceMarkerId);
-            if (cmd.IsApproved)
-                await SubmissionOutcomeService.DismissRejectionsAsync(connection, transaction, cmd.TargetMarkerId);
+            await SubmissionOutcomeService.DismissRejectionsAsync(connection, transaction, cmd.TargetMarkerId);
 
             await SubmissionOutcomeService.RepointMergedTargetInTransactionAsync(
                 connection,

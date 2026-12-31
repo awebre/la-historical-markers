@@ -15,11 +15,6 @@ SET ModerationStatus = CASE WHEN IsApproved = 1 THEN 'Approved' ELSE 'Pending' E
 WHERE ModerationStatus NOT IN ('Pending', 'Approved', 'Rejected')
    OR (IsApproved = 1 AND ModerationStatus <> 'Approved');
 
-IF OBJECT_ID('dbo.CK_Marker_ModerationStatus_IsApproved', 'C') IS NULL
-    ALTER TABLE dbo.Marker ADD CONSTRAINT CK_Marker_ModerationStatus_IsApproved
-        CHECK ((IsApproved = 1 AND ModerationStatus = 'Approved')
-            OR (IsApproved = 0 AND ModerationStatus IN ('Pending', 'Rejected')));
-
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.Marker') AND name = 'IX_Marker_ModerationStatus')
     CREATE INDEX IX_Marker_ModerationStatus ON dbo.Marker(ModerationStatus)
         WHERE ModerationStatus IN ('Pending', 'Rejected');

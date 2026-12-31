@@ -30,6 +30,8 @@ public sealed class GetPendingMarkersEndpoint : EndpointWithoutRequest<List<Mark
     }
 }
 
+internal sealed record DeleteMarkerError(string Message);
+
 public sealed class DeleteMarkerRequest
 {
     public int Id { get; set; }
@@ -75,7 +77,10 @@ public sealed class DeleteMarkerEndpoint : Endpoint<DeleteMarkerRequest, EmptyRe
             canDeleteApproved: (await authorization.AuthorizeAsync(User, AuthPolicies.ManageUsers)).Succeeded);
         if (result.Forbidden)
         {
-            await Send.ForbiddenAsync(ct);
+            HttpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await HttpContext.Response.WriteAsJsonAsync(
+                new DeleteMarkerError("Only admins can delete approved markers."),
+                WebJsonContext.Default.DeleteMarkerError, cancellationToken: ct);
             return;
         }
         if (!result.Deleted)

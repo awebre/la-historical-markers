@@ -198,7 +198,7 @@ public class MarkersService : BaseSqlService
                 [Location] = GEOGRAPHY::Point(@latitude, @longitude, 4326),
                 [Type] = @type,
                 [IsApproved] = @isApproved,
-                [ModerationStatus] = CASE WHEN @isApproved = 1 THEN 'Approved' ELSE 'Pending' END,
+                [ModerationStatus] = CASE WHEN @isApproved = 1 THEN 'Approved' WHEN [ModerationStatus] = 'Rejected' THEN 'Rejected' ELSE 'Pending' END,
                 [RejectionReason] = CASE WHEN @isApproved = 0 THEN [RejectionReason] END,
                 [RejectedAt] = CASE WHEN @isApproved = 0 THEN [RejectedAt] END,
                 [RejectedByUserId] = CASE WHEN @isApproved = 0 THEN [RejectedByUserId] END
@@ -404,7 +404,7 @@ public class MarkersService : BaseSqlService
                             [Location] = GEOGRAPHY::Point(@latitude, @longitude, 4326),
                             [Type] = @type,
                             [IsApproved] = @isApproved,
-                            [ModerationStatus] = CASE WHEN @isApproved = 1 THEN 'Approved' ELSE 'Pending' END,
+                            [ModerationStatus] = CASE WHEN @isApproved = 1 THEN 'Approved' WHEN [ModerationStatus] = 'Rejected' THEN 'Rejected' ELSE 'Pending' END,
                             [RejectionReason] = CASE WHEN @isApproved = 0 THEN [RejectionReason] END,
                             [RejectedAt] = CASE WHEN @isApproved = 0 THEN [RejectedAt] END,
                             [RejectedByUserId] = CASE WHEN @isApproved = 0 THEN [RejectedByUserId] END,
@@ -451,7 +451,7 @@ public class MarkersService : BaseSqlService
                             [Location] = GEOGRAPHY::Point(@latitude, @longitude, 4326),
                             [Type] = @type,
                             [IsApproved] = @isApproved,
-                            [ModerationStatus] = CASE WHEN @isApproved = 1 THEN 'Approved' ELSE 'Pending' END,
+                            [ModerationStatus] = CASE WHEN @isApproved = 1 THEN 'Approved' WHEN [ModerationStatus] = 'Rejected' THEN 'Rejected' ELSE 'Pending' END,
                             [RejectionReason] = CASE WHEN @isApproved = 0 THEN [RejectionReason] END,
                             [RejectedAt] = CASE WHEN @isApproved = 0 THEN [RejectedAt] END,
                             [RejectedByUserId] = CASE WHEN @isApproved = 0 THEN [RejectedByUserId] END

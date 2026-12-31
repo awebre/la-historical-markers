@@ -176,6 +176,7 @@ fun AdminScreen(
     val supportsSatelliteToggle = remember(context) { hasGoogleMapsApiKey(context) }
     var isLoading by remember { mutableStateOf(true) }
     var hasLoadError by remember { mutableStateOf(false) }
+    var persistedApproval by remember(markerId) { mutableStateOf<Boolean?>(null) }
     var markerDto by remember { mutableStateOf<MarkerDto?>(null) }
     var originalLocation by remember { mutableStateOf<UserLocationDto?>(null) }
     var isHybridMap by remember { mutableStateOf(false) }
@@ -383,6 +384,7 @@ fun AdminScreen(
             }
         }
             .onSuccess { fetched ->
+                persistedApproval = fetched.isApproved
                 markerDto = fetched
                 if (isModeratorMode && fetched.effectiveModerationStatus.equals("Pending", true)) {
                     launch {
@@ -1494,7 +1496,7 @@ fun AdminScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
 
-                        if (isModeratorMode && (!current.isApproved || isAdmin)) {
+                        if (isModeratorMode && (persistedApproval == false || isAdmin)) {
                             Spacer(modifier = Modifier.height(16.dp))
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),

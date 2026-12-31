@@ -677,6 +677,7 @@ struct SubmitMarkerView: View {
     @State private var detailsSnapshot: (MarkerType, String, String, Bool)?
     @State private var awaitingPermission = false
     @State private var coordinatesValid = true
+    @State private var coordinateFieldsID = UUID()
     @State private var isSubmitting = false
     @State private var isSavingDraft = false
     @State private var isCreatingAccount = false
@@ -807,7 +808,7 @@ struct SubmitMarkerView: View {
         }
         .disabled(isSavingDraft || isSubmitting || isCreatingAccount)
         .onChange(of: manualPan) { _, _ in
-            coordinateBaseline = nil
+            resetCoordinateFields()
             hasUserEdited = true
             cancelLocationWork()
         }
@@ -1004,6 +1005,7 @@ struct SubmitMarkerView: View {
                         pendingCoordinate = updated
                         scheduleCoordinateFocus(updated)
                     }
+                    .id(coordinateFieldsID)
                     .focused($coordinateFocused)
                     .frame(height: coordinatesExpanded ? nil : 0)
                     .clipped()
@@ -1526,6 +1528,12 @@ struct SubmitMarkerView: View {
         onStepPresentationChange(compact, compact, location != nil, location == nil ? nil : Locations.shared.MARKER_ZOOM_DELTA)
     }
 
+    private func resetCoordinateFields() {
+        coordinateBaseline = nil
+        coordinatesValid = true
+        coordinateFieldsID = UUID()
+    }
+
     private func permissionDenied() {
         cancelLocationWork()
         error = "Location permission is off — move the map or edit coordinates below."
@@ -1547,7 +1555,7 @@ struct SubmitMarkerView: View {
             guard locationRequestToken == token else { return }
             awaitingPermission = false
             error = ""
-            coordinateBaseline = nil
+            resetCoordinateFields()
             location = loc
             onFocusLocation(loc, Locations.shared.MARKER_ZOOM_DELTA)
         }
