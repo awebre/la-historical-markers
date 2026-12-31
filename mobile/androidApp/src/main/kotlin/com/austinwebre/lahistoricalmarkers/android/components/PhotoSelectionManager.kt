@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -290,27 +291,23 @@ internal fun createTempCameraUri(context: Context): Uri {
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun ImagePreviewPicker(
-    manager: PhotoSelectionManager,
-    disabled: Boolean = false,
-    buttonLabel: String = "Add Images",
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val palette = lahmPalette
-    val photos by manager.photosFlow.collectAsState()
-    var showSourceChooser by remember { mutableStateOf(false) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-    var photoToRetry by remember { mutableStateOf<UploadPhotoItem?>(null) }
-    var photoToDelete by remember { mutableStateOf<UploadPhotoItem?>(null) }
+internal class PhotoPickerActions(
+    val takePhoto: () -> Unit,
+    val chooseFromLibrary: () -> Unit,
+)
 
+@Composable
+internal fun rememberPhotoPickerActions(
+    remainingSlots: Int,
+    onSelected: (List<Uri>) -> Unit,
+): PhotoPickerActions {
+    val context = LocalContext.current
+    var pendingCameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     val galleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(manager.maxPhotos.coerceAtLeast(2)),
+        contract = ActivityResultContracts.PickMultipleVisualMedia(remainingSlots.coerceAtLeast(2)),
     ) { uris ->
         if (uris.isNotEmpty()) {
-            manager.addUris(uris)
+            onSelected(uris)
         }
     }
 
@@ -318,7 +315,7 @@ fun ImagePreviewPicker(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
-            manager.addUris(listOf(uri))
+            onSelected(listOf(uri))
         }
     }
 
@@ -327,8 +324,10 @@ fun ImagePreviewPicker(
     ) { success ->
         val uri = pendingCameraUri
         pendingCameraUri = null
-        if (success && uri != null) {
-            manager.addUris(listOf(uri))
+        if (uri != null && success) {
+            onSelected(listOf(uri))
+        } else if (uri != null) {
+            context.contentResolver.delete(uri, null, null)
         }
     }
 
@@ -345,6 +344,44 @@ fun ImagePreviewPicker(
             launchCamera()
         }
     }
+
+    return PhotoPickerActions(
+        takePhoto = {
+            val hasCamera = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasCamera) {
+                launchCamera()
+            } else {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        },
+        chooseFromLibrary = {
+            val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            if (remainingSlots <= 1) {
+                singleGalleryLauncher.launch(request)
+            } else {
+                galleryLauncher.launch(request)
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ImagePreviewPicker(
+    manager: PhotoSelectionManager,
+    disabled: Boolean = false,
+    buttonLabel: String = "Add Images",
+    modifier: Modifier = Modifier,
+) {
+    val palette = lahmPalette
+    val photos by manager.photosFlow.collectAsState()
+    var showSourceChooser by remember { mutableStateOf(false) }
+    val picker = rememberPhotoPickerActions(manager.maxPhotos - photos.size, manager::addUris)
+    var photoToRetry by remember { mutableStateOf<UploadPhotoItem?>(null) }
+    var photoToDelete by remember { mutableStateOf<UploadPhotoItem?>(null) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -407,12 +444,7 @@ fun ImagePreviewPicker(
                 TextButton(
                     onClick = {
                         showSourceChooser = false
-                        val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        if (manager.remainingSlots <= 1) {
-                            singleGalleryLauncher.launch(request)
-                        } else {
-                            galleryLauncher.launch(request)
-                        }
+                        picker.chooseFromLibrary()
                     },
                 ) {
                     Text("Camera Roll", color = palette.primary, fontWeight = FontWeight.SemiBold)
@@ -423,15 +455,7 @@ fun ImagePreviewPicker(
                     TextButton(
                         onClick = {
                             showSourceChooser = false
-                            val hasCamera = ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.CAMERA,
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (hasCamera) {
-                                launchCamera()
-                            } else {
-                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                            }
+                            picker.takePhoto()
                         },
                     ) {
                         Text("Take Photo", color = palette.primary, fontWeight = FontWeight.SemiBold)

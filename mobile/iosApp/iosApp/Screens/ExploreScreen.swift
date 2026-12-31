@@ -1,4 +1,5 @@
 import MapKit
+import PhotosUI
 import SwiftUI
 import Shared
 
@@ -1563,6 +1564,14 @@ private struct ViewMarkerCard: View {
 
     @State private var activeModal: ViewMarkerActiveModal? = nil
     @State private var showAddPhotosSheet = false
+    @State private var showPhotoLibrary = false
+    @State private var showCamera = false
+    @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var photoStore: PhotoUploadStore?
+
+    private var remainingCapacity: Int {
+        max(0, PhotoUploadStore.maxPhotos - photoUrls.count)
+    }
 
     private var savedMarker: SavedMarker? {
         appState.findSavedMarker(id: marker.id)
@@ -1636,12 +1645,10 @@ private struct ViewMarkerCard: View {
                         VStack(alignment: .leading, spacing: 8) {
                             PhotoCarousel(photoUrls: photoUrls, height: 230)
 
-                            if canAddPhoto && photoUrls.count < PhotoUploadStore.maxPhotos {
+                            if canAddPhoto && remainingCapacity > 0 {
                                 HStack {
                                     Spacer()
-                                    Button {
-                                        showAddPhotosSheet = true
-                                    } label: {
+                                    addPhotoButton {
                                         HStack(spacing: 5) {
                                             Image(systemName: "plus")
                                                 .font(.system(size: 11.5, weight: .bold))
@@ -1657,8 +1664,6 @@ private struct ViewMarkerCard: View {
                                                 .strokeBorder(LahmColors.separator, lineWidth: 1)
                                         )
                                     }
-                                    .buttonStyle(.plain)
-                                    .accessibilityIdentifier(TestIds.shared.VIEW_MARKER_ADD_PHOTO_BUTTON)
                                 }
                             }
                         }
@@ -1710,30 +1715,61 @@ private struct ViewMarkerCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(TestIds.shared.VIEW_MARKER_CARD)
-        .sheet(isPresented: $showAddPhotosSheet) {
-            AddMarkerPhotosSheet(
-                markerId: marker.id,
-                markerName: marker.name,
-                currentPhotoCount: photoUrls.count,
-                onCompleted: { response in
-                    showAddPhotosSheet = false
-                    if response.approvedImmediately {
-                        appState.showToast("Photo added!")
-                        Task {
-                            if let refreshed = try? await appState.container.api.getMarkerById(id: marker.id) {
-                                onMarkerUpdated(refreshed)
+        .photosPicker(
+            isPresented: $showPhotoLibrary,
+            selection: $pickerItems,
+            maxSelectionCount: max(1, remainingCapacity),
+            matching: .images
+        )
+        .task(id: !showPhotoLibrary && !pickerItems.isEmpty) {
+            guard !showPhotoLibrary, !pickerItems.isEmpty else { return }
+            let store = PhotoUploadStore(maxCapacity: remainingCapacity)
+            store.addLibraryItems(pickerItems, api: appState.container.api)
+            photoStore = store
+            pickerItems = []
+            showAddPhotosSheet = true
+        }
+        .fullScreenCover(isPresented: $showCamera, onDismiss: {
+            showAddPhotosSheet = photoStore != nil
+        }) {
+            CameraPickerView { image in
+                let store = PhotoUploadStore(maxCapacity: remainingCapacity)
+                store.addCameraImage(image, api: appState.container.api)
+                photoStore = store
+            }
+            .ignoresSafeArea()
+        }
+        .sheet(isPresented: $showAddPhotosSheet, onDismiss: {
+            if let photoStore, !photoStore.preserveSessionOnDeinit {
+                photoStore.discardSession(api: appState.container.api)
+            }
+            photoStore = nil
+        }) {
+            if let photoStore {
+                AddMarkerPhotosSheet(
+                    markerId: marker.id,
+                    markerName: marker.name,
+                    photoStore: photoStore,
+                    onCompleted: { response in
+                        showAddPhotosSheet = false
+                        if response.approvedImmediately {
+                            appState.showToast("Photo added!")
+                            Task {
+                                if let refreshed = try? await appState.container.api.getMarkerById(id: marker.id) {
+                                    onMarkerUpdated(refreshed)
+                                }
                             }
+                        } else {
+                            appState.showToast("Photo submitted for review!")
                         }
-                    } else {
-                        appState.showToast("Photo submitted for review!")
+                    },
+                    onDismiss: {
+                        showAddPhotosSheet = false
                     }
-                },
-                onDismiss: {
-                    showAddPhotosSheet = false
-                }
-            )
-            .environmentObject(appState)
-            .presentationDetents([.medium, .large])
+                )
+                .environmentObject(appState)
+                .presentationDetents([.medium, .large])
+            }
         }
         .fullScreenCover(item: $activeModal) { modal in
             switch modal {
@@ -1763,6 +1799,27 @@ private struct ViewMarkerCard: View {
         }
     }
 
+    private func addPhotoButton<Content: View>(@ViewBuilder label: () -> Content) -> some View {
+        Group {
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Menu {
+                    Button("Choose from Library", systemImage: "photo.on.rectangle.angled") {
+                        showPhotoLibrary = true
+                    }
+                    Button("Take Photo", systemImage: "camera") {
+                        showCamera = true
+                    }
+                } label: {
+                    label()
+                }
+            } else {
+                Button { showPhotoLibrary = true } label: { label() }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(TestIds.shared.VIEW_MARKER_ADD_PHOTO_BUTTON)
+    }
+
     private var emptyAddPhotoCard: some View {
         HStack(spacing: 12) {
             ZStack {
@@ -1785,13 +1842,13 @@ private struct ViewMarkerCard: View {
 
             Spacer(minLength: 8)
 
-            LahmButton(
-                title: "Add Photo",
-                color: LahmColors.primary,
-                style: .tonal,
-                testId: TestIds.shared.VIEW_MARKER_ADD_PHOTO_BUTTON
-            ) {
-                showAddPhotosSheet = true
+            addPhotoButton {
+                Text("Add Photo")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(LahmColors.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(LahmColors.primary.opacity(0.10), in: Capsule())
             }
         }
         .padding(14)
@@ -1807,35 +1864,14 @@ private struct AddMarkerPhotosSheet: View {
     @EnvironmentObject private var appState: AppState
     let markerId: Int32
     let markerName: String
-    let currentPhotoCount: Int
+    @ObservedObject var photoStore: PhotoUploadStore
     let onCompleted: (AddMarkerPhotosResponseDto) -> Void
     let onDismiss: () -> Void
 
-    @StateObject private var photoStore: PhotoUploadStore
     @State private var isSubmitting = false
-    @State private var didSubmit = false
     @State private var error = ""
 
-    private var remainingCapacity: Int {
-        max(0, PhotoUploadStore.maxPhotos - currentPhotoCount)
-    }
-
-    init(
-        markerId: Int32,
-        markerName: String,
-        currentPhotoCount: Int,
-        onCompleted: @escaping (AddMarkerPhotosResponseDto) -> Void,
-        onDismiss: @escaping () -> Void
-    ) {
-        self.markerId = markerId
-        self.markerName = markerName
-        self.currentPhotoCount = currentPhotoCount
-        self.onCompleted = onCompleted
-        self.onDismiss = onDismiss
-        _photoStore = StateObject(
-            wrappedValue: PhotoUploadStore(maxCapacity: max(0, PhotoUploadStore.maxPhotos - currentPhotoCount))
-        )
-    }
+    private var remainingCapacity: Int { photoStore.maxCapacity }
 
     private var canSubmit: Bool {
         !isSubmitting
@@ -1920,7 +1956,6 @@ private struct AddMarkerPhotosSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
-                        photoStore.discardSession(api: appState.container.api)
                         onDismiss()
                     }
                     .disabled(isSubmitting)
@@ -1928,11 +1963,6 @@ private struct AddMarkerPhotosSheet: View {
             }
         }
         .interactiveDismissDisabled(isSubmitting)
-        .onDisappear {
-            if !didSubmit && !isSubmitting {
-                photoStore.discardSession(api: appState.container.api)
-            }
-        }
     }
 
     private func submitPhotos() async {
@@ -1952,7 +1982,6 @@ private struct AddMarkerPhotosSheet: View {
                 photoGuids: guids,
                 accessToken: token
             )
-            didSubmit = true
             photoStore.preserveSessionOnDeinit = true
             onCompleted(response)
         } catch {

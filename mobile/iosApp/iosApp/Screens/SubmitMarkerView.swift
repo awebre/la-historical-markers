@@ -160,6 +160,18 @@ final class PhotoUploadStore: ObservableObject {
         }
     }
 
+    func addLibraryItems(_ items: [PhotosPickerItem], api: MarkersApiClient) {
+        trackLocalPhotoLoad { [weak self] in
+            for item in items {
+                let data = try? await item.loadTransferable(type: Data.self)
+                guard !Task.isCancelled, let self else { return }
+                if let data {
+                    self.addPhotoData(data, api: api)
+                }
+            }
+        }
+    }
+
     func addCameraImage(_ image: UIImage, api: MarkersApiClient) {
         let manager = ensureManager(api: api)
         guard remainingSlots > 0 else { return }
@@ -170,7 +182,7 @@ final class PhotoUploadStore: ObservableObject {
             let data = await Task.detached(priority: .userInitiated) {
                 image.jpegData(compressionQuality: 0.92)
             }.value
-            guard let self else { return }
+            guard !Task.isCancelled, let self else { return }
             guard let data else {
                 self.trackedIds.remove(id)
                 self.thumbnails.removeValue(forKey: id)
@@ -231,6 +243,9 @@ final class PhotoUploadStore: ObservableObject {
 
     func discardSession(api: MarkersApiClient) {
         preserveSessionOnDeinit = true
+        for task in inFlightLoadTasks.values {
+            task.cancel()
+        }
         deferredDeleteGuids.removeAll()
         let preserve = draftPreservedGuids
         let orphanGuids = uploadedGuids.filter { !preserve.contains($0) }
@@ -397,12 +412,16 @@ struct ImagePreviewPickerView: View {
                 .padding(.top, 8)
             }
 
+            if photoStore.isLoadingLocalPhotos {
+                ProgressView("Loading photos…")
+            }
+
             LahmButton(
                 title: "Add Images",
                 color: LahmColors.primary,
                 style: .tonal,
                 systemImage: "photo.badge.plus",
-                disabled: disabled || photoStore.remainingSlots == 0,
+                disabled: disabled || photoStore.isLoadingLocalPhotos || photoStore.remainingSlots == 0,
                 testId: TestIds.shared.ADD_IMAGES_BUTTON
             ) {
                 showSourceDialog = true
@@ -435,15 +454,8 @@ struct ImagePreviewPickerView: View {
         )
         .onChange(of: pickerItems) { _, newItems in
             guard !newItems.isEmpty else { return }
-            let itemsToLoad = newItems
+            photoStore.addLibraryItems(newItems, api: appState.container.api)
             pickerItems = []
-            photoStore.trackLocalPhotoLoad {
-                for item in itemsToLoad {
-                    if let data = try? await item.loadTransferable(type: Data.self) {
-                        photoStore.addPhotoData(data, api: appState.container.api)
-                    }
-                }
-            }
         }
         .fullScreenCover(isPresented: $showCamera) {
             CameraPickerView { image in

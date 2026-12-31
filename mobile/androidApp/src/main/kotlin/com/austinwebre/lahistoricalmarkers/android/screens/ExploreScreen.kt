@@ -1,5 +1,11 @@
 package com.austinwebre.lahistoricalmarkers.android.screens
 
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import com.austinwebre.lahistoricalmarkers.android.components.PhotoPickerActions
+import com.austinwebre.lahistoricalmarkers.android.components.rememberPhotoPickerActions
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1667,12 +1673,22 @@ private fun ViewMarkerCard(
     }
     var reportVisible by remember { mutableStateOf(false) }
     var saveVisible by remember { mutableStateOf(false) }
-    var addPhotoVisible by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    var photoSession by remember(marker.id) { mutableStateOf<PhotoSelectionManager?>(null) }
 
     val photoUrls = remember(marker, container.config.photosUrl) {
         marker.displayPhotoUrls(container.config.photosUrl)
     }
     val canAddPhotos = (marker.isApproved || authState.isModerator) && photoUrls.size < 10
+
+    val remainingCapacity = 10 - photoUrls.size
+    val picker = rememberPhotoPickerActions(remainingCapacity) { uris ->
+        if (canAddPhotos && uris.isNotEmpty()) {
+            photoSession = PhotoSelectionManager(context, container.api, remainingCapacity).apply {
+                addUris(uris)
+            }
+        }
+    }
 
     val kickerText = when (marker.type) {
         MarkerType.OFFICIAL -> "OFFICIAL STATE MARKER"
@@ -1765,30 +1781,32 @@ private fun ViewMarkerCard(
                             .padding(top = 8.dp),
                         horizontalArrangement = Arrangement.End,
                     ) {
-                        Surface(
-                            onClick = { addPhotoVisible = true },
-                            shape = RoundedCornerShape(999.dp),
-                            color = palette.tonalButtonBg,
-                            border = BorderStroke(1.dp, palette.borderSubtle),
-                            modifier = Modifier.testTag(TestIds.VIEW_MARKER_ADD_PHOTO_BUTTON),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        AddPhotoMenu(picker) { openMenu ->
+                            Surface(
+                                onClick = openMenu,
+                                shape = RoundedCornerShape(999.dp),
+                                color = palette.tonalButtonBg,
+                                border = BorderStroke(1.dp, palette.borderSubtle),
+                                modifier = Modifier.testTag(TestIds.VIEW_MARKER_ADD_PHOTO_BUTTON),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.AddAPhoto,
-                                    contentDescription = null,
-                                    tint = palette.primary,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = "+ Add Photo",
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.tonalButtonText,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AddAPhoto,
+                                        contentDescription = null,
+                                        tint = palette.primary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = "+ Add Photo",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.tonalButtonText,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1840,13 +1858,15 @@ private fun ViewMarkerCard(
                                 color = palette.textSecondary,
                             )
                         }
-                        LahmButton(
-                            text = "Add Photo",
-                            color = palette.tonalButtonBg,
-                            contentColor = palette.tonalButtonText,
-                            onClick = { addPhotoVisible = true },
-                            modifier = Modifier.testTag(TestIds.VIEW_MARKER_ADD_PHOTO_BUTTON),
-                        )
+                        AddPhotoMenu(picker) { openMenu ->
+                            LahmButton(
+                                text = "Add Photo",
+                                color = palette.tonalButtonBg,
+                                contentColor = palette.tonalButtonText,
+                                onClick = openMenu,
+                                modifier = Modifier.testTag(TestIds.VIEW_MARKER_ADD_PHOTO_BUTTON),
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(14.dp))
@@ -1942,15 +1962,44 @@ private fun ViewMarkerCard(
         )
     }
 
-    if (addPhotoVisible) {
+    photoSession?.let { manager ->
         AddMarkerPhotosDialog(
             container = container,
             marker = marker,
-            currentPhotoCount = photoUrls.size,
+            photoManager = manager,
             onMarkerUpdated = onMarkerUpdated,
             onToast = onToast,
-            onDismiss = { addPhotoVisible = false },
+            onDismiss = { photoSession = null },
         )
+    }
+}
+
+@Composable
+private fun AddPhotoMenu(
+    picker: PhotoPickerActions,
+    trigger: @Composable (() -> Unit) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        trigger { expanded = true }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("Take Photo") },
+                leadingIcon = { Icon(Icons.Outlined.PhotoCamera, contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    picker.takePhoto()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Choose from Library") },
+                leadingIcon = { Icon(Icons.Outlined.PhotoLibrary, contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    picker.chooseFromLibrary()
+                },
+            )
+        }
     }
 }
 
@@ -1959,24 +2008,16 @@ private fun ViewMarkerCard(
 private fun AddMarkerPhotosDialog(
     container: AppContainer,
     marker: MarkerDto,
-    currentPhotoCount: Int,
+    photoManager: PhotoSelectionManager,
     onMarkerUpdated: (MarkerDto) -> Unit,
     onToast: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = lahmPalette
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val authState by container.authSession.state.collectAsState()
 
-    val maxAllowed = (10 - currentPhotoCount).coerceAtLeast(1)
-    val photoManager = remember(marker.id, maxAllowed) {
-        PhotoSelectionManager(
-            context = context,
-            api = container.api,
-            maxPhotos = maxAllowed,
-        )
-    }
+    val maxAllowed = photoManager.maxPhotos
     val photos by photoManager.photosFlow.collectAsState()
     val isAnyUploading = photos.any { it.status == PhotoUploadStatus.UPLOADING }
     val hasFailedUploads = photos.any { it.status == PhotoUploadStatus.ERROR }
@@ -1998,6 +2039,8 @@ private fun AddMarkerPhotosDialog(
     Dialog(
         onDismissRequest = { cancelAndDismiss() },
         properties = DialogProperties(
+            dismissOnBackPress = !isSubmitting,
+            dismissOnClickOutside = !isSubmitting,
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
         ),
