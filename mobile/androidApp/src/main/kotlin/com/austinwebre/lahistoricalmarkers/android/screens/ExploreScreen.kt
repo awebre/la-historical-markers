@@ -1979,21 +1979,26 @@ private fun AddPhotoMenu(
     picker: PhotoPickerActions,
     trigger: @Composable (() -> Unit) -> Unit,
 ) {
+    val palette = lahmPalette
     var expanded by remember { mutableStateOf(false) }
     Box {
         trigger { expanded = true }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = palette.surface,
+        ) {
             DropdownMenuItem(
-                text = { Text("Take Photo") },
-                leadingIcon = { Icon(Icons.Outlined.PhotoCamera, contentDescription = null) },
+                text = { Text("Take Photo", color = palette.textPrimary) },
+                leadingIcon = { Icon(Icons.Outlined.PhotoCamera, contentDescription = null, tint = palette.primary) },
                 onClick = {
                     expanded = false
                     picker.takePhoto()
                 },
             )
             DropdownMenuItem(
-                text = { Text("Choose from Library") },
-                leadingIcon = { Icon(Icons.Outlined.PhotoLibrary, contentDescription = null) },
+                text = { Text("Choose from Library", color = palette.textPrimary) },
+                leadingIcon = { Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, tint = palette.primary) },
                 onClick = {
                     expanded = false
                     picker.chooseFromLibrary()
