@@ -110,6 +110,7 @@ import com.austinwebre.lahistoricalmarkers.domain.FuzzyMatcher
 import com.austinwebre.lahistoricalmarkers.domain.Locations
 import com.austinwebre.lahistoricalmarkers.domain.SavedMarkerStatsCalculator
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
+import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.model.CategoryStat
 import com.austinwebre.lahistoricalmarkers.model.DraftMarker
 import com.austinwebre.lahistoricalmarkers.model.RegionDto
@@ -262,6 +263,7 @@ fun MyMarkersScreen(
     onDraftsTriggerConsumed: () -> Unit = {},
     openAuthoredTrigger: Int = 0,
     onAuthoredTriggerConsumed: () -> Unit = {},
+    onResubmit: (MarkerDto) -> Unit = {},
     onResumeDraft: (DraftMarker) -> Unit = {},
     onDraftDeleted: (String) -> Unit = {},
     onOpenTargetMarker: (Int) -> Unit = {},
@@ -272,8 +274,12 @@ fun MyMarkersScreen(
     val authState by container.authSession.state.collectAsState()
     val savedMarkers by container.savedMarkersRepository.savedMarkers.collectAsState()
     val draftMarkers by container.draftMarkersRepository.drafts.collectAsState()
-    val authoredApprovalStatus by container.savedMarkersRepository.authoredApprovalStatus.collectAsState()
-    val submissionOutcomes by container.savedMarkersRepository.submissionOutcomes.collectAsState()
+    val authoredMarkers by container.savedMarkersRepository.authoredMarkers.collectAsState()
+    val outcomes by container.savedMarkersRepository.submissionOutcomes.collectAsState()
+    // Rejected markers already show feedback and editing controls in their authored row.
+    val submissionOutcomes = remember(outcomes, authoredMarkers) {
+        outcomes.filterNot { it.isRejected && it.originalMarkerId in authoredMarkers }
+    }
     var selectedMarker by remember { mutableStateOf<SavedMarker?>(null) }
     var draftToDelete by remember { mutableStateOf<DraftMarker?>(null) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
@@ -485,7 +491,7 @@ fun MyMarkersScreen(
             stats = stats,
             selectedCategoryKey = selectedCategoryKey,
             selectedStatLabel = selectedStat?.label,
-            authoredApprovalStatus = authoredApprovalStatus,
+            authoredMarkers = authoredMarkers,
             onToggleCategoryKey = { key ->
                 selectedCategoryKey = if (selectedCategoryKey == key) null else key
             },
@@ -501,6 +507,7 @@ fun MyMarkersScreen(
                 selectedMarker = marker
                 modalVisible = true
             },
+            onResubmit = onResubmit,
             onResumeDraft = onResumeDraft,
             onDeleteDraft = { draftToDelete = it },
             onOpenTargetMarker = onOpenTargetMarker,
@@ -595,9 +602,10 @@ private fun MyMarkersBottomOverlay(
     stats: List<CategoryStat>,
     selectedCategoryKey: String?,
     selectedStatLabel: String?,
-    authoredApprovalStatus: Map<Int, Boolean>,
+    authoredMarkers: Map<Int, MarkerDto>,
     onToggleCategoryKey: (String?) -> Unit,
     onSelectMarker: (SavedMarker) -> Unit,
+    onResubmit: (MarkerDto) -> Unit = {},
     onResumeDraft: (DraftMarker) -> Unit,
     onDeleteDraft: (DraftMarker) -> Unit,
     onOpenTargetMarker: (Int) -> Unit,
@@ -751,7 +759,7 @@ private fun MyMarkersBottomOverlay(
                 stats = stats,
                 selectedCategoryKey = selectedCategoryKey,
                 selectedStatLabel = selectedStatLabel,
-                authoredApprovalStatus = authoredApprovalStatus,
+                authoredMarkers = authoredMarkers,
                 onToggleCategoryKey = { key ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onToggleCategoryKey(key)
@@ -768,6 +776,7 @@ private fun MyMarkersBottomOverlay(
                     )
                 },
                 onSelectMarker = onSelectMarker,
+                onResubmit = onResubmit,
                 onResumeDraft = onResumeDraft,
                 onDeleteDraft = onDeleteDraft,
                 onOpenTargetMarker = onOpenTargetMarker,
@@ -788,12 +797,13 @@ fun SavedMarkerStats(
     stats: List<CategoryStat>,
     selectedCategoryKey: String? = null,
     selectedStatLabel: String? = null,
-    authoredApprovalStatus: Map<Int, Boolean> = emptyMap(),
+    authoredMarkers: Map<Int, MarkerDto> = emptyMap(),
     onToggleCategoryKey: (String?) -> Unit = {},
     bottomClearance: Dp = 86.dp,
     headerDragModifier: Modifier = Modifier,
     onCycleDetent: () -> Unit = {},
     onSelectMarker: (SavedMarker) -> Unit = {},
+    onResubmit: (MarkerDto) -> Unit = {},
     onResumeDraft: (DraftMarker) -> Unit = {},
     onDeleteDraft: (DraftMarker) -> Unit = {},
     onOpenTargetMarker: (Int) -> Unit = {},
@@ -1064,21 +1074,38 @@ fun SavedMarkerStats(
                                                 color = palette.textPrimary,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             )
-                                            val approved = authoredApprovalStatus[marker.id]
-                                            if (approved != null) {
+                                            val authored = authoredMarkers[marker.id]
+                                            if (authored != null) {
+                                                val approved = authored.isApproved
+                                                val rejected = authored.isRejected
                                                 Surface(
                                                     shape = CircleShape,
-                                                    color = (if (approved) palette.goGreen else palette.accent).copy(alpha = 0.2f),
+                                                    color = (when {
+                                                        rejected -> palette.alert
+                                                        approved -> palette.goGreen
+                                                        else -> palette.accent
+                                                    }).copy(alpha = 0.2f),
                                                 ) {
                                                     Text(
-                                                        text = if (approved) "Live" else "Pending",
-                                                        color = if (approved) palette.goGreen else palette.primary,
+                                                        text = if (rejected) "Needs Changes" else if (approved) "Live" else "Pending",
+                                                        color = when {
+                                                            rejected -> palette.alert
+                                                            approved -> palette.goGreen
+                                                            else -> palette.primary
+                                                        },
                                                         fontSize = 10.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                                     )
                                                 }
                                             }
+                                        }
+                                        authoredMarkers[marker.id]?.takeIf { it.isRejected }?.let { rejected ->
+                                            rejected.activeRejectionReason?.let { Text(it, color = palette.textSecondary, fontSize = 14.sp) }
+                                            TextButton(
+                                                onClick = { onResubmit(rejected) },
+                                                modifier = Modifier.testTag(TestIds.MY_MARKERS_EDIT_RESUBMIT_BUTTON),
+                                            ) { Text("Edit & Resubmit", color = palette.primary) }
                                         }
                                         val labels = marker.categories.map { it.displayLabel }.filter { it.isNotBlank() }
                                         if (labels.isNotEmpty()) {
@@ -1283,6 +1310,7 @@ private fun SubmissionOutcomeRowCard(
     val badgeLabel = when {
         outcome.isPhotoApproved -> "Photo Live"
         outcome.isPhotoRejected -> "Photo Not Added"
+        outcome.isRejected -> "Needs Changes"
         outcome.isMerged -> "Merged"
         else -> "Removed"
     }
@@ -1438,7 +1466,7 @@ private fun SubmissionOutcomeRowCard(
                     else -> {
                         val note = outcome.moderatorNote?.trim().orEmpty()
                         Text(
-                            text = note.ifEmpty { "Removed by a moderator." },
+                            text = note.ifEmpty { if (outcome.isRejected) "Rejected by a moderator." else "Removed by a moderator." },
                             fontSize = 12.5.sp,
                             color = palette.textSecondary,
                         )

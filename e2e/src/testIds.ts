@@ -53,6 +53,7 @@ export const TestIds = {
   MARKER_DESCRIPTION_INPUT: 'marker_description_input',
   MARKER_TYPE_PICKER: 'marker_type_picker',
   ADD_IMAGES_BUTTON: 'add_images_button',
+  SUBMIT_RESUBMIT_BUTTON: 'submit_resubmit_button',
   SUBMIT_MARKER_BUTTON: 'submit_marker_button',
   SUBMIT_CANCEL_BUTTON: 'submit_cancel_button',
   SUBMIT_SAVE_DRAFT_BUTTON: 'submit_save_draft_button',
@@ -69,6 +70,7 @@ export const TestIds = {
 
   // My Markers & Saved Modal
   MY_MARKERS_MAP: 'my_markers_map',
+  MY_MARKERS_EDIT_RESUBMIT_BUTTON: 'my_markers_edit_resubmit_button',
   MY_MARKERS_EMPTY: 'my_markers_empty',
   SAVED_CATEGORY_VISITED: 'saved_category_visited',
   SAVED_CATEGORY_AUTHORED: 'saved_category_authored',
@@ -95,6 +97,7 @@ export const TestIds = {
   ADMIN_SUBMIT_BUTTON: 'admin_submit_button',
   ADMIN_ERROR_ALERT: 'admin_error_alert',
   ADMIN_DUPLICATE_CARD: 'admin_duplicate_card',
+  ADMIN_PRIOR_REJECTIONS_WARNING: 'admin_prior_rejections_warning',
   ADMIN_WARNINGS_CARD: 'admin_warnings_card',
   ADMIN_ADD_PHOTO_BUTTON: 'admin_add_photo_button',
   ADMIN_SCAN_TEXT_BUTTON: 'admin_scan_text_button',
@@ -117,6 +120,9 @@ export const TestIds = {
 
   // Moderation
   MODERATION_DASHBOARD_BUTTON: 'moderation_dashboard_button',
+  MODERATION_TAB_REJECTED: 'moderation_tab_rejected',
+  MODERATION_REJECT_BUTTON: 'moderation_reject_button',
+  MODERATION_DELETE_PERMANENTLY_BUTTON: 'moderation_delete_permanently_button',
   MODERATION_TAB_PENDING: 'moderation_tab_pending',
   MODERATION_TAB_DUPLICATES: 'moderation_tab_duplicates',
   MODERATION_TAB_REPORTS: 'moderation_tab_reports',

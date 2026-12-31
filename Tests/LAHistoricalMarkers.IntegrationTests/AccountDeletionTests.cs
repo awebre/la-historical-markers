@@ -53,11 +53,11 @@ public sealed class AccountDeletionTests(AspireTestFixture fixture)
             VALUES (NEWID(), NEWID(), @id, @hash, DATEADD(day,1,SYSUTCDATETIME()), DATEADD(day,2,SYSUTCDATETIME()));
             INSERT dbo.DevicePushTokens (Token, UserId, Platform) VALUES (CONVERT(nvarchar(36), @id), @id, 'ios');
             INSERT dbo.SubmissionOutcomes (UserId, OriginalMarkerId, MarkerName, Outcome) VALUES (@id, 1, 'Old', 'removed');
-            INSERT dbo.Marker (Name, Description, Location, ImageFileName, IsApproved, CreatedTimestamp, Type, SubmittedByUserId)
-            VALUES ('Approved', '', geography::Point(30,-91,4326), @shared + '.png', 1, SYSUTCDATETIME(), 'Historical', @id);
+            INSERT dbo.Marker (Name, Description, Location, ImageFileName, IsApproved, ModerationStatus, CreatedTimestamp, Type, SubmittedByUserId)
+            VALUES ('Approved', '', geography::Point(30,-91,4326), @shared + '.png', 1, 'Approved', SYSUTCDATETIME(), 'Historical', @id);
             DECLARE @approved int = SCOPE_IDENTITY();
-            INSERT dbo.Marker (Name, Description, Location, ImageFileName, IsApproved, CreatedTimestamp, Type, SubmittedByUserId)
-            VALUES ('Pending', '', geography::Point(30,-91,4326), @shared, 0, SYSUTCDATETIME(), 'Historical', @id);
+            INSERT dbo.Marker (Name, Description, Location, ImageFileName, IsApproved, ModerationStatus, CreatedTimestamp, Type, SubmittedByUserId)
+            VALUES ('Pending', '', geography::Point(30,-91,4326), @shared, 0, 'Pending', SYSUTCDATETIME(), 'Historical', @id);
             DECLARE @pending int = SCOPE_IDENTITY();
             INSERT dbo.MarkerPhotos (MarkerId, FileGuid, IsApproved, SubmittedByUserId) VALUES
                 (@approved, @shared, 1, @id), (@approved, @standalone, 0, @id), (@pending, @attached, 0, @id);

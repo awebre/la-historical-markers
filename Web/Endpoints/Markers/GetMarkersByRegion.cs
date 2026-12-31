@@ -17,7 +17,7 @@ public class GetMarkersByRegion : PublicApiEndpoint<MarkersByRegionRequest, IEnu
 
     public override void Configure()
     {
-        Get("/markers");
+        Get("/markers", "/markers/region");
         base.Configure();
     }
 

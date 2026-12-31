@@ -214,6 +214,14 @@ public sealed class ModeratorPushService
                 }
                 break;
 
+            case SubmissionStatusUpdateQueueMessage.KindRejected:
+                title = "Submission needs changes";
+                body = string.IsNullOrWhiteSpace(update.ModeratorNote)
+                    ? $"Please review and resubmit {markerTitle}."
+                    : $"{markerTitle} — {Truncate(update.ModeratorNote, 130)}";
+                if (update.MarkerId.HasValue) data["markerId"] = update.MarkerId.Value.ToString();
+                break;
+
             case SubmissionStatusUpdateQueueMessage.KindRemoved:
                 title = "Submission Removed";
                 body = string.IsNullOrWhiteSpace(update.ModeratorNote)

@@ -5,6 +5,7 @@ import Shared
 
 enum ModerationTab: String, CaseIterable, Identifiable {
     case pending
+    case rejected
     case reports
     case feedback
     case invites
@@ -16,6 +17,7 @@ enum ModerationTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .pending: return "Pending"
+        case .rejected: return "Rejected"
         case .reports: return "Reports"
         case .feedback: return "Feedback"
         case .invites: return "Invites"
@@ -27,6 +29,7 @@ enum ModerationTab: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .pending: return "clock.badge.questionmark"
+        case .rejected: return "xmark.circle"
         case .reports: return "flag.fill"
         case .feedback: return "bubble.left.and.text.bubble.right"
         case .invites: return "envelope.badge"
@@ -38,6 +41,7 @@ enum ModerationTab: String, CaseIterable, Identifiable {
     var testId: String {
         switch self {
         case .pending: return TestIds.shared.MODERATION_TAB_PENDING
+        case .rejected: return TestIds.shared.MODERATION_TAB_REJECTED
         case .reports: return TestIds.shared.MODERATION_TAB_REPORTS
         case .feedback: return TestIds.shared.MODERATION_TAB_FEEDBACK
         case .invites: return TestIds.shared.MODERATION_TAB_INVITES
@@ -87,6 +91,11 @@ struct ModerationDashboardView: View {
 
     @State private var selectedTab: ModerationTab
     @State private var editingDestination: AdminDestination? = nil
+
+    @State private var rejectedMarkers: [MarkerDto] = []
+    @State private var rejectedError = ""
+    @State private var loadingRejected = false
+    @State private var permanentDeleteTarget: MarkerDto?
 
     // Pending
     @State private var pendingMarkers: [MarkerDto] = []
@@ -140,7 +149,7 @@ struct ModerationDashboardView: View {
     @State private var judgingPairKeys: Set<String> = []
     @State private var busyPairKeys: Set<String> = []
     @State private var duplicateMarkerToDelete: MarkerDto? = nil
-    @State private var pendingMarkerToDeleteWithReason: MarkerDto? = nil
+    @State private var markerToReject: MarkerDto? = nil
     @State private var duplicateMarkerToDeleteWithReason: MarkerDto? = nil
     @State private var mergingDestination: MergeDestination? = nil
 
@@ -162,7 +171,7 @@ struct ModerationDashboardView: View {
     private var availableTabs: [ModerationTab] {
         var tabs: [ModerationTab] = []
         if isModerator {
-            tabs.append(contentsOf: [.pending, .reports, .feedback])
+            tabs.append(contentsOf: [.pending, .rejected, .reports, .feedback])
         }
         if isAdmin {
             tabs.append(.invites)
@@ -186,6 +195,7 @@ struct ModerationDashboardView: View {
 
             Group {
                 switch selectedTab {
+                case .rejected: rejectedTabContent
                 case .pending:
                     pendingTabContent
                 case .reports:
@@ -227,6 +237,7 @@ struct ModerationDashboardView: View {
         .onChange(of: appState.requestedModerationTab) { _, requested in
             guard embeddedInTab, let requested else { return }
             let mapped: ModerationTab? = switch requested {
+            case "rejected": .rejected
             case "pending": .pending
             case "reports": .reports
             case "feedback": .feedback
@@ -250,6 +261,7 @@ struct ModerationDashboardView: View {
                 onMarkerMutated: {
                     Task {
                         await loadPending()
+                        if selectedTab == .rejected { await loadRejected() }
                         if selectedTab == .reports {
                             await loadReports()
                         }
@@ -350,21 +362,22 @@ struct ModerationDashboardView: View {
         }
         .sheet(
             isPresented: Binding(
-                get: { pendingMarkerToDeleteWithReason != nil },
-                set: { if !$0 { pendingMarkerToDeleteWithReason = nil } }
+                get: { markerToReject != nil },
+                set: { if !$0 { markerToReject = nil } }
             )
         ) {
-            if let target = pendingMarkerToDeleteWithReason {
+            if let target = markerToReject {
                 DeleteMarkerReasonSheet(
+                    rejecting: true,
                     markerId: target.id,
                     markerName: target.name.isEmpty ? "Marker #\(target.id)" : target.name,
                     submitterDisplayName: target.submittedByDisplayName,
                     onConfirmDelete: { reason in
-                        pendingMarkerToDeleteWithReason = nil
-                        Task { await deletePendingMarker(target, reason: reason) }
+                        markerToReject = nil
+                        Task { await rejectMarker(target, reason: reason) }
                     },
                     onCancel: {
-                        pendingMarkerToDeleteWithReason = nil
+                        markerToReject = nil
                     }
                 )
                 .presentationDetents([.medium])
@@ -642,28 +655,7 @@ struct ModerationDashboardView: View {
                     ForEach(items) { item in
                         switch item {
                         case .marker(let marker):
-                            Button {
-                                editingDestination = AdminDestination(markerId: marker.id, otp: nil)
-                            } label: {
-                                pendingMarkerRow(marker)
-                            }
-                            .buttonStyle(.plain)
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                            .swipeActions(edge: .trailing, allowsFullSwipe: !marker.hasSubmitter) {
-                                Button(role: .destructive) {
-                                    if marker.hasSubmitter {
-                                        pendingMarkerToDeleteWithReason = marker
-                                    } else {
-                                        Task { await deletePendingMarker(marker, reason: nil) }
-                                    }
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                                .tint(LahmColors.alert)
-                            }
-
+                            queueRow(marker)
                         case .photo(let photo):
                             pendingPhotoRow(photo)
                                 .listRowSeparator(.hidden)
@@ -903,6 +895,71 @@ struct ModerationDashboardView: View {
         )
     }
 
+    private func queueRow(_ marker: MarkerDto) -> some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            Button {
+                editingDestination = AdminDestination(markerId: marker.id, otp: nil)
+            } label: {
+                pendingMarkerRow(marker)
+            }
+            .buttonStyle(.plain)
+            Button(marker.isRejected ? "Delete Permanently" : "Reject") {
+                if marker.isRejected { permanentDeleteTarget = marker }
+                else { markerToReject = marker }
+            }
+            .buttonStyle(.plain)
+            .font(.subheadline.weight(.semibold))
+            .foregroundColor(LahmColors.alert)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier(marker.isRejected ? TestIds.shared.MODERATION_DELETE_PERMANENTLY_BUTTON : TestIds.shared.MODERATION_REJECT_BUTTON)
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+    }
+
+    private var rejectedTabContent: some View {
+        List {
+            if !rejectedError.isEmpty {
+                LahmAlert(text: rejectedError) { rejectedError = "" }
+            } else if loadingRejected && rejectedMarkers.isEmpty {
+                loadingPlaceholder("Loading rejected markers…")
+            } else if rejectedMarkers.isEmpty {
+                Text("No rejected markers").foregroundColor(LahmColors.textSecondary)
+            }
+            ForEach(rejectedMarkers, id: \.id) { marker in queueRow(marker) }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .refreshable { await loadRejected() }
+        .alert("Delete Permanently?", isPresented: Binding(
+            get: { permanentDeleteTarget != nil },
+            set: { if !$0 { permanentDeleteTarget = nil } }
+        ), presenting: permanentDeleteTarget) { target in
+            Button("Delete Permanently", role: .destructive) {
+                Task {
+                    do {
+                        try await appState.container.moderationApi.deleteMarker(markerId: target.id, reason: nil)
+                        rejectedMarkers.removeAll { $0.id == target.id }
+                    } catch { rejectedError = error.localizedDescription }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { target in
+            Text("Delete \"\(target.name)\"? This cannot be undone.")
+        }
+    }
+
+    private func loadRejected() async {
+        loadingRejected = true
+        rejectedError = ""
+        defer { loadingRejected = false }
+        do {
+            let token = try await appState.container.authSession.getValidAccessToken(forceRefresh: false)
+            rejectedMarkers = try await appState.container.moderationApi.getRejectedMarkers(accessToken: token)
+        } catch { rejectedError = error.localizedDescription }
+    }
+
     private func pendingMarkerRow(_ marker: MarkerDto) -> some View {
         let photoUrls = marker.displayPhotoUrls(photosBaseUrl: appState.container.config.photosUrl)
         let photoCount = photoUrls.count
@@ -946,7 +1003,14 @@ struct ModerationDashboardView: View {
                 }
                 .padding(.top, 1)
 
-                if !marker.createdTimestamp.isEmpty {
+                if marker.isRejected {
+                    LahmCardBadge(text: marker.submittedByDisplayName ?? (marker.hasSubmitter ? "Registered submitter" : "Anonymous"))
+                    if let date = marker.rejectedAt { Text("Rejected " + Self.formatDate(date)).font(.caption) }
+                    if let note = marker.activeRejectionReason { Text(note).font(.subheadline).multilineTextAlignment(.leading) }
+                } else if marker.resubmittedAt != nil {
+                    LahmCardBadge(text: "Resubmitted")
+                }
+                if !marker.isRejected && !marker.createdTimestamp.isEmpty {
                     Text(Self.formatDate(marker.createdTimestamp))
                         .font(.system(size: 11.5))
                         .foregroundColor(LahmColors.textSecondary.opacity(0.85))
@@ -1927,6 +1991,7 @@ struct ModerationDashboardView: View {
 
     private func loadCurrentTab() async {
         switch selectedTab {
+        case .rejected: await loadRejected()
         case .pending: await loadPending()
         case .reports: await loadReports()
         case .feedback: await loadFeedback()
@@ -2090,7 +2155,7 @@ struct ModerationDashboardView: View {
         }
     }
 
-    private func deletePendingMarker(_ marker: MarkerDto, reason: String? = nil) async {
+    private func rejectMarker(_ marker: MarkerDto, reason: String? = nil) async {
         pendingError = ""
         let originalIndex = pendingMarkers.firstIndex(where: { $0.id == marker.id })
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
@@ -2099,9 +2164,10 @@ struct ModerationDashboardView: View {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
 
         do {
-            try await appState.container.moderationApi.deleteMarker(markerId: marker.id, reason: reason)
+            let token = try await appState.container.authSession.getValidAccessToken(forceRefresh: false)
+            _ = try await appState.container.moderationApi.rejectMarker(accessToken: token, markerId: marker.id, moderatorNote: reason)
             let label = marker.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            appState.showToast("Deleted \"\(label.isEmpty ? "Marker #\(marker.id)" : label)\".")
+            appState.showToast("Rejected \"\(label.isEmpty ? "Marker #\(marker.id)" : label)\".")
         } catch {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                 if !pendingMarkers.contains(where: { $0.id == marker.id }) {
@@ -2110,7 +2176,7 @@ struct ModerationDashboardView: View {
                 }
             }
             pendingError = error.localizedDescription.isEmpty
-                ? "Failed to delete marker."
+                ? "Failed to reject marker."
                 : error.localizedDescription
         }
     }

@@ -296,7 +296,7 @@ final class PushNotificationManager: ObservableObject {
             return
         }
 
-        if type == "submission_removed" || type == "photo_rejected" || tab == "authored" {
+        if type == "submission_rejected" || type == "submission_removed" || type == "photo_rejected" || tab == "authored" {
             Task { await appState.syncAuthoredMarkers() }
             appState.openAuthoredInMyMarkers()
             return

@@ -64,7 +64,7 @@ public class MarkersService : BaseSqlService
                 ,[Location].[Lat] AS [Latitude]
                 ,[Location].[Long] AS [Longitude]
                 ,[ImageFileName]
-                ,[IsApproved]
+                ,[IsApproved], [ModerationStatus]
                 ,[CreatedTimestamp]
                 ,GEOGRAPHY::Point(@userLatitude, @userLongitude, 4326).STDistance([Location]) AS Distance
                 ,[Type]
@@ -100,7 +100,7 @@ public class MarkersService : BaseSqlService
                 [Name], 
                 [Description], 
                 [Location], 
-                [IsApproved], 
+                [IsApproved], [ModerationStatus],
                 [CreatedTimestamp],
                 [ImageFileName],
                 [Type]
@@ -110,7 +110,7 @@ public class MarkersService : BaseSqlService
                 @name,
                 @description,
                 GEOGRAPHY::Point(@latitude, @longitude, 4326),
-                0,
+                0, 'Pending',
                 SYSDATETIMEOFFSET(),
                 @imageFileName,
                 @type
@@ -152,11 +152,11 @@ public class MarkersService : BaseSqlService
                 ,[Location].[Lat] AS [Latitude]
                 ,[Location].[Long] AS [Longitude]
                 ,[ImageFileName]
-                ,[IsApproved]
+                ,[IsApproved], [ModerationStatus]
                 ,[CreatedTimestamp]
                 ,[Type]
             FROM [Marker]
-            WHERE [Id] = @id
+            WHERE [Id] = @id AND [IsApproved] = 1
             ", new { id }, transaction);
         transaction.Commit();
         return result;
@@ -196,7 +196,11 @@ public class MarkersService : BaseSqlService
                 [Description] = @description,
                 [Location] = GEOGRAPHY::Point(@latitude, @longitude, 4326),
                 [Type] = @type,
-                [IsApproved] = @isApproved
+                [IsApproved] = @isApproved,
+                [ModerationStatus] = CASE WHEN @isApproved = 1 THEN 'Approved' ELSE 'Pending' END,
+                [RejectionReason] = CASE WHEN @isApproved = 0 THEN [RejectionReason] END,
+                [RejectedAt] = CASE WHEN @isApproved = 0 THEN [RejectedAt] END,
+                [RejectedByUserId] = CASE WHEN @isApproved = 0 THEN [RejectedByUserId] END
             WHERE Id = @id",
             new
             {
@@ -397,6 +401,10 @@ public class MarkersService : BaseSqlService
                             [Location] = GEOGRAPHY::Point(@latitude, @longitude, 4326),
                             [Type] = @type,
                             [IsApproved] = @isApproved,
+                            [ModerationStatus] = CASE WHEN @isApproved = 1 THEN 'Approved' ELSE 'Pending' END,
+                            [RejectionReason] = CASE WHEN @isApproved = 0 THEN [RejectionReason] END,
+                            [RejectedAt] = CASE WHEN @isApproved = 0 THEN [RejectedAt] END,
+                            [RejectedByUserId] = CASE WHEN @isApproved = 0 THEN [RejectedByUserId] END,
                             [ImageFileName] = @imageFileName
                         WHERE [Id] = @id",
                         new
@@ -439,7 +447,11 @@ public class MarkersService : BaseSqlService
                             [Description] = @description,
                             [Location] = GEOGRAPHY::Point(@latitude, @longitude, 4326),
                             [Type] = @type,
-                            [IsApproved] = @isApproved
+                            [IsApproved] = @isApproved,
+                            [ModerationStatus] = CASE WHEN @isApproved = 1 THEN 'Approved' ELSE 'Pending' END,
+                            [RejectionReason] = CASE WHEN @isApproved = 0 THEN [RejectionReason] END,
+                            [RejectedAt] = CASE WHEN @isApproved = 0 THEN [RejectedAt] END,
+                            [RejectedByUserId] = CASE WHEN @isApproved = 0 THEN [RejectedByUserId] END
                         WHERE [Id] = @id",
                         new
                         {
@@ -539,7 +551,7 @@ public class MarkersService : BaseSqlService
                 ,[Location].[Lat] AS [Latitude]
                 ,[Location].[Long] AS [Longitude]
                 ,[ImageFileName]
-                ,[IsApproved]
+                ,[IsApproved], [ModerationStatus]
                 ,[CreatedTimestamp]
                 ,GEOGRAPHY::Point(@userLatitude, @userLongitude, 4326).STDistance([Location]) AS Distance
                 ,[Type]

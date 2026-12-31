@@ -277,7 +277,7 @@ Pill, 12 semibold, padding 10 x 5 (iOS) or 10 x 4 (Android). The fill is brass a
 
 **There is no `+ Add` tile in the app now.** The current controls are:
 
-- Submission: a tonal "Add Images" `LahmButton` below the thumbnails.
+- Submission: a tonal "Add Photos" `LahmButton` (or "Add More Photos" once photos exist) below the thumbnails.
 - Marker detail and admin: a small "Add Photo" pill.
 
 **Guidance:** If a design needs an add tile, treat it as a new component. Use the thumbnail size and radius for the platform, a `surfaceSecondary` fill, the usual 1 border, and a `primary` plus icon. Include it in the design review.
@@ -322,7 +322,7 @@ The detents are `peek`, `medium`, and `expanded`. **"Compact" is not a detent.**
 
 - On Android, more limits apply on short screens. Read `ExploreBottomOverlay` for the full formula.
 - The keyboard changes these heights on both platforms.
-- Compact steps: start, confirm location, manual location. Full steps: photos, description, review.
+- Compact step: Set Location (while the Coordinates disclosure is collapsed). Full steps: Set Location with Coordinates expanded, Add Photos, Marker Details, Review & Submit, and Get Notified?.
 
 ### Controls above the map
 

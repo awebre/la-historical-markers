@@ -15,6 +15,8 @@ import com.austinwebre.lahistoricalmarkers.model.MergeMarkersRequestDto
 import com.austinwebre.lahistoricalmarkers.model.PendingPhotoDto
 import com.austinwebre.lahistoricalmarkers.model.PushTokenStatusDto
 import com.austinwebre.lahistoricalmarkers.model.RegisterPushTokenRequestDto
+import com.austinwebre.lahistoricalmarkers.model.PriorRejectionMatchDto
+import com.austinwebre.lahistoricalmarkers.model.RejectMarkerRequestDto
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
@@ -98,6 +100,50 @@ class ModerationApiClient internal constructor(
                 throw e
             }
         }
+    }
+
+    @Throws(Throwable::class)
+    suspend fun rejectMarker(accessToken: String, markerId: Int, moderatorNote: String? = null): MarkerDto {
+        val response = client.post("$apiBaseUrl/moderation/markers/$markerId/reject") {
+            bearerAuth(accessToken)
+            contentType(ContentType.Application.Json)
+            setBody(RejectMarkerRequestDto(moderatorNote))
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to reject marker"),
+            )
+        }
+        return response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun getRejectedMarkers(accessToken: String): List<MarkerDto> {
+        val response = client.get("$apiBaseUrl/moderation/rejected") {
+            bearerAuth(accessToken)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to load rejected markers"),
+            )
+        }
+        return response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun getPriorRejections(accessToken: String, markerId: Int): List<PriorRejectionMatchDto> {
+        val response = client.get("$apiBaseUrl/moderation/markers/$markerId/prior-rejections") {
+            bearerAuth(accessToken)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to load prior rejections"),
+            )
+        }
+        return response.body()
     }
 
     @Throws(Throwable::class)

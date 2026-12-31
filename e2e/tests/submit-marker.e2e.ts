@@ -40,6 +40,18 @@ describe('Submit Marker', () => {
     const prompt = screen.getByText('Get Notified?');
     const skip = byId(TestIds.SUBMIT_NOTIFICATIONS_SKIP_BUTTON);
 
+    await test.step('Close untouched location without a draft prompt', async () => {
+      await byId(TestIds.EXPLORE_ADD_MARKER_BUTTON).tap();
+      await expect(screen.getByText('Set Location')).toBeVisible();
+      await expect(byId(TestIds.SUBMIT_HEADER_SAVE_DRAFT_BUTTON)).toBeHidden();
+      await byId(TestIds.SUBMIT_CANCEL_BUTTON).tap();
+      await expect(screen.getByText('Set Location')).toBeHidden();
+      await expect(screen.getByText('Keep Editing')).toBeHidden();
+      if (device.unstable_raw.platform === 'ios') {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      }
+    });
+
     async function prepareMarker(name: string, latitude: string) {
       const add = byId(TestIds.EXPLORE_ADD_MARKER_BUTTON);
       await expect(add).toBeVisible({ timeout: 15_000 });
@@ -54,6 +66,14 @@ describe('Submit Marker', () => {
       await expect(lat).toBeVisible();
       await expect(lng).toBeVisible();
       await expect(screen.getByText(/Paste lat, lng/i)).toBeHidden();
+      if (name === markerName) {
+        await lat.fill('95');
+        await dismissKeyboardIfVisible(device);
+        await expect(lat).toHaveValue('95');
+        await expect(screen.getByText(/enter a valid latitude|enter valid coordinates|enter latitude/i)).toBeVisible();
+        await expect(next).toBeDisabled();
+        await expect(byId(TestIds.SUBMIT_HEADER_SAVE_DRAFT_BUTTON)).toBeDisabled();
+      }
       await lat.fill(latitude);
       await dismissKeyboardIfVisible(device);
       await lng.fill('-91.1871');

@@ -162,6 +162,7 @@ public sealed class AccountDeletionService(IConnectionStringProvider provider, O
             UPDATE dbo.MarkerReports SET ResolvedByUserId = NULL WHERE ResolvedByUserId = @UserId;
             UPDATE dbo.UserFeedback SET ReviewedByUserId = NULL WHERE ReviewedByUserId = @UserId;
             UPDATE dbo.MarkerDuplicateDismissals SET DismissedByUserId = NULL WHERE DismissedByUserId = @UserId;
+            UPDATE dbo.Marker SET RejectedByUserId = NULL WHERE RejectedByUserId = @UserId;
             UPDATE dbo.Marker SET SubmittedByUserId = NULL WHERE SubmittedByUserId = @UserId;
             UPDATE dbo.MarkerPhotos SET SubmittedByUserId = NULL WHERE SubmittedByUserId = @UserId;
             DELETE FROM dbo.Users WHERE Id = @UserId;

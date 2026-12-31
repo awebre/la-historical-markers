@@ -143,9 +143,15 @@ struct MyMarkersScreen: View {
     @State private var editingMarker: IdentifiableSavedMarker? = nil
     @State private var draftToDelete: DraftMarker? = nil
 
+    private var visibleOutcomes: [SubmissionOutcomeDto] {
+        appState.submissionOutcomes.filter { outcome in
+            !(outcome.isRejected && appState.container.savedMarkersRepository.findAuthoredMarker(markerId: outcome.originalMarkerId) != nil)
+        }
+    }
+
     private var stats: [CategoryStat] {
         var list = SavedMarkerStatsCalculator.shared.computeStats(savedMarkers: appState.savedMarkers)
-        let outcomeCount = appState.submissionOutcomes.count
+        let outcomeCount = visibleOutcomes.count
         if outcomeCount > 0 {
             if let idx = list.firstIndex(where: { $0.type == SavedMarkerCategory.companion.TYPE_AUTHORED }) {
                 let existing = list[idx]
@@ -183,7 +189,7 @@ struct MyMarkersScreen: View {
 
     private var displayedOutcomes: [SubmissionOutcomeDto] {
         if selectedCategoryKey == nil || selectedCategoryKey == SavedMarkerCategory.companion.TYPE_AUTHORED {
-            return appState.submissionOutcomes
+            return visibleOutcomes
         }
         return []
     }
@@ -483,7 +489,7 @@ private struct MyMarkersBottomOverlay: View {
             let dockClearance: CGFloat = 82 + safeBottom
 
             let peekHeight = max(dockClearance + 78, fullHeight * 0.22)
-            let mediumHeight = max(dockClearance + 250, fullHeight * 0.45)
+            let mediumHeight = max(dockClearance + 330, fullHeight * 0.50)
             let expandedHeight = fullHeight * 0.78
 
             let baseHeight: CGFloat = {
@@ -619,6 +625,7 @@ private struct MyMarkersBottomOverlay: View {
 }
 
 private struct SavedMarkerStatsView: View {
+    @EnvironmentObject private var appState: AppState
     let displayedMarkers: [SavedMarker]
     let displayedDrafts: [DraftMarker]
     let displayedOutcomes: [SubmissionOutcomeDto]
@@ -837,6 +844,7 @@ private struct SavedMarkerStatsView: View {
 
                             VStack(spacing: 0) {
                                 ForEach(Array(displayedMarkers.enumerated()), id: \.element.id) { index, marker in
+                                    let authored = appState.container.savedMarkersRepository.findAuthoredMarker(markerId: marker.id)
                                     Button {
                                         onSelectMarker(marker)
                                     } label: {
@@ -851,13 +859,14 @@ private struct SavedMarkerStatsView: View {
                                                         .multilineTextAlignment(.leading)
 
                                                     if let isApproved = authoredApprovalStatus[marker.id] {
-                                                        Text(isApproved ? "Live" : "Pending")
+                                                        let isRejected = authored?.isRejected == true
+                                                        Text(isRejected ? "Needs Changes" : isApproved ? "Live" : "Pending")
                                                             .font(.system(size: 10, weight: .bold))
-                                                            .foregroundColor(isApproved ? LahmColors.secondaryPin : LahmColors.primary)
+                                                            .foregroundColor(isRejected ? LahmColors.alert : isApproved ? LahmColors.secondaryPin : LahmColors.primary)
                                                             .padding(.horizontal, 6)
                                                             .padding(.vertical, 2)
                                                             .background(
-                                                                (isApproved ? LahmColors.secondaryPin : LahmColors.accent).opacity(0.18),
+                                                                (isRejected ? LahmColors.alert : isApproved ? LahmColors.secondaryPin : LahmColors.accent).opacity(0.18),
                                                                 in: Capsule()
                                                             )
                                                     }
@@ -882,6 +891,36 @@ private struct SavedMarkerStatsView: View {
                                         .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
+
+                                    if let authored, authored.isRejected {
+                                        HStack(alignment: .center, spacing: 10) {
+                                            if let note = authored.activeRejectionReason {
+                                                Text(note)
+                                                    .font(.system(size: 12.5))
+                                                    .foregroundColor(LahmColors.textSecondary)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                            } else {
+                                                Spacer(minLength: 0)
+                                            }
+                                            Button {
+                                                appState.pendingResubmission = authored
+                                                appState.selectedTab = .explore
+                                            } label: {
+                                                Text("Edit & Resubmit")
+                                                    .font(.system(size: 12.5, weight: .semibold))
+                                                    .foregroundColor(LahmColors.onPrimary)
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 7)
+                                                    .background(LahmColors.primary, in: Capsule())
+                                                    .contentShape(Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityIdentifier(TestIds.shared.MY_MARKERS_EDIT_RESUBMIT_BUTTON)
+                                        }
+                                        .padding(.horizontal, 14)
+                                        .padding(.bottom, 10)
+                                    }
 
                                     if index < displayedMarkers.count - 1 {
                                         Rectangle()
@@ -1036,6 +1075,8 @@ private struct SubmissionOutcomeCard: View {
             return "Photo Live"
         } else if outcome.isPhotoRejected {
             return "Photo Not Added"
+        } else if outcome.isRejected {
+            return "Needs Changes"
         } else if outcome.isMerged {
             return "Merged"
         } else {
@@ -1129,7 +1170,7 @@ private struct SubmissionOutcomeCard: View {
                     }
                 } else {
                     let note = (outcome.moderatorNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    Text(note.isEmpty ? "Removed by a moderator." : note)
+                    Text(note.isEmpty ? (outcome.isRejected ? "Rejected by a moderator." : "Removed by a moderator.") : note)
                         .font(.system(size: 12.5))
                         .foregroundColor(LahmColors.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)

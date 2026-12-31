@@ -97,6 +97,7 @@ public sealed class MergeMarkersResult
 
 public sealed class DeleteMarkerResult
 {
+    public bool Forbidden { get; set; }
     public bool Deleted { get; set; }
     public LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? Notification { get; set; }
 }
@@ -109,6 +110,7 @@ public sealed class ApprovalActionResult
 
 internal sealed class MarkerTransitionRow
 {
+    public string ModerationStatus { get; set; } = string.Empty;
     public bool IsApproved { get; set; }
     public Guid? SubmittedByUserId { get; set; }
     public string? Name { get; set; }

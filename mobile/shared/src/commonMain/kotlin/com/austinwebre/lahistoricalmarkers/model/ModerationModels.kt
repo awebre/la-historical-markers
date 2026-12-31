@@ -7,6 +7,30 @@ import kotlinx.serialization.Serializable
 typealias EditMarkerDto = EditMarkerRequestDto
 
 @Serializable
+data class RejectMarkerRequestDto(val moderatorNote: String? = null)
+
+@Serializable
+data class ResubmitMarkerRequestDto(
+    val name: String,
+    val description: String,
+    val latitude: Double,
+    val longitude: Double,
+    val type: Int,
+    val photoGuids: List<String>? = null,
+)
+
+@Serializable
+data class PriorRejectionMatchDto(
+    val id: Int,
+    val name: String = "",
+    val distanceMeters: Double = 0.0,
+    val matchReason: String = "",
+    val rejectionReason: String? = null,
+    val rejectedAt: String? = null,
+    val imageFileName: String? = null,
+)
+
+@Serializable
 data class MarkerReportDto(
     val id: Int,
     val markerId: Int,

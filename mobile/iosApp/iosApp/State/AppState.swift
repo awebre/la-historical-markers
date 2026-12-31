@@ -42,6 +42,7 @@ final class AppState: ObservableObject {
     @Published var termsAccepted: Bool
     @Published var savedMarkers: [SavedMarker]
     @Published var draftMarkers: [DraftMarker]
+    @Published var pendingResubmission: MarkerDto?
     @Published var pendingResumeDraft: DraftMarker? = nil
     @Published var lastDeletedDraftId: String? = nil
     @Published var deletedDraftNonce: Int = 0
@@ -265,6 +266,16 @@ final class AppState: ObservableObject {
         notifications.removeAllDeliveredNotifications()
         try? await notifications.setBadgeCount(0)
         await PushNotificationManager.shared.clearLocalRegistration(for: self)
+    }
+
+    func recordResubmission(_ updated: MarkerDto) {
+        let repository = container.savedMarkersRepository
+        let others = savedMarkers.compactMap { marker in
+            marker.id == updated.id ? nil : repository.findAuthoredMarker(markerId: marker.id)
+        }
+        repository.syncAuthoredMarkers(serverAuthored: others + [updated])
+        authoredApprovalStatus[updated.id] = updated.isApproved
+        refreshSavedMarkers()
     }
 
     func syncAuthoredMarkers() async {

@@ -19,7 +19,7 @@ final class PhotoUploadStore: ObservableObject {
     @Published var photos: [UploadedPhotoEntry] = []
     @Published var isLoadingLocalPhotos: Bool = false
     nonisolated static let maxPhotos = Int(PhotoUploadManager.companion.MAX_PHOTOS)
-    let maxCapacity: Int
+    @Published var maxCapacity: Int
 
     private var sharedManager: PhotoUploadManager?
     private var apiClient: MarkersApiClient?
@@ -646,6 +646,11 @@ struct SubmitMarkerView: View {
     @Binding var location: UserLocationDto?
     let locationRequest: UUID
     var initialDraft: DraftMarker? = nil
+    var resubmittingMarker: MarkerDto?
+    let manualPan: UUID
+    @State private var retainedPhotos: [MarkerPhotoEntry] = []
+    @State private var hasUserEdited = false
+    @State private var pendingCoordinate: UserLocationDto?
     var bottomClearance: CGFloat = 84
     var keyboardHeight: CGFloat = 0
     let headerDragGesture: AnyGesture<DragGesture.Value>
@@ -697,17 +702,14 @@ struct SubmitMarkerView: View {
     }
 
     private var hasDraftableProgress: Bool {
-        draftId != nil ||
-        location != nil || markerType != .official ||
-        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-        !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-        !photoStore.photos.isEmpty
+        hasUserEdited && resubmittingMarker == nil && coordinatesValid
     }
 
     private var canSubmit: Bool {
         location != nil &&
         hasNameAndDescription &&
         !isSubmitting &&
+        !photoStore.hasFailedUploads &&
         !photoStore.hasPendingUpload &&
         !photoStore.isLoadingLocalPhotos
     }
@@ -721,58 +723,72 @@ struct SubmitMarkerView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
 
-                HStack {
-                    if step == .notifications {
-                        backButton
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        BrassKicker(text: step.kicker(editing: isEditingFromReview))
-                        Text(step.heading)
-                            .font(LahmTypography.serifHeading(19, weight: .bold))
-                            .foregroundColor(LahmColors.textPrimary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onTapGesture { dismissActiveKeyboard() }
-                    .highPriorityGesture(headerDragGesture)
-                    if step != .review && step != .notifications && !isEditingFromReview && hasDraftableProgress {
-                        Button("Save Draft", action: saveCurrentDraft)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(LahmColors.primary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(LahmColors.surfaceSecondary, in: Capsule())
-                            .accessibilityIdentifier(TestIds.shared.SUBMIT_HEADER_SAVE_DRAFT_BUTTON)
-                    }
+            HStack {
+                if step == .notifications {
+                    backButton
                 }
-                .padding(.horizontal, 18)
-                .padding(.bottom, 10)
-                Rectangle().fill(LahmColors.separator).frame(height: 0.5)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: step == .review ? 20 : 12) {
-                        if !error.isEmpty {
-                            LahmAlert(text: error) { error = "" }
-                            if step == .review {
-                                Button("Weak signal? Save as a draft and submit later.", action: saveCurrentDraft)
-                                    .foregroundColor(LahmColors.primary)
-                            }
-                        }
-                        stepBody
-                    }
-                    .font(.system(size: 14.5))
-                    .foregroundColor(LahmColors.textSecondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 18)
-                    .padding(.top, 14)
-                    .padding(.bottom, floatingBarBottomPadding + (step == .notifications ? 18 : 116))
+                VStack(alignment: .leading, spacing: 2) {
+                    BrassKicker(text: resubmittingMarker == nil ? step.kicker(editing: isEditingFromReview) : "EDIT & RESUBMIT")
+                    Text(resubmittingMarker != nil && step == .review ? "Fix & Resubmit" : step.heading)
+                        .font(LahmTypography.serifHeading(19, weight: .bold))
+                        .foregroundColor(LahmColors.textPrimary)
                 }
-                .id(step)
-                .scrollDismissesKeyboard(.interactively)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { dismissActiveKeyboard() }
+                .highPriorityGesture(headerDragGesture)
+                if step != .review && step != .notifications && !isEditingFromReview && hasUserEdited && resubmittingMarker == nil {
+                    Button("Save Draft", action: saveCurrentDraft)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(LahmColors.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(LahmColors.surfaceSecondary, in: Capsule())
+                        .disabled(!coordinatesValid)
+                        .opacity(coordinatesValid ? 1 : 0.45)
+                        .accessibilityIdentifier(TestIds.shared.SUBMIT_HEADER_SAVE_DRAFT_BUTTON)
+                }
             }
-            if step != .notifications {
+            .padding(.horizontal, 18)
+            .padding(.bottom, 10)
+            Rectangle().fill(LahmColors.separator).frame(height: 0.5)
+            if let marker = resubmittingMarker, step == .review {
+                VStack(alignment: .leading, spacing: 4) {
+                    BrassKicker(text: "Moderator Feedback")
+                    Text(marker.activeRejectionReason ?? "Review your marker before resubmitting.")
+                        .font(.subheadline).foregroundColor(LahmColors.textPrimary)
+                        .lineLimit(3)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12).background(LahmColors.accent.opacity(0.15))
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: step == .review ? 20 : 12) {
+                    if !error.isEmpty {
+                        LahmAlert(text: error) { error = "" }
+                        if step == .review && resubmittingMarker == nil {
+                            Button("Weak signal? Save as a draft and submit later.", action: saveCurrentDraft)
+                                .foregroundColor(LahmColors.primary)
+                        }
+                    }
+                    stepBody
+                }
+                .font(.system(size: 14.5))
+                .foregroundColor(LahmColors.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+            }
+            .id(step)
+            .scrollDismissesKeyboard(.interactively)
+            if step == .notifications {
+                VStack(spacing: 4) { notificationActions }
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, floatingBarBottomPadding)
+            } else {
                 FloatingGlassActionBar(bottomPadding: floatingBarBottomPadding,
                                        scrimColor: LahmColors.lightBackground,
                                        externalKeyboardVisible: isKeyboardVisible) {
@@ -781,6 +797,11 @@ struct SubmitMarkerView: View {
             }
         }
         .disabled(isSavingDraft || isSubmitting || isCreatingAccount)
+        .onChange(of: manualPan) { _, _ in
+            hasUserEdited = true
+            cancelLocationWork()
+        }
+        .onChange(of: markerType) { _, _ in hasUserEdited = true }
         .onChange(of: locationRequest) { _, _ in requestDeviceLocation(explicit: true) }
         .onChange(of: locationManager.authorizationStatus) { _, status in
             if awaitingPermission && (status == .denied || status == .restricted) {
@@ -790,7 +811,15 @@ struct SubmitMarkerView: View {
         .onAppear {
             guard !didInitialize else { return }
             didInitialize = true
-            if let draft = initialDraft {
+            if let marker = resubmittingMarker {
+                name = marker.name
+                descriptionText = marker.description_
+                markerType = marker.type
+                retainedPhotos = marker.displayPhotoEntries(photosBaseUrl: appState.container.config.photosUrl)
+                photoStore.maxCapacity = PhotoUploadStore.maxPhotos - retainedPhotos.count
+                transition(.review)
+            } else if let draft = initialDraft {
+                hasUserEdited = true
                 locationRequestToken = UUID()
                 draftId = draft.id
                 draftCreatedAtEpochMs = draft.createdAtEpochMs
@@ -821,6 +850,7 @@ struct SubmitMarkerView: View {
             }
         }
         .onChange(of: photoStore.photos.first?.id) { _, newId in
+            hasUserEdited = true
             handleFirstPhotoChanged(newId: newId)
         }
         .onChange(of: photoStore.photos.first?.image != nil) { _, hasImage in
@@ -829,6 +859,7 @@ struct SubmitMarkerView: View {
             }
         }
         .onChange(of: name) { _, newValue in
+            hasUserEdited = true
             if isReadingPhoto && !newValue.isEmpty {
                 photoAutoFillSkipped = true
             }
@@ -838,6 +869,7 @@ struct SubmitMarkerView: View {
             }
         }
         .onChange(of: descriptionText) { _, newValue in
+            hasUserEdited = true
             if isReadingPhoto && !newValue.isEmpty {
                 photoAutoFillSkipped = true
             }
@@ -847,7 +879,7 @@ struct SubmitMarkerView: View {
             }
         }
         .onDisappear {
-            locationRequestToken = UUID()
+            cancelLocationWork()
             photoScanTask?.cancel()
         }
         .alert(
@@ -886,6 +918,7 @@ struct SubmitMarkerView: View {
             Text("Move the map to place the pin on the marker, use your current location, or edit exact coordinates below.")
             card {
                 Button {
+                    dismissActiveKeyboard()
                     coordinatesExpanded.toggle()
                     let compact = step == .location && !coordinatesExpanded
                     onStepPresentationChange(compact, true, location != nil, nil)
@@ -901,17 +934,20 @@ struct SubmitMarkerView: View {
                 .foregroundColor(LahmColors.primary)
                 .font(.system(size: 15, weight: .semibold))
                 .accessibilityIdentifier(TestIds.shared.SUBMIT_COORDINATES_TOGGLE)
+                if !coordinatesExpanded && !coordinatesValid {
+                    Text("Enter valid coordinates to continue.").font(.caption).foregroundColor(LahmColors.alert)
+                }
                 if let location {
                     CoordinateInputFields(
                         latitude: location.latitude, longitude: location.longitude,
-                        onValidityChange: { valid in
-                            coordinatesValid = valid
-                            if !valid { coordinateFocusTask?.cancel() }
+                        onValidityChange: { coordinatesValid = $0 },
+                        onUserEdit: {
+                            hasUserEdited = true
+                            cancelLocationWork()
                         }
                     ) { lat, lng in
-                        locationRequestToken = UUID()
                         let updated = UserLocationDto(latitude: lat, longitude: lng)
-                        self.location = updated
+                        pendingCoordinate = updated
                         scheduleCoordinateFocus(updated)
                     }
                     .frame(height: coordinatesExpanded ? nil : 0)
@@ -923,6 +959,7 @@ struct SubmitMarkerView: View {
         case .photos:
             Text("Photos help moderators verify the sign and can pre-fill the text for you.")
             card {
+                retainedPhotoStrip
                 ImagePreviewPickerView(photoStore: photoStore)
                 retryBanner
                 if filledFromPhoto || photoSuggestion != nil {
@@ -933,8 +970,10 @@ struct SubmitMarkerView: View {
                         .background(LahmColors.checkGreen.opacity(0.12), in: Capsule())
                 }
             }
-            Text("Don't have a photo or can't safely take one? That's okay — tap Skip or Next.")
-                .font(.system(size: 13))
+            if !isEditingFromReview {
+                Text("Don't have a photo or can't safely take one? That's okay — tap Skip or Next.")
+                    .font(.system(size: 13))
+            }
         case .details:
             Text("Enter the title and inscription as they appear on the marker.")
             card {
@@ -1031,6 +1070,30 @@ struct SubmitMarkerView: View {
     }
 
     @ViewBuilder
+    private var retainedPhotoStrip: some View {
+        if !retainedPhotos.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(retainedPhotos, id: \.guid) { photo in
+                        VStack {
+                            AsyncImage(url: URL(string: photo.url)) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: { Image(systemName: "photo") }
+                            .frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 10))
+                            if step == .photos {
+                                Button("Remove", role: .destructive) {
+                                    retainedPhotos.removeAll { $0.guid == photo.guid }
+                                    photoStore.maxCapacity = PhotoUploadStore.maxPhotos - retainedPhotos.count
+                                }.font(.caption)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     private var reviewCards: some View {
         card {
             HStack(spacing: 12) {
@@ -1050,7 +1113,8 @@ struct SubmitMarkerView: View {
         }
         card {
             HStack {
-                if photoStore.photos.isEmpty {
+                retainedPhotoStrip
+                if photoStore.photos.isEmpty && retainedPhotos.isEmpty {
                     Text("No photos added")
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -1270,11 +1334,21 @@ struct SubmitMarkerView: View {
         }
     }
 
+    private func cancelLocationWork() {
+        if awaitingPermission { locationManager.cancelOneShotLocation() }
+        awaitingPermission = false
+        locationRequestToken = UUID()
+        coordinateFocusTask?.cancel()
+        pendingCoordinate = nil
+    }
+
     private func scheduleCoordinateFocus(_ coords: UserLocationDto) {
         coordinateFocusTask?.cancel()
         coordinateFocusTask = Task {
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(nanoseconds: 400_000_000)
             guard !Task.isCancelled else { return }
+            location = coords
+            pendingCoordinate = nil
             onFocusLocation(coords, Locations.shared.MARKER_ZOOM_DELTA)
         }
     }
@@ -1302,6 +1376,8 @@ struct SubmitMarkerView: View {
         if !isEditingFromReview || step != .photos {
             DetachedGlassCluster {
                 Button {
+                    if !isEditingFromReview, let pendingCoordinate { location = pendingCoordinate }
+                    cancelLocationWork()
                     if isEditingFromReview {
                         if step == .location {
                             location = locationBeforeReviewEdit
@@ -1309,6 +1385,8 @@ struct SubmitMarkerView: View {
                             (markerType, name, descriptionText, filledFromPhoto) = snapshot
                         }
                         transition(.review)
+                    } else if !hasUserEdited {
+                        onCancel()
                     } else {
                         showCancelConfirm = true
                     }
@@ -1324,7 +1402,7 @@ struct SubmitMarkerView: View {
                 }
                 .accessibilityLabel(isEditingFromReview ? "Cancel edit" : "Close")
                 .accessibilityIdentifier(TestIds.shared.SUBMIT_CANCEL_BUTTON)
-                if step == .review {
+                if step == .review && resubmittingMarker == nil {
                     separator
                     Button(action: saveCurrentDraft) {
                         Text("Save Draft")
@@ -1332,8 +1410,9 @@ struct SubmitMarkerView: View {
                             .frame(height: 46)
                             .contentShape(Rectangle())
                     }
+                    .disabled(!coordinatesValid)
                     .accessibilityIdentifier(TestIds.shared.SUBMIT_SAVE_DRAFT_BUTTON)
-                } else if !isEditingFromReview && step != .location {
+                } else if !isEditingFromReview && step != .location && step != .review {
                     separator
                     backButton
                     if step == .photos {
@@ -1354,9 +1433,9 @@ struct SubmitMarkerView: View {
         }
         Spacer()
         if step == .review {
-            LahmButton(title: isSubmitting ? "Submitting…" : "Submit", color: LahmColors.primary,
-                       style: .solid, floating: true, disabled: !canSubmit, testId: TestIds.shared.SUBMIT_MARKER_BUTTON) {
-                if !pushPrefs.currentDismissedSubmissionAlertsPrompt &&
+            LahmButton(title: isSubmitting ? "Submitting…" : resubmittingMarker == nil ? "Submit" : "Resubmit", color: LahmColors.primary,
+                       style: .solid, floating: true, disabled: !canSubmit, testId: resubmittingMarker == nil ? TestIds.shared.SUBMIT_MARKER_BUTTON : TestIds.shared.SUBMIT_RESUBMIT_BUTTON) {
+                if resubmittingMarker == nil && !pushPrefs.currentDismissedSubmissionAlertsPrompt &&
                     (!signedIn || (!pushManager.submissionUpdatesEnabled && pushManager.isFirebaseAvailable)) {
                     transition(.notifications)
                 } else {
@@ -1368,6 +1447,7 @@ struct SubmitMarkerView: View {
                        color: LahmColors.primary, style: .solid, floating: true,
                        disabled: step == .location && (location == nil || !coordinatesValid),
                        testId: TestIds.shared.TUTORIAL_NEXT_BUTTON) {
+                if let pendingCoordinate { location = pendingCoordinate }
                 if isEditingFromReview || step == .details {
                     transition(.review)
                 } else {
@@ -1379,9 +1459,7 @@ struct SubmitMarkerView: View {
 
     private func transition(_ target: SubmitStep, editing: Bool = false) {
         dismissActiveKeyboard()
-        coordinateFocusTask?.cancel()
-        locationRequestToken = UUID()
-        awaitingPermission = false
+        cancelLocationWork()
         coordinatesExpanded = false
         coordinatesValid = true
         error = ""
@@ -1392,13 +1470,14 @@ struct SubmitMarkerView: View {
     }
 
     private func permissionDenied() {
-        awaitingPermission = false
-        locationRequestToken = UUID()
+        cancelLocationWork()
         error = "Location permission is off — move the map or edit coordinates below."
     }
 
     private func requestDeviceLocation(explicit: Bool) {
         guard step == .location else { return }
+        hasUserEdited = true
+        cancelLocationWork()
         if locationManager.authorizationStatus == .denied || locationManager.authorizationStatus == .restricted {
             permissionDenied()
             return
@@ -1445,7 +1524,7 @@ struct SubmitMarkerView: View {
             }
             if pushManager.isFirebaseAvailable {
                 notificationRow("bell.fill", "Allow notifications",
-                                signedIn ? alertDescription : "Your phone will ask permission to send review updates.")
+                                "Your phone will ask permission to send review updates.")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1461,6 +1540,10 @@ struct SubmitMarkerView: View {
             .font(.system(size: 13))
             .tint(LahmColors.primary)
             .accessibilityIdentifier(TestIds.shared.SUBMIT_NOTIFICATIONS_DONT_ASK_TOGGLE)
+    }
+
+    @ViewBuilder
+    private var notificationActions: some View {
         LahmButton(title: signedIn ? "Turn on alerts & submit" : "Set up alerts & submit",
                    color: LahmColors.primary, style: .solid, fullWidth: true,
                    testId: TestIds.shared.SUBMIT_NOTIFICATIONS_ENABLE_BUTTON) {
@@ -1535,6 +1618,23 @@ struct SubmitMarkerView: View {
             : nil
 
         do {
+            if let marker = resubmittingMarker {
+                let owner = appState.authSession.user?.id
+                guard let accessToken else { error = "Sign in again to resubmit."; return }
+                let photos = retainedPhotos.map(\.guid) + photoStore.uploadedGuids
+                let original = marker.displayPhotoEntries(photosBaseUrl: appState.container.config.photosUrl).map(\.guid)
+                let updated = try await appState.container.authApi.resubmitMarker(
+                    accessToken: accessToken, markerId: marker.id,
+                    request: ResubmitMarkerRequestDto(name: request.name, description: request.description_,
+                        latitude: loc.latitude, longitude: loc.longitude, type: markerType.rawValue,
+                        photoGuids: original == photos ? nil : photos))
+                photoStore.preserveSessionOnDeinit = true
+                if let owner, owner == appState.container.authSession.currentSnapshot.user?.id {
+                    appState.recordResubmission(updated)
+                }
+                onSuccess(updated.name)
+                return
+            }
             let pending = try await appState.container.api.submitMarker(
                 request: request,
                 accessToken: accessToken
@@ -1573,7 +1673,9 @@ struct SubmitMarkerView: View {
     }
 
     private func saveCurrentDraft() {
-        guard !isSavingDraft else { return }
+        guard !isSavingDraft, coordinatesValid, resubmittingMarker == nil else { return }
+        if let pendingCoordinate { location = pendingCoordinate }
+        cancelLocationWork()
         dismissActiveKeyboard()
         isSavingDraft = true
         error = ""

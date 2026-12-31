@@ -16,7 +16,7 @@ public class GetMarkersTextSearch : PublicApiEndpoint<MarkerTextSearchRequest, I
 
     public override void Configure()
     {
-        Get("/markers/search/{search}");
+        Get("/markers/search/{search}", "/markers/search");
         base.Configure();
     }
 

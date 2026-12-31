@@ -368,6 +368,12 @@ object TestIds {
     // Moderation
     const val MODERATION_DASHBOARD_BUTTON = "moderation_dashboard_button"
     const val MODERATION_TAB_PENDING = "moderation_tab_pending"
+    const val MODERATION_TAB_REJECTED = "moderation_tab_rejected"
+    const val MODERATION_REJECT_BUTTON = "moderation_reject_button"
+    const val MODERATION_DELETE_PERMANENTLY_BUTTON = "moderation_delete_permanently_button"
+    const val ADMIN_PRIOR_REJECTIONS_WARNING = "admin_prior_rejections_warning"
+    const val MY_MARKERS_EDIT_RESUBMIT_BUTTON = "my_markers_edit_resubmit_button"
+    const val SUBMIT_RESUBMIT_BUTTON = "submit_resubmit_button"
     const val MODERATION_TAB_DUPLICATES = "moderation_tab_duplicates"
     const val MODERATION_TAB_REPORTS = "moderation_tab_reports"
     const val MODERATION_TAB_FEEDBACK = "moderation_tab_feedback"

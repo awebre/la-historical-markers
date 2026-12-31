@@ -8,6 +8,8 @@ final class LocationManager: NSObject, ObservableObject {
     @Published var authorizationStatus: CLAuthorizationStatus
 
     private let manager = CLLocationManager()
+    private var freshTimeout: Task<Void, Never>?
+    private var freshSince: Date?
     private var isWatching = false
     private var oneShotCallbacks: [(UserLocationDto) -> Void] = []
 
@@ -30,6 +32,7 @@ final class LocationManager: NSObject, ObservableObject {
     }
 
     func requestOneShotLocation(forceFresh: Bool = false, completion: ((UserLocationDto) -> Void)? = nil) {
+        if forceFresh { freshSince = Date() }
         if let completion {
             oneShotCallbacks.append(completion)
         }
@@ -37,6 +40,10 @@ final class LocationManager: NSObject, ObservableObject {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways:
+            if freshSince != nil {
+                startFreshUpdates()
+                return
+            }
             if !forceFresh, let existing = manager.location {
                 let dto = UserLocationDto(
                     latitude: existing.coordinate.latitude,
@@ -45,14 +52,43 @@ final class LocationManager: NSObject, ObservableObject {
                 currentLocation = dto
                 flushOneShotCallbacks(with: dto)
             }
-            manager.requestLocation()
+            if !isWatching { manager.requestLocation() }
         default:
-            oneShotCallbacks.removeAll()
+            cancelOneShotLocation()
         }
+    }
+
+    private func startFreshUpdates() {
+        freshTimeout?.cancel()
+        manager.stopUpdatingLocation()
+        manager.distanceFilter = kCLDistanceFilterNone
+        manager.startUpdatingLocation()
+        freshTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, let self else { return }
+            if let fix = manager.location {
+                currentLocation = UserLocationDto(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude)
+            }
+            if let currentLocation {
+                flushOneShotCallbacks(with: currentLocation)
+            } else {
+                cancelOneShotLocation()
+            }
+        }
+    }
+
+    func cancelOneShotLocation() {
+        oneShotCallbacks.removeAll()
+        freshSince = nil
+        freshTimeout?.cancel()
+        freshTimeout = nil
+        manager.distanceFilter = Double(Locations.shared.LOCATION_WATCH_DISTANCE_METERS)
+        if !isWatching { manager.stopUpdatingLocation() }
     }
 
     func startWatchingLocation() {
         isWatching = true
+        guard freshTimeout == nil else { return }
         manager.distanceFilter = Double(Locations.shared.LOCATION_WATCH_DISTANCE_METERS)
         switch manager.authorizationStatus {
         case .notDetermined:
@@ -66,12 +102,12 @@ final class LocationManager: NSObject, ObservableObject {
 
     func stopWatchingLocation() {
         isWatching = false
-        manager.stopUpdatingLocation()
+        if freshTimeout == nil { manager.stopUpdatingLocation() }
     }
 
     private func flushOneShotCallbacks(with location: UserLocationDto) {
         let callbacks = oneShotCallbacks
-        oneShotCallbacks.removeAll()
+        cancelOneShotLocation()
         for callback in callbacks {
             callback(location)
         }
@@ -84,8 +120,13 @@ extension LocationManager: CLLocationManagerDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.authorizationStatus = status
+            if status == .denied || status == .restricted { self.cancelOneShotLocation() }
             if status == .authorizedWhenInUse || status == .authorizedAlways {
-                if !self.oneShotCallbacks.isEmpty {
+                if self.freshSince != nil {
+                    self.startFreshUpdates()
+                    return
+                }
+                if !self.isWatching && !self.oneShotCallbacks.isEmpty {
                     self.manager.requestLocation()
                 }
                 if self.isWatching {
@@ -103,6 +144,7 @@ extension LocationManager: CLLocationManagerDelegate {
         )
         Task { @MainActor [weak self] in
             guard let self else { return }
+            if let since = self.freshSince, latest.timestamp < since { return }
             self.currentLocation = dto
             self.flushOneShotCallbacks(with: dto)
         }
@@ -114,6 +156,7 @@ extension LocationManager: CLLocationManagerDelegate {
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
+            guard self.freshTimeout == nil else { return }
             if let fallback, !self.oneShotCallbacks.isEmpty {
                 self.currentLocation = fallback
                 self.flushOneShotCallbacks(with: fallback)

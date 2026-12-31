@@ -25,6 +25,9 @@ struct AdminScreen: View {
     @State private var isLoading = true
     @State private var isSubmitting = false
     @State private var isDeleting = false
+    @State private var priorRejections: [PriorRejectionMatchDto] = []
+    @State private var inspectingRejection: AdminDestination?
+    @State private var showRejectSheet = false
     @State private var showDeleteConfirm = false
     @State private var showDeleteReasonSheet = false
     @State private var error = ""
@@ -513,8 +516,18 @@ struct AdminScreen: View {
                                 }
                             }
 
+                            if destination.isModeratorSession && (marker.isRejected || (marker.isPendingReview && marker.resubmittedAt != nil)) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    LahmCardBadge(text: marker.isRejected ? "Rejected" : "Resubmitted for review")
+                                    if let note = marker.rejectionReason {
+                                        Text(note).font(.subheadline).foregroundColor(LahmColors.textPrimary)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12).background(LahmColors.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                            }
                             let candidates = duplicateCandidates
-                            if editablePhotos.isEmpty || !candidates.isEmpty {
+                            if editablePhotos.isEmpty || !candidates.isEmpty || !priorRejections.isEmpty {
                                 consolidatedWarningsCard(
                                     missingPhoto: editablePhotos.isEmpty,
                                     candidates: candidates
@@ -565,31 +578,33 @@ struct AdminScreen: View {
                             .focused($isDescriptionFocused)
                             .id("admin_description_field")
 
-                            Toggle(isOn: $isApproved) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Approved")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundColor(LahmColors.textPrimary)
-                                    Text("Publish this marker to the public map")
-                                        .font(.system(size: 12.5))
-                                        .foregroundColor(LahmColors.textSecondary)
+                            if !marker.isRejected {
+                                Toggle(isOn: $isApproved) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Approved")
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundColor(LahmColors.textPrimary)
+                                        Text("Publish this marker to the public map")
+                                            .font(.system(size: 12.5))
+                                            .foregroundColor(LahmColors.textSecondary)
+                                    }
                                 }
+                                .tint(LahmColors.goGreen)
+                                .disabled(isSubmitting)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(LahmColors.separator, lineWidth: 1)
+                                )
+                                .padding(.top, 6)
+                                .accessibilityIdentifier(TestIds.shared.ADMIN_APPROVED_SWITCH)
                             }
-                            .tint(LahmColors.goGreen)
-                            .disabled(isSubmitting)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(LahmColors.separator, lineWidth: 1)
-                            )
-                            .padding(.top, 6)
-                            .accessibilityIdentifier(TestIds.shared.ADMIN_APPROVED_SWITCH)
 
                             VStack(spacing: 10) {
                                 LahmButton(
-                                    title: isSubmitting ? "Submitting..." : "Submit",
+                                    title: isSubmitting ? "Submitting..." : marker.isRejected ? "Save & Approve" : "Submit",
                                     color: LahmColors.primary,
                                     style: .solid,
                                     fullWidth: true,
@@ -600,18 +615,34 @@ struct AdminScreen: View {
                                 }
 
                                 if destination.isModeratorSession {
-                                    LahmButton(
-                                        title: isDeleting ? "Deleting..." : "Delete Marker",
-                                        color: LahmColors.alert,
-                                        style: .tonal,
-                                        systemImage: "trash",
-                                        fullWidth: true,
-                                        disabled: isSubmitting || isDeleting || isLoading
-                                    ) {
-                                        if marker.hasSubmitter {
-                                            showDeleteReasonSheet = true
-                                        } else {
-                                            showDeleteConfirm = true
+                                    if marker.isPendingReview {
+                                        LahmButton(title: "Reject", color: LahmColors.alert, style: .tonal,
+                                                   fullWidth: true, disabled: isSubmitting || isDeleting || isUploadingAdminPhotos,
+                                                   testId: TestIds.shared.MODERATION_REJECT_BUTTON) {
+                                            showRejectSheet = true
+                                        }
+                                    }
+                                    if marker.isRejected || marker.isPendingReview {
+                                        Button("Delete Permanently", role: .destructive) { showDeleteConfirm = true }
+                                            .font(.subheadline)
+                                            .frame(minHeight: 44)
+                                            .foregroundColor(LahmColors.alert)
+                                            .disabled(isSubmitting || isDeleting || isUploadingAdminPhotos)
+                                            .accessibilityIdentifier(TestIds.shared.MODERATION_DELETE_PERMANENTLY_BUTTON)
+                                    } else {
+                                        LahmButton(
+                                            title: isDeleting ? "Deleting..." : "Delete Marker",
+                                            color: LahmColors.alert,
+                                            style: .tonal,
+                                            systemImage: "trash",
+                                            fullWidth: true,
+                                            disabled: isSubmitting || isDeleting || isLoading
+                                        ) {
+                                            if marker.hasSubmitter {
+                                                showDeleteReasonSheet = true
+                                            } else {
+                                                showDeleteConfirm = true
+                                            }
                                         }
                                     }
                                 }
@@ -681,6 +712,21 @@ struct AdminScreen: View {
                 }
             )
             .environmentObject(appState)
+        }
+        .fullScreenCover(item: $inspectingRejection) { target in
+            AdminScreen(destination: target, onMarkerMutated: {
+                onMarkerMutated?()
+                Task { await loadPriorRejections() }
+            }, onDismiss: { inspectingRejection = nil })
+        }
+        .sheet(isPresented: $showRejectSheet) {
+            DeleteMarkerReasonSheet(rejecting: true, markerId: destination.markerId, markerName: name,
+                submitterDisplayName: marker?.submittedByDisplayName,
+                onConfirmDelete: { note in
+                    showRejectSheet = false
+                    Task { await rejectMarker(note: note) }
+                }, onCancel: { showRejectSheet = false })
+                .presentationDetents([.medium, .large])
         }
         .alert("Delete Marker?", isPresented: $showDeleteConfirm) {
             Button("Delete", role: .destructive) {
@@ -809,7 +855,7 @@ struct AdminScreen: View {
             name = loaded.name
             descriptionText = loaded.description_
             markerType = loaded.type
-            isApproved = loaded.isApproved
+            isApproved = loaded.isApproved || loaded.isRejected
             latitude = loaded.latitude
             longitude = loaded.longitude
             originalLatitude = loaded.latitude
@@ -831,6 +877,7 @@ struct AdminScreen: View {
                 delta: Locations.shared.USER_ZOOM_DELTA,
                 animated: false
             )
+            if destination.isModeratorSession && loaded.isPendingReview { await loadPriorRejections() }
             if canManagePhotos {
                 let loadedPending = (try? await appState.container.moderationApi.getPendingPhotos(
                     markerId: KotlinInt(int: loaded.id)
@@ -921,6 +968,30 @@ struct AdminScreen: View {
                 _ = try? await api.deletePhoto(photoGuid: guid)
             }
         }
+    }
+
+    private func loadPriorRejections() async {
+        do {
+            let token = try await appState.container.authSession.getValidAccessToken(forceRefresh: false)
+            priorRejections = try await appState.container.moderationApi.getPriorRejections(
+                accessToken: token, markerId: destination.markerId)
+        } catch {
+            self.error = "Couldn’t check for prior rejections."
+        }
+    }
+
+    private func rejectMarker(note: String?) async {
+        guard destination.isModeratorSession, marker?.isPendingReview == true else { return }
+        isDeleting = true
+        defer { isDeleting = false }
+        do {
+            let token = try await appState.container.authSession.getValidAccessToken(forceRefresh: false)
+            _ = try await appState.container.moderationApi.rejectMarker(
+                accessToken: token, markerId: destination.markerId, moderatorNote: note)
+            appState.showToast("Marker rejected.")
+            onMarkerMutated?()
+            onDismiss()
+        } catch { self.error = error.localizedDescription }
     }
 
     private func deleteMarker(reason: String? = nil) async {
@@ -1614,7 +1685,7 @@ struct AdminScreen: View {
     ) -> some View {
         let hasHigh = candidates.contains { $0.confidence == .high }
         let borderColor = hasHigh ? LahmColors.alert : LahmColors.yellow400
-        let warningCount = (missingPhoto ? 1 : 0) + candidates.count
+        let warningCount = (missingPhoto ? 1 : 0) + candidates.count + priorRejections.count
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -1635,6 +1706,29 @@ struct AdminScreen: View {
                     .background(borderColor.opacity(0.18), in: Capsule())
 
                 Spacer()
+            }
+
+            if !priorRejections.isEmpty {
+                Text("Previously rejected nearby")
+                    .font(.subheadline.bold()).foregroundColor(LahmColors.textPrimary)
+                    .accessibilityIdentifier(TestIds.shared.ADMIN_PRIOR_REJECTIONS_WARNING)
+                ForEach(priorRejections, id: \.id) { match in
+                    Button {
+                        inspectingRejection = AdminDestination(markerId: match.id, otp: nil)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label(match.name.isEmpty ? "Marker #\(match.id)" : match.name, systemImage: "chevron.right")
+                                .font(.subheadline.bold()).foregroundColor(LahmColors.primary)
+                            Text(String(format: "%.0f m · %@", match.distanceMeters, match.matchReason))
+                                .font(.caption)
+                            if let note = match.rejectionReason { Text(note).font(.subheadline) }
+                        }
+                        .foregroundColor(LahmColors.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
             if missingPhoto {
@@ -2068,6 +2162,7 @@ struct AdminScreen: View {
 }
 
 struct DeleteMarkerReasonSheet: View {
+    var rejecting = false
     let markerId: Int32
     let markerName: String
     let submitterDisplayName: String?
@@ -2086,7 +2181,7 @@ struct DeleteMarkerReasonSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("This will permanently remove \"\(markerName)\" (#\(markerId)).")
+                    Text(rejecting ? "Reject \"\(markerName)\"?" : "This will permanently remove \"\(markerName)\" (#\(markerId)).")
                         .font(.system(size: 14.5))
                         .foregroundColor(LahmColors.textPrimary)
 
@@ -2095,7 +2190,7 @@ struct DeleteMarkerReasonSheet: View {
                         return trimmed.isEmpty ? "the submitter" : trimmed
                     }()
 
-                    Text("Leave an optional note for \(submitterLabel) — it will appear under their Authored submissions.")
+                    Text(rejecting ? "Moderators can see this note on nearby submissions. Signed-in submitters can use it to make changes." : "Leave an optional note for \(submitterLabel) — it will appear under their Authored submissions.")
                         .font(.system(size: 13))
                         .foregroundColor(LahmColors.textSecondary)
 
@@ -2124,7 +2219,7 @@ struct DeleteMarkerReasonSheet: View {
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Note for submitter (optional):")
+                        Text(rejecting ? "Moderator note (optional)" : "Note for submitter (optional):")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(LahmColors.textSecondary)
 
@@ -2141,11 +2236,11 @@ struct DeleteMarkerReasonSheet: View {
                     }
 
                     LahmButton(
-                        title: "Delete Marker",
+                        title: rejecting ? "Reject" : "Delete Marker",
                         color: LahmColors.alert,
                         style: .solid,
                         foregroundColor: LahmColors.lightText,
-                        systemImage: "trash",
+                        systemImage: rejecting ? "xmark.circle" : "trash",
                         fullWidth: true
                     ) {
                         let trimmed = reasonText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2156,7 +2251,7 @@ struct DeleteMarkerReasonSheet: View {
                 .padding(18)
             }
             .background(LahmColors.mediumBackground.ignoresSafeArea())
-            .navigationTitle("Delete Marker?")
+            .navigationTitle(rejecting ? "Reject Marker?" : "Delete Marker?")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

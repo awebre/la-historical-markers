@@ -35,6 +35,7 @@ public sealed class SubmissionStatusUpdateQueueMessage
 {
     public const string KindApproved = "submission_approved";
     public const string KindMerged = "submission_merged";
+    public const string KindRejected = "submission_rejected";
     public const string KindRemoved = "submission_removed";
     public const string KindPhotoApproved = "photo_approved";
     public const string KindPhotoRejected = "photo_rejected";

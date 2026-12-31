@@ -193,6 +193,7 @@ private fun LahmAppRoot(
     var moderationInitialTab by remember { mutableStateOf(ModerationTab.PENDING) }
     var moderationRefreshKey by remember { mutableIntStateOf(0) }
     var authModalLaunch by remember { mutableStateOf<AuthModalLaunch?>(null) }
+    var pendingResubmission by remember { mutableStateOf<MarkerDto?>(null) }
     var pendingResumeDraft by remember { mutableStateOf<DraftMarker?>(null) }
     var lastDeletedDraftId by remember { mutableStateOf<String?>(null) }
     var deletedDraftNonce by remember { mutableIntStateOf(0) }
@@ -230,7 +231,8 @@ private fun LahmAppRoot(
                     selectedTab = MainTab.MY_MARKERS
                 }
             }
-            route.type == "submission_removed" ||
+            route.type == "submission_rejected" ||
+                route.type == "submission_removed" ||
                 route.type == "photo_rejected" ||
                 route.tab == "authored" -> {
                 activeAdminRoute = null
@@ -420,6 +422,8 @@ private fun LahmAppRoot(
                     ExploreScreen(
                         container = container,
                         isTabVisible = isExploreVisible,
+                        pendingResubmission = pendingResubmission,
+                        onResubmissionConsumed = { pendingResubmission = null },
                         pendingResumeDraft = pendingResumeDraft,
                         onResumeDraftConsumed = { pendingResumeDraft = null },
                         deletedDraftId = lastDeletedDraftId,
@@ -442,6 +446,10 @@ private fun LahmAppRoot(
                         onDraftsTriggerConsumed = { openDraftsInMyMarkersTrigger = 0 },
                         openAuthoredTrigger = openAuthoredInMyMarkersTrigger,
                         onAuthoredTriggerConsumed = { openAuthoredInMyMarkersTrigger = 0 },
+                        onResubmit = {
+                            pendingResubmission = it
+                            selectedTab = MainTab.EXPLORE
+                        },
                         onResumeDraft = { draft ->
                             pendingResumeDraft = draft
                             selectedTab = MainTab.EXPLORE

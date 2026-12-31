@@ -99,6 +99,8 @@ import com.austinwebre.lahistoricalmarkers.android.theme.lahmPalette
 import com.austinwebre.lahistoricalmarkers.domain.Locations
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
 import com.austinwebre.lahistoricalmarkers.model.DraftMarker
+import com.austinwebre.lahistoricalmarkers.model.MarkerDto
+import com.austinwebre.lahistoricalmarkers.model.ResubmitMarkerRequestDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerType
 import com.austinwebre.lahistoricalmarkers.model.SavedMarker
 import com.austinwebre.lahistoricalmarkers.model.SavedMarkerCategory
@@ -141,6 +143,8 @@ fun SubmitMarkerView(
     onStepPresentationChange: (isCompact: Boolean, isManual: Boolean, showPin: Boolean, focusZoomDelta: Double?) -> Unit,
     modifier: Modifier = Modifier,
     initialDraft: DraftMarker? = null,
+    resubmittingMarker: MarkerDto? = null,
+    panSequence: Int = 0,
     isScreenActive: Boolean = true,
     onDraftSaved: (DraftMarker) -> Unit = {},
     onResumeExistingDraft: (DraftMarker) -> Unit = {},
@@ -162,19 +166,28 @@ fun SubmitMarkerView(
         onDispose { photoManager.close() }
     }
 
+    val resubmitting = resubmittingMarker != null
+    val originalPhotos = remember { resubmittingMarker?.displayPhotoEntries(container.config.photosUrl).orEmpty() }
+    var retainedPhotos by remember { mutableStateOf(originalPhotos) }
+    var hasUserEdited by remember { mutableStateOf(initialDraft != null) }
+    val initialPan = remember { panSequence }
+    LaunchedEffect(panSequence, uploadedPhotos.isNotEmpty()) {
+        if (panSequence != initialPan || uploadedPhotos.isNotEmpty()) hasUserEdited = true
+    }
+
     var draftId by remember { mutableStateOf(initialDraft?.id) }
     var draftCreatedAtEpochMs by remember { mutableStateOf(initialDraft?.createdAtEpochMs ?: 0L) }
     var draftPhotosRestored by remember { mutableStateOf(initialDraft == null) }
     var locationRequestSeq by remember { mutableStateOf(0) }
-    var step by remember { mutableStateOf(if (initialDraft != null) SubmitStep.REVIEW else SubmitStep.LOCATION) }
+    var step by remember { mutableStateOf(if (initialDraft != null || resubmitting) SubmitStep.REVIEW else SubmitStep.LOCATION) }
     var isEditingFromReview by remember { mutableStateOf(false) }
     var locationBeforeReviewEdit by remember { mutableStateOf<UserLocationDto?>(null) }
     var isSubmitting by remember { mutableStateOf(false) }
     var isSavingDraft by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf(initialDraft?.name.orEmpty()) }
-    var description by remember { mutableStateOf(initialDraft?.description.orEmpty()) }
-    var type by remember { mutableStateOf(initialDraft?.type ?: MarkerType.OFFICIAL) }
+    var name by remember { mutableStateOf(resubmittingMarker?.name ?: initialDraft?.name.orEmpty()) }
+    var description by remember { mutableStateOf(resubmittingMarker?.description ?: initialDraft?.description.orEmpty()) }
+    var type by remember { mutableStateOf(resubmittingMarker?.type ?: initialDraft?.type ?: MarkerType.OFFICIAL) }
     var cancelConfirmVisible by remember { mutableStateOf(false) }
 
     // On-device photo auto-fill state (runs on full-res local photo)
@@ -278,9 +291,9 @@ fun SubmitMarkerView(
 
     var beforeDetails by remember { mutableStateOf<DetailsSnapshot?>(null) }
     var expanded by remember { mutableStateOf(false) }
-    var latitude by remember(location) { mutableStateOf(location?.latitude?.let(CoordinateUtils::format).orEmpty()) }
-    var longitude by remember(location) { mutableStateOf(location?.longitude?.let(CoordinateUtils::format).orEmpty()) }
-    var typed by remember(location) { mutableStateOf(false) }
+    var latitude by remember(panSequence) { mutableStateOf(location?.latitude?.let(CoordinateUtils::format).orEmpty()) }
+    var longitude by remember(panSequence) { mutableStateOf(location?.longitude?.let(CoordinateUtils::format).orEmpty()) }
+    var typed by remember(panSequence) { mutableStateOf(false) }
     val parsedLat = CoordinateUtils.parseLatitude(latitude)
     val parsedLng = CoordinateUtils.parseLongitude(longitude)
     // Keep incomplete keystrokes out of the map and persisted draft.
@@ -290,6 +303,13 @@ fun SubmitMarkerView(
         else -> null
     }
     val coordinatesValid = !typed || candidate != null
+    val focusLocation by androidx.compose.runtime.rememberUpdatedState(onLocationChange)
+    LaunchedEffect(typed, latitude, longitude, step) {
+        if (typed && candidate != null && step == SubmitStep.LOCATION && candidate != location) {
+            kotlinx.coroutines.delay(400)
+            focusLocation(candidate, true, Locations.MARKER_ZOOM_DELTA)
+        }
+    }
     val pushPrefs = container.pushPreferencesRepository
     val authState by container.authSession.state.collectAsState()
     val isSignedIn = authState.isSignedIn
@@ -297,9 +317,6 @@ fun SubmitMarkerView(
     var dontAskAgain by remember { mutableStateOf(false) }
     var settingUp by remember { mutableStateOf(false) }
     val busy = isSubmitting || isSavingDraft || settingUp || !draftPhotosRestored
-    val hasDraftableContent = draftId != null || location != null || typed ||
-        name.isNotBlank() || description.isNotBlank() || uploadedPhotos.isNotEmpty() || type != MarkerType.OFFICIAL
-
     fun go(next: SubmitStep, edit: Boolean = false, target: UserLocationDto? = location) {
         focusManager.clearFocus()
         locationRequestSeq++
@@ -337,7 +354,7 @@ fun SubmitMarkerView(
             }
             step == SubmitStep.DETAILS -> go(SubmitStep.PHOTOS)
             step == SubmitStep.PHOTOS -> go(SubmitStep.LOCATION)
-            hasDraftableContent -> cancelConfirmVisible = true
+            hasUserEdited -> cancelConfirmVisible = true
             else -> onCancel()
         }
     }
@@ -364,6 +381,7 @@ fun SubmitMarkerView(
     }
     DisposableEffect(Unit) { onDispose { locationRequestSeq++ } }
     LaunchedEffect(Unit) {
+        if (resubmitting) return@LaunchedEffect
         if (initialDraft != null) {
             photoManager.restoreFromDraft(initialDraft)
             draftPhotosRestored = true
@@ -375,6 +393,7 @@ fun SubmitMarkerView(
     var lastRequest by remember { mutableStateOf(locationRequest) }
     LaunchedEffect(locationRequest) {
         if (lastRequest != locationRequest && step == SubmitStep.LOCATION && !busy) {
+            hasUserEdited = true
             lastRequest = locationRequest
             error = ""
             if (hasLocationPermission(context)) requestFix(explicit = true)
@@ -451,6 +470,22 @@ fun SubmitMarkerView(
                 } else {
                     null
                 }
+                if (resubmittingMarker != null) {
+                    val updated = container.authApi.resubmitMarker(
+                        requireNotNull(accessToken) { "Sign in again to resubmit." },
+                        resubmittingMarker.id,
+                        ResubmitMarkerRequestDto(
+                            name.trim(), description.trim(), loc.latitude, loc.longitude, type.rawValue,
+                            photoGuids = if (retainedPhotos == originalPhotos && uploadedPhotos.isEmpty()) null
+                                else retainedPhotos.map { it.guid } + photoManager.uploadedGuids,
+                        ),
+                    )
+                    photoManager.preserveSessionOnClose = true
+                    val repository = container.savedMarkersRepository
+                    repository.syncAuthoredMarkers((repository.authoredMarkers.value + (updated.id to updated)).values.toList())
+                    onSuccess(updated.name)
+                    return@launch
+                }
                 container.api.submitMarker(
                     request = SubmitMarkerRequestDto(
                         name = name.trim(),
@@ -503,7 +538,8 @@ fun SubmitMarkerView(
             }.onFailure { ex ->
                 go(SubmitStep.REVIEW)
                 isSubmitting = false
-                error = if (ex is com.austinwebre.lahistoricalmarkers.network.ApiException) {
+                error = if (resubmitting) ex.message ?: "Couldn’t resubmit. Please try again."
+                else if (ex is com.austinwebre.lahistoricalmarkers.network.ApiException) {
                     "Your submission was not accepted. Please check that the Name and Description are both entered and that the location of the marker looks correct on the map above."
                 } else {
                     "Looks like your submission couldn't be completed. Please try again."
@@ -581,7 +617,7 @@ fun SubmitMarkerView(
     val canSubmit = location != null && name.isNotBlank() && description.isNotBlank() && !busy && !uploading && !failed
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val bottom = if (keyboardOpen) 12.dp else dockClearanceBottom
-    val updates = "Get a push alert when your marker is approved, merged, or removed."
+    val updates = "Get a push alert when your marker is approved, rejected, merged, or removed."
     val scroll = androidx.compose.runtime.key(step) { rememberScrollState() }
     LaunchedEffect(keyboardOpen) {
         if (!keyboardOpen && step == SubmitStep.DETAILS) scroll.scrollTo(0)
@@ -589,6 +625,13 @@ fun SubmitMarkerView(
     LaunchedEffect(error) { if (error.isNotEmpty()) scroll.scrollTo(0) }
 
     Column(modifier.fillMaxSize()) {
+        if (resubmittingMarker != null) {
+            Column(Modifier.fillMaxWidth().background(palette.tonalButtonBg)
+                .heightIn(max = 112.dp).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp)) {
+                EditorialKicker("Moderator Feedback")
+                Note(resubmittingMarker.activeRejectionReason ?: "Review the marker details before resubmitting.")
+            }
+        }
         Column(
             Modifier.weight(1f).verticalScroll(scroll)
                 .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 24.dp),
@@ -601,18 +644,18 @@ fun SubmitMarkerView(
                     Spacer(Modifier.width(10.dp))
                 }
                 Column(Modifier.weight(1f)) {
-                    EditorialKicker(if (isEditingFromReview) "EDIT ${step.name}" else step.kicker)
-                    Text(step.heading, fontFamily = FontFamily.Serif, color = palette.textPrimary,
+                    EditorialKicker(if (resubmitting) "EDIT & RESUBMIT" else if (isEditingFromReview) "EDIT ${step.name}" else step.kicker)
+                    Text(if (resubmitting && step == SubmitStep.REVIEW) "Fix & Resubmit" else step.heading, fontFamily = FontFamily.Serif, color = palette.textPrimary,
                         fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 25.sp)
                 }
-                if (hasDraftableContent && !isEditingFromReview && step != SubmitStep.REVIEW && step != SubmitStep.NOTIFICATIONS) {
+                if (!resubmitting && hasUserEdited && !isEditingFromReview && step != SubmitStep.REVIEW && step != SubmitStep.NOTIFICATIONS) {
                     SubmitPill("Save Draft", TestIds.SUBMIT_HEADER_SAVE_DRAFT_BUTTON, !busy && coordinatesValid,
                         tonal = true, compact = true, onClick = ::saveCurrentDraft)
                 }
             }
             if (error.isNotEmpty()) {
                 LahmAlert(alertText = error, onDismiss = { error = "" })
-                if (step == SubmitStep.REVIEW) {
+                if (!resubmitting && step == SubmitStep.REVIEW) {
                     TextButton(onClick = ::saveCurrentDraft, enabled = !busy) {
                         Text("Save Draft to try again later", color = palette.primary)
                     }
@@ -654,23 +697,37 @@ fun SubmitMarkerView(
                             LahmDivider()
                             FormGroup("Latitude", latitude, {
                                 locationRequestSeq++
+                                hasUserEdited = true
                                 typed = true
                                 latitude = it
                             }, inputTestTag = TestIds.MANUAL_LAT_INPUT, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                             FormGroup("Longitude", longitude, {
                                 locationRequestSeq++
+                                hasUserEdited = true
                                 typed = true
                                 longitude = it
                             }, inputTestTag = TestIds.MANUAL_LNG_INPUT, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                         }
-                        if (!coordinatesValid) Text("Latitude must be −90 to 90 and longitude −180 to 180.", color = palette.alert)
+                        if (!coordinatesValid) Text("To continue, enter latitude −90 to 90 and longitude −180 to 180.", color = palette.alert)
                     }
                 }
                 SubmitStep.PHOTOS -> {
                     EditorialKicker("Optional photos")
                     Note("Photos help moderators verify the sign and can pre-fill the text for you.")
                     GroupCard {
-                        ImagePreviewPicker(photoManager, disabled = busy, buttonLabel = "+ Add Photo")
+                        retainedPhotos.forEach { photo ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ImagePreviewBox(photo.url, Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)))
+                                TextButton(enabled = !busy, onClick = {
+                                    retainedPhotos = retainedPhotos - photo
+                                    hasUserEdited = true
+                                }) { Text("Remove", color = palette.alert) }
+                            }
+                        }
+                        ImagePreviewPicker(
+                            photoManager, disabled = busy, buttonLabel = "+ Add Photo",
+                            retainedPhotoCount = retainedPhotos.size,
+                        )
                         if (failed) RetryPhotos(photoManager)
                         if (photoSuggestion != null) {
                             Text("Text detected — ready to pre-fill",
@@ -679,7 +736,7 @@ fun SubmitMarkerView(
                                 color = palette.goGreen, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    Note("Don't have a photo or can't safely take one? That's okay — tap Skip or Next.")
+                    if (!isEditingFromReview) Note("Don't have a photo or can't safely take one? That's okay — tap Skip or Next.")
                 }
                 SubmitStep.DETAILS -> {
                     Note("Enter the title and inscription as they appear on the marker.")
@@ -694,9 +751,10 @@ fun SubmitMarkerView(
                         )
                         MarkerFormFields(
                             type = type,
-                            onTypeChange = { type = it },
+                            onTypeChange = { hasUserEdited = true; type = it },
                             name = name,
                             onNameChange = {
+                                hasUserEdited = true
                                 if (isReadingPhoto) photoAutoFillSkipped = true
                                 name = it
                                 val filled = lastAutoFilledValues
@@ -706,6 +764,7 @@ fun SubmitMarkerView(
                             },
                             description = description,
                             onDescriptionChange = {
+                                hasUserEdited = true
                                 if (isReadingPhoto) photoAutoFillSkipped = true
                                 description = it
                                 val filled = lastAutoFilledValues
@@ -725,9 +784,12 @@ fun SubmitMarkerView(
                                 warning = location == null)
                         }
                         ReviewCard(TestIds.SUBMIT_REVIEW_EDIT_PHOTOS, !busy, { go(SubmitStep.PHOTOS, edit = true) }) {
-                            if (uploadedPhotos.isEmpty()) Note("No photos added")
+                            if (uploadedPhotos.isEmpty() && retainedPhotos.isEmpty()) Note("No photos added")
                             else {
                                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    retainedPhotos.forEach { photo ->
+                                        ImagePreviewBox(photo.url, Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)))
+                                    }
                                     uploadedPhotos.forEach { photo ->
                                         photoManager.uriFor(photo)?.let {
                                             ImagePreviewBox(model = it, modifier = Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)))
@@ -759,7 +821,7 @@ fun SubmitMarkerView(
                         }
                         if (isFirebaseAvailable) {
                             BadgeRow(Icons.Filled.NotificationsActive, "Allow notifications",
-                                if (isSignedIn) updates else "Your phone will ask permission to send review updates.")
+                                "Your phone will ask permission to send review updates.")
                         }
                     }
                     if (!isSignedIn) {
@@ -805,7 +867,7 @@ fun SubmitMarkerView(
                 } else {
                     DetachedFloatingCluster {
                         Box(Modifier.size(48.dp).testTag(TestIds.SUBMIT_CANCEL_BUTTON)
-                            .clickable(enabled = !busy) { if (hasDraftableContent) cancelConfirmVisible = true else onCancel() },
+                            .clickable(enabled = !busy) { if (hasUserEdited) cancelConfirmVisible = true else onCancel() },
                             contentAlignment = Alignment.Center) {
                             Icon(Icons.Rounded.Close, "Close", tint = palette.alert)
                         }
@@ -821,7 +883,7 @@ fun SubmitMarkerView(
                             TextButton(onClick = { go(SubmitStep.DETAILS) }, enabled = !busy,
                                 modifier = Modifier.testTag(TestIds.TUTORIAL_SKIP_BUTTON)) { Text("Skip", color = palette.primary) }
                         }
-                        if (step == SubmitStep.REVIEW) {
+                        if (!resubmitting && step == SubmitStep.REVIEW) {
                             ClusterDivider()
                             SubmitPill("Save Draft", TestIds.SUBMIT_SAVE_DRAFT_BUTTON, !busy, tonal = true,
                                 compact = true, onClick = ::saveCurrentDraft)
@@ -829,8 +891,11 @@ fun SubmitMarkerView(
                     }
                 }
                 if (step == SubmitStep.REVIEW) {
-                    SubmitPill(if (isSubmitting) "Submitting…" else "Submit", TestIds.SUBMIT_MARKER_BUTTON, canSubmit) {
-                        if (!pushPrefs.currentDismissedSubmissionAlertsPrompt &&
+                    SubmitPill(
+                        if (isSubmitting) "Submitting…" else if (resubmitting) "Resubmit" else "Submit",
+                        if (resubmitting) TestIds.SUBMIT_RESUBMIT_BUTTON else TestIds.SUBMIT_MARKER_BUTTON, canSubmit,
+                    ) {
+                        if (!resubmitting && !pushPrefs.currentDismissedSubmissionAlertsPrompt &&
                             (!isSignedIn || (!pushPrefs.currentSubmissionUpdatesEnabled && isFirebaseAvailable))) {
                             go(SubmitStep.NOTIFICATIONS)
                         } else submitMarker()
@@ -867,16 +932,16 @@ fun SubmitMarkerView(
             textContentColor = palette.textSecondary,
             title = {
                 Text(
-                    text = "Save this marker as a draft?",
+                    text = if (resubmitting) "Discard your edits?" else "Save this marker as a draft?",
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.Bold,
                 )
             },
             text = {
-                Text("You can finish and submit this marker later from My Markers when you have better service.")
+                Text(if (resubmitting) "Your original submission will stay in My Markers." else "You can finish and submit this marker later from My Markers when you have better service.")
             },
             confirmButton = {
-                TextButton(
+                if (!resubmitting) TextButton(
                     enabled = coordinatesValid && !busy,
                     onClick = {
                         cancelConfirmVisible = false

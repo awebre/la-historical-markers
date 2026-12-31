@@ -17,7 +17,7 @@ namespace LaHistoricalMarkers.Core.Features.Moderation;
 
 public enum ApprovalEmailResult { Sent, Failed, NoLongerPending }
 
-public class ModerationService : BaseSqlService
+public partial class ModerationService : BaseSqlService
 {
     private readonly OtpAuthService authService;
     private readonly IEmailService emailService;
@@ -41,7 +41,7 @@ public class ModerationService : BaseSqlService
         using var transaction = connection.BeginTransaction();
         // Hold the marker through OTP creation so deletion cannot invalidate its foreign key.
         if (await connection.ExecuteScalarAsync<int>(
-            "SELECT COUNT(*) FROM dbo.Marker WITH (HOLDLOCK) WHERE Id = @Id AND IsApproved = 0", new { pending.Id }, transaction) == 0)
+            "SELECT COUNT(*) FROM dbo.Marker WITH (HOLDLOCK) WHERE Id = @Id AND ModerationStatus = 'Pending'", new { pending.Id }, transaction) == 0)
         {
             transaction.Commit();
             return ApprovalEmailResult.NoLongerPending;
@@ -84,12 +84,16 @@ public class ModerationService : BaseSqlService
         }
 
         var prior = await connection.QuerySingleOrDefaultAsync<MarkerTransitionRow>(
-            "SELECT [IsApproved], [SubmittedByUserId], COALESCE([Name], '') AS [Name], [ImageFileName] FROM [dbo].[Marker] WHERE [Id] = @markerId",
+            "SELECT [IsApproved], [ModerationStatus], [SubmittedByUserId], COALESCE([Name], '') AS [Name], [ImageFileName] FROM [dbo].[Marker] WITH (UPDLOCK) WHERE [Id] = @markerId",
             new { markerId }, transaction);
 
         connection.Execute(@"
             UPDATE [dbo].[Marker]
-            SET IsApproved = @approved
+            SET [IsApproved] = @approved,
+                [ModerationStatus] = CASE WHEN @approved = 1 THEN 'Approved' ELSE 'Pending' END,
+                [RejectionReason] = CASE WHEN @approved = 0 THEN [RejectionReason] END,
+                [RejectedAt] = CASE WHEN @approved = 0 THEN [RejectedAt] END,
+                [RejectedByUserId] = CASE WHEN @approved = 0 THEN [RejectedByUserId] END
             WHERE [Id] = @markerId",
             new { approved, markerId }, transaction);
 
@@ -134,13 +138,17 @@ public class ModerationService : BaseSqlService
         try
         {
             prior = await connection.QuerySingleOrDefaultAsync<MarkerTransitionRow>(
-                "SELECT [IsApproved], [SubmittedByUserId], COALESCE([Name], '') AS [Name], [ImageFileName] FROM [dbo].[Marker] WHERE [Id] = @markerId",
+                "SELECT [IsApproved], [ModerationStatus], [SubmittedByUserId], COALESCE([Name], '') AS [Name], [ImageFileName] FROM [dbo].[Marker] WITH (UPDLOCK) WHERE [Id] = @markerId",
                 new { markerId, cancellationToken }, transaction);
 
             await connection.ExecuteAsync(
                 @"
                     UPDATE [dbo].[Marker]
-                    SET [IsApproved] = @approved
+                    SET [IsApproved] = @approved,
+                        [ModerationStatus] = CASE WHEN @approved = 1 THEN 'Approved' ELSE 'Pending' END,
+                        [RejectionReason] = CASE WHEN @approved = 0 THEN [RejectionReason] END,
+                        [RejectedAt] = CASE WHEN @approved = 0 THEN [RejectedAt] END,
+                        [RejectedByUserId] = CASE WHEN @approved = 0 THEN [RejectedByUserId] END
                     WHERE [Id] = @markerId",
                 new { approved, markerId, cancellationToken }, transaction);
 
@@ -221,7 +229,13 @@ public class ModerationService : BaseSqlService
             });
     }
 
-    public async Task<List<MarkerDto>> GetPendingMarkersAsync(CancellationToken cancellationToken = default)
+    public Task<List<MarkerDto>> GetPendingMarkersAsync(CancellationToken cancellationToken = default) =>
+        GetQueueAsync("Pending", cancellationToken);
+
+    public Task<List<MarkerDto>> GetRejectedMarkersAsync(CancellationToken cancellationToken = default) =>
+        GetQueueAsync("Rejected", cancellationToken);
+
+    private async Task<List<MarkerDto>> GetQueueAsync(string status, CancellationToken cancellationToken)
     {
         await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
@@ -234,16 +248,17 @@ public class ModerationService : BaseSqlService
                     ,m.[Location].[Lat] AS [Latitude]
                     ,m.[Location].[Long] AS [Longitude]
                     ,m.[ImageFileName]
-                    ,m.[IsApproved]
+                    ,m.[IsApproved], m.[ModerationStatus], m.[RejectionReason], m.[RejectedAt], m.[ResubmittedAt]
                     ,m.[CreatedTimestamp]
                     ,m.[Type]
                     ,CAST(CASE WHEN m.[SubmittedByUserId] IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS [HasSubmitter]
                     ,NULLIF(u.[DisplayName], '') AS [SubmittedByDisplayName]
                 FROM [dbo].[Marker] m
                 LEFT JOIN [dbo].[Users] u ON u.[Id] = m.[SubmittedByUserId]
-                WHERE m.[IsApproved] = 0
-                ORDER BY m.[CreatedTimestamp] DESC",
-            new { cancellationToken })).ToList();
+                WHERE m.[ModerationStatus] = @status
+                ORDER BY COALESCE(CASE WHEN @status = 'Rejected' THEN m.[RejectedAt] END, m.[CreatedTimestamp]) DESC,
+                         m.[CreatedTimestamp] DESC",
+            new { status, cancellationToken })).ToList();
 
         if (markers.Count == 0)
         {
@@ -282,7 +297,7 @@ public class ModerationService : BaseSqlService
         ImageStorageService? imageStorageService,
         string? moderatorNote = null,
         Guid? actorUserId = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool canDeleteApproved = false)
     {
         var candidateGuids = new HashSet<Guid>();
         var cleanNote = SubmissionOutcomeService.NormalizeModeratorNote(moderatorNote);
@@ -295,7 +310,7 @@ public class ModerationService : BaseSqlService
         try
         {
             var markerRow = await connection.QuerySingleOrDefaultAsync<MarkerTransitionRow>(
-                "SELECT [IsApproved], [SubmittedByUserId], COALESCE([Name], '') AS [Name], [ImageFileName] FROM [dbo].[Marker] WHERE [Id] = @MarkerId",
+                "SELECT [IsApproved], [ModerationStatus], [SubmittedByUserId], COALESCE([Name], '') AS [Name], [ImageFileName] FROM [dbo].[Marker] WITH (UPDLOCK) WHERE [Id] = @MarkerId",
                 new { MarkerId = markerId, cancellationToken }, transaction);
 
             if (markerRow is null)
@@ -303,6 +318,9 @@ public class ModerationService : BaseSqlService
                 await transaction.RollbackAsync(cancellationToken);
                 return new DeleteMarkerResult { Deleted = false };
             }
+
+            if (markerRow.IsApproved && !canDeleteApproved)
+                return new DeleteMarkerResult { Forbidden = true };
 
             var legacyImageFileName = markerRow.ImageFileName;
 
@@ -324,7 +342,12 @@ public class ModerationService : BaseSqlService
                 }
             }
 
-            if (markerRow.SubmittedByUserId.HasValue)
+            if (markerRow.ModerationStatus == "Rejected")
+            {
+                await connection.ExecuteAsync("DELETE FROM dbo.SubmissionOutcomes WHERE OriginalMarkerId = @markerId",
+                    new { markerId }, transaction);
+            }
+            else if (markerRow.SubmittedByUserId.HasValue)
             {
                 await SubmissionOutcomeService.RecordOutcomeInTransactionAsync(
                     connection,
@@ -492,7 +515,7 @@ public class ModerationService : BaseSqlService
                     ,m.[Location].[Lat] AS [Latitude]
                     ,m.[Location].[Long] AS [Longitude]
                     ,m.[ImageFileName]
-                    ,m.[IsApproved]
+                    ,m.[IsApproved], m.[ModerationStatus], m.[RejectionReason], m.[RejectedAt], m.[ResubmittedAt]
                     ,m.[CreatedTimestamp]
                     ,m.[Type]
                     ,CAST(CASE WHEN m.[SubmittedByUserId] IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS [HasSubmitter]
@@ -570,7 +593,7 @@ public class ModerationService : BaseSqlService
                     ,m.[Location].[Lat] AS [Latitude]
                     ,m.[Location].[Long] AS [Longitude]
                     ,m.[ImageFileName]
-                    ,m.[IsApproved]
+                    ,m.[IsApproved], m.[ModerationStatus], m.[RejectionReason], m.[RejectedAt], m.[ResubmittedAt]
                     ,m.[CreatedTimestamp]
                     ,m.[Type]
                 FROM [dbo].[Marker] m
@@ -853,7 +876,7 @@ public class ModerationService : BaseSqlService
                         ,[Location].[Lat] AS [Latitude]
                         ,[Location].[Long] AS [Longitude]
                         ,[ImageFileName]
-                        ,[IsApproved]
+                        ,[IsApproved], [ModerationStatus]
                         ,[CreatedTimestamp]
                         ,[Type]
                     FROM [dbo].[Marker] WITH (UPDLOCK, HOLDLOCK)
@@ -939,8 +962,8 @@ public class ModerationService : BaseSqlService
 
             // Re-sync approved MarkerPhotos for both markers in exact desired order (primary first!)
             await connection.ExecuteAsync(
-                "DELETE FROM [dbo].[MarkerPhotos] WHERE [MarkerId] IN @Ids AND [IsApproved] = 1",
-                new { Ids = new[] { cmd.TargetMarkerId, cmd.SourceMarkerId }, cancellationToken },
+                "DELETE FROM [dbo].[MarkerPhotos] WHERE [MarkerId] IN (@SourceId, @TargetId) AND [IsApproved] = 1",
+                new { TargetId = cmd.TargetMarkerId, SourceId = cmd.SourceMarkerId, cancellationToken },
                 transaction);
 
             foreach (var guid in keptGuids)
@@ -1027,6 +1050,10 @@ public class ModerationService : BaseSqlService
                         [Location] = GEOGRAPHY::Point(@Latitude, @Longitude, 4326),
                         [Type] = @Type,
                         [IsApproved] = @IsApproved,
+                        [ModerationStatus] = CASE WHEN @IsApproved = 1 THEN 'Approved' ELSE 'Pending' END,
+                        [RejectionReason] = CASE WHEN @IsApproved = 0 THEN [RejectionReason] END,
+                        [RejectedAt] = CASE WHEN @IsApproved = 0 THEN [RejectedAt] END,
+                        [RejectedByUserId] = CASE WHEN @IsApproved = 0 THEN [RejectedByUserId] END,
                         [ImageFileName] = @ImageFileName,
                         [SubmittedByUserId] = COALESCE([SubmittedByUserId], @SourceSubmittedByUserId)
                     WHERE [Id] = @TargetId",
@@ -1120,7 +1147,7 @@ public class ModerationService : BaseSqlService
                         ,[Location].[Lat] AS [Latitude]
                         ,[Location].[Long] AS [Longitude]
                         ,[ImageFileName]
-                        ,[IsApproved]
+                        ,[IsApproved], [ModerationStatus]
                         ,[CreatedTimestamp]
                         ,[Type]
                     FROM [dbo].[Marker]
@@ -1237,7 +1264,7 @@ public class ModerationService : BaseSqlService
         {
             var marker = await connection.QuerySingleOrDefaultAsync<MarkerTransitionRow>(
                 @"
-                    SELECT [IsApproved], [SubmittedByUserId], COALESCE([Name], '') AS [Name], [ImageFileName]
+                    SELECT [IsApproved], [ModerationStatus], [SubmittedByUserId], COALESCE([Name], '') AS [Name], [ImageFileName]
                     FROM [dbo].[Marker] WITH (UPDLOCK, HOLDLOCK)
                     WHERE [Id] = @MarkerId",
                 new { MarkerId = markerId, cancellationToken },

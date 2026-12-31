@@ -20,6 +20,7 @@ import com.austinwebre.lahistoricalmarkers.model.PasskeySummaryDto
 import com.austinwebre.lahistoricalmarkers.model.PasskeyVerifyRequest
 import com.austinwebre.lahistoricalmarkers.model.RefreshSessionRequest
 import com.austinwebre.lahistoricalmarkers.model.UpdateCurrentUserRequest
+import com.austinwebre.lahistoricalmarkers.model.ResubmitMarkerRequestDto
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
@@ -29,6 +30,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
@@ -171,6 +173,22 @@ class AuthApiClient internal constructor(
             throw ApiException(
                 response.status.value,
                 extractApiErrorMessage(response, "Failed to load authored submissions"),
+            )
+        }
+        return response.body()
+    }
+
+    @Throws(Throwable::class)
+    suspend fun resubmitMarker(accessToken: String, markerId: Int, request: ResubmitMarkerRequestDto): MarkerDto {
+        val response = client.put("$apiBaseUrl/auth/submissions/$markerId") {
+            bearerAuth(accessToken)
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }
+        if (!response.status.isSuccess()) {
+            throw ApiException(
+                response.status.value,
+                extractApiErrorMessage(response, "Failed to resubmit marker"),
             )
         }
         return response.body()

@@ -183,6 +183,8 @@ private fun searchRegion(markers: List<MarkerDto>, width: Dp, height: Dp, status
 fun ExploreScreen(
     container: AppContainer,
     isTabVisible: Boolean = true,
+    pendingResubmission: MarkerDto? = null,
+    onResubmissionConsumed: () -> Unit = {},
     pendingResumeDraft: DraftMarker? = null,
     onResumeDraftConsumed: () -> Unit = {},
     deletedDraftId: String? = null,
@@ -215,6 +217,9 @@ fun ExploreScreen(
 
     var selectedMarker by remember { mutableStateOf<MarkerDto?>(null) }
     var isAdding by remember { mutableStateOf(false) }
+    var resubmittingMarker by remember { mutableStateOf<MarkerDto?>(null) }
+    var replaceWithMarker by remember { mutableStateOf<MarkerDto?>(null) }
+    var panSequence by remember { mutableStateOf(0) }
     var activeDraft by remember { mutableStateOf<DraftMarker?>(null) }
     var confirmReplaceDraft by remember { mutableStateOf<DraftMarker?>(null) }
     var submitSessionKey by remember { mutableIntStateOf(0) }
@@ -400,6 +405,7 @@ fun ExploreScreen(
                 onClick = {
                     lastRegion = cameraRegion
                     activeDraft = null
+                    resubmittingMarker = null
                     newMarkerLocation = userLocation ?: Locations.center
                     submitSessionKey++
                     submitSheetCompact = true
@@ -421,9 +427,12 @@ fun ExploreScreen(
         onContextualActionChange(action)
     }
 
-    fun startResumeDraft(draft: DraftMarker) {
+    fun startReview(draft: DraftMarker? = null, rejected: MarkerDto? = null) {
+        resubmittingMarker = rejected
         if (isSearching) exitSearch()
-        val draftLoc = if (draft.latitude != null && draft.longitude != null) {
+        val draftLoc = if (rejected != null) {
+            UserLocationDto(rejected.latitude, rejected.longitude)
+        } else if (draft?.latitude != null && draft.longitude != null) {
             UserLocationDto(draft.latitude!!, draft.longitude!!)
         } else {
             null
@@ -449,13 +458,19 @@ fun ExploreScreen(
         }
     }
 
+    LaunchedEffect(pendingResubmission) {
+        val rejected = pendingResubmission ?: return@LaunchedEffect
+        onResubmissionConsumed()
+        if (isAdding) replaceWithMarker = rejected else startReview(rejected = rejected)
+    }
+
     LaunchedEffect(pendingResumeDraft?.id) {
         val draft = pendingResumeDraft ?: return@LaunchedEffect
         onResumeDraftConsumed()
         if (isAdding && activeDraft?.id != draft.id) {
             confirmReplaceDraft = draft
         } else {
-            startResumeDraft(draft)
+            startReview(draft)
         }
     }
 
@@ -707,6 +722,7 @@ fun ExploreScreen(
                 },
                 onCameraMove = { movingRegion ->
                     if (isAdding && isManualLocationStep) {
+                        panSequence++
                         newMarkerLocation = pinLocationForCameraRegion(movingRegion)
                     }
                 },
@@ -823,9 +839,12 @@ fun ExploreScreen(
                         initialUserLocation = userLocation,
                         locationRequest = locationRequest,
                         initialDraft = activeDraft,
+                        resubmittingMarker = resubmittingMarker,
+                        panSequence = panSequence,
                         isScreenActive = isTabVisible,
                         location = newMarkerLocation,
                         onCancel = {
+                            resubmittingMarker = null
                             isAdding = false
                             activeDraft = null
                             submitSheetCompact = true
@@ -847,7 +866,7 @@ fun ExploreScreen(
                             toastMessage = "Draft saved: ${savedDraft.displayTitle}"
                         },
                         onResumeExistingDraft = { draft ->
-                            startResumeDraft(draft)
+                            startReview(draft)
                         },
                         onOpenDraftsList = {
                             isAdding = false
@@ -868,7 +887,8 @@ fun ExploreScreen(
                             newMarkerLocation = null
                             sheetDetent = SheetDetent.MEDIUM
                             navigateToLocation(null, saveLastRegion = false)
-                            toastMessage = "We received your submission of $submittedName"
+                            toastMessage = if (resubmittingMarker != null) "Resubmitted for review!" else "We received your submission of $submittedName"
+                            resubmittingMarker = null
                             fetchAttempt++
                         },
                     onLocationChange = { loc, shouldFocus, zoomDelta ->
@@ -960,9 +980,10 @@ fun ExploreScreen(
     }
 
     val pendingReplace = confirmReplaceDraft
-    if (pendingReplace != null) {
+    val replacement = replaceWithMarker
+    if (pendingReplace != null || replacement != null) {
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirmReplaceDraft = null },
+            onDismissRequest = { confirmReplaceDraft = null; replaceWithMarker = null },
             containerColor = palette.surface,
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
@@ -975,21 +996,22 @@ fun ExploreScreen(
             },
             text = {
                 Text(
-                    "You have an active submission open. Resuming \"${pendingReplace.displayTitle}\" will discard your unsaved changes.",
+                    "You have an active submission open. Resuming \"${pendingReplace?.displayTitle ?: replacement?.name}\" will discard your unsaved changes.",
                 )
             },
             confirmButton = {
                 androidx.compose.material3.TextButton(
                     onClick = {
                         confirmReplaceDraft = null
-                        startResumeDraft(pendingReplace)
+                        replaceWithMarker = null
+                        startReview(pendingReplace, replacement)
                     },
                 ) {
                     Text("Replace", color = palette.alert, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { confirmReplaceDraft = null }) {
+                androidx.compose.material3.TextButton(onClick = { confirmReplaceDraft = null; replaceWithMarker = null }) {
                     Text("Keep Current", color = palette.textSecondary)
                 }
             },

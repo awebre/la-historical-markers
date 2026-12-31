@@ -157,6 +157,9 @@ data class SubmissionOutcomeDto(
     val isMerged: Boolean
         get() = outcome.equals("merged", ignoreCase = true)
 
+    val isRejected: Boolean
+        get() = outcome.equals("rejected", ignoreCase = true)
+
     val isRemoved: Boolean
         get() = outcome.equals("removed", ignoreCase = true)
 

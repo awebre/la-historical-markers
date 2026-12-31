@@ -13,6 +13,9 @@ public class GetMarkerByIdRequest
     public int Id { get; set; }
 
     [System.Text.Json.Serialization.JsonIgnore]
+    public System.Guid? ViewerId { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
     public bool IncludeSubmitterInfo { get; set; }
 }
 
@@ -30,6 +33,12 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
         await using var connection = new SqlConnection(connectionStringProvider.GetConnectionString());
         await connection.OpenAsync(cancellationToken);
 
+        return await ReadAsync(connection, request, null);
+    }
+
+    internal static async Task<MarkerDto?> ReadAsync(SqlConnection connection, GetMarkerByIdRequest request,
+        System.Data.IDbTransaction? transaction)
+    {
         MarkerDto? marker;
         if (request.IncludeSubmitterInfo)
         {
@@ -40,7 +49,7 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
                 ,m.[Location].[Lat] AS [Latitude]
                 ,m.[Location].[Long] AS [Longitude]
                 ,m.[ImageFileName]
-                ,m.[IsApproved]
+                ,m.[IsApproved], m.[ModerationStatus], m.[RejectionReason], m.[RejectedAt], m.[ResubmittedAt]
                 ,m.[CreatedTimestamp]
                 ,m.[Type]
                 ,CAST(CASE WHEN m.[SubmittedByUserId] IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS [HasSubmitter]
@@ -48,7 +57,7 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
             FROM [dbo].[Marker] m
             LEFT JOIN [dbo].[Users] u ON u.[Id] = m.[SubmittedByUserId]
             WHERE m.[Id] = @id
-            ", new { id = request.Id });
+            ", new { id = request.Id }, transaction);
         }
         else
         {
@@ -59,12 +68,12 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
                 ,[Location].[Lat] AS [Latitude]
                 ,[Location].[Long] AS [Longitude]
                 ,[ImageFileName]
-                ,[IsApproved]
+                ,[IsApproved], [ModerationStatus], [RejectionReason], [RejectedAt], [ResubmittedAt]
                 ,[CreatedTimestamp]
                 ,[Type]
             FROM [Marker]
-            WHERE [Id] = @id
-            ", new { id = request.Id });
+            WHERE [Id] = @id AND ([IsApproved] = 1 OR [SubmittedByUserId] = @ViewerId)
+            ", new { id = request.Id, request.ViewerId }, transaction);
         }
 
         if (marker is null)
@@ -77,7 +86,7 @@ SELECT [FileGuid], [MarkerId] FROM [MarkerPhotos]
 WHERE [MarkerId] = @markerId
   AND [IsApproved] = 1
 ORDER BY [Id]
-", new { markerId = request.Id })).ToList();
+", new { markerId = request.Id }, transaction)).ToList();
 
         return marker;
     }

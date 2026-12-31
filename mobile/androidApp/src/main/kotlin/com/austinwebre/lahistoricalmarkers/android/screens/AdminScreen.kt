@@ -129,6 +129,7 @@ import com.austinwebre.lahistoricalmarkers.domain.Locations
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
 import com.austinwebre.lahistoricalmarkers.model.EditMarkerOutcome
 import com.austinwebre.lahistoricalmarkers.model.EditMarkerRequestDto
+import com.austinwebre.lahistoricalmarkers.model.PriorRejectionMatchDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerDuplicateCheckRequestDto
 import com.austinwebre.lahistoricalmarkers.model.MarkerPhotoEntry
@@ -181,6 +182,9 @@ fun AdminScreen(
     var copiedCoordinates by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var showRejectConfirm by remember { mutableStateOf(false) }
+    var priorRejections by remember(markerId) { mutableStateOf<List<PriorRejectionMatchDto>>(emptyList()) }
+    var inspecting by remember(markerId) { mutableStateOf<PriorRejectionMatchDto?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var actionToast by remember { mutableStateOf<String?>(null) }
@@ -375,6 +379,14 @@ fun AdminScreen(
         }
             .onSuccess { fetched ->
                 markerDto = fetched
+                if (isModeratorMode && fetched.effectiveModerationStatus.equals("Pending", true)) {
+                    launch {
+                        runCatching {
+                            container.moderationApi.getPriorRejections(container.authSession.getValidAccessToken(), fetched.id)
+                        }.onSuccess { priorRejections = it }
+                            .onFailure { error = "Couldn’t check previous rejections." }
+                    }
+                }
                 val loadedPhotos = fetched.displayPhotoEntries(container.config.photosUrl)
                 editablePhotos = loadedPhotos
                 initialApprovedPhotoGuids = loadedPhotos.map { it.guid }
@@ -470,7 +482,7 @@ fun AdminScreen(
                 description = current.description,
                 latitude = current.latitude,
                 longitude = current.longitude,
-                isApproved = current.isApproved,
+                isApproved = current.isApproved || (isModeratorMode && current.isRejected),
                 type = current.type,
                 photoGuids = currentPhotoGuids,
                 primaryPhotoGuid = editablePhotos.firstOrNull()?.guid,
@@ -481,7 +493,7 @@ fun AdminScreen(
                 description = current.description,
                 latitude = current.latitude,
                 longitude = current.longitude,
-                isApproved = current.isApproved,
+                isApproved = current.isApproved || (isModeratorMode && current.isRejected),
                 type = current.type,
             )
         }
@@ -532,20 +544,24 @@ fun AdminScreen(
         }
     }
 
-    fun deleteMarker(reason: String? = null) {
+    fun removeMarker(reason: String?, reject: Boolean = false) {
         val current = markerDto ?: return
         scope.launch {
             error = ""
             deleting = true
             val result = runCatching {
-                container.moderationApi.deleteMarker(current.id, reason = reason)
+                if (reject) {
+                    container.moderationApi.rejectMarker(container.authSession.getValidAccessToken(), current.id, reason)
+                } else {
+                    container.moderationApi.deleteMarker(current.id, reason = reason)
+                }
             }
             deleting = false
             result
                 .onSuccess { onNavigateBack() }
                 .onFailure {
                     error = it.message?.takeIf { msg -> msg.isNotBlank() }
-                        ?: "Failed to delete marker. Please try again."
+                        ?: "Couldn’t update marker. Please try again."
                 }
         }
     }
@@ -601,14 +617,14 @@ fun AdminScreen(
                             .testTag(TestIds.ADMIN_SUBMIT_BUTTON),
                     ) {
                         Text(
-                            text = if (submitting) "Saving..." else "Save",
+                            text = if (submitting) "Saving..." else if (markerDto?.isRejected == true && isModeratorMode) "Approve" else "Save",
                             color = if (canSave) AdminTopBarDark else AdminTopBarText.copy(alpha = 0.45f),
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                         )
                     }
-                    if (isModeratorMode && markerDto != null) {
+                    if (isModeratorMode && markerDto?.isApproved == true && markerDto?.isRejected == false) {
                         IconButton(
                             onClick = { showDeleteConfirm = true },
                             enabled = !submitting && !deleting,
@@ -683,6 +699,15 @@ fun AdminScreen(
 
                     val current = markerDto
                     if (!isLoading && !hasLoadError && current != null) {
+                        val pending = current.effectiveModerationStatus.equals("Pending", true)
+                        if (isModeratorMode && (current.isRejected || (pending && current.resubmittedAt != null))) {
+                            Column(Modifier.fillMaxWidth().background(palette.tonalButtonBg, RoundedCornerShape(14.dp)).padding(14.dp)) {
+                                Text(if (current.isRejected) "Rejected" else "Resubmitted for review",
+                                    color = palette.textPrimary, fontWeight = FontWeight.Bold)
+                                current.rejectionReason?.let { Text(it, color = palette.textSecondary) }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                        }
                         val orig = originalLocation
                         val hasMovedPin = orig != null && (
                             abs(current.latitude - orig.latitude) > 0.000001 ||
@@ -1077,9 +1102,11 @@ fun AdminScreen(
 
                         val photoUrls = remember(editablePhotos) { editablePhotos.map { it.url } }
 
-                        if (editablePhotos.isEmpty() || duplicateCandidates.isNotEmpty()) {
+                        if (editablePhotos.isEmpty() || duplicateCandidates.isNotEmpty() || priorRejections.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(12.dp))
                             AdminWarningsCard(
+                                priorRejections = priorRejections,
+                                onInspect = { inspecting = it },
                                 hasNoPhoto = editablePhotos.isEmpty(),
                                 candidates = duplicateCandidates,
                                 photosBaseUrl = container.config.photosUrl,
@@ -1415,38 +1442,40 @@ fun AdminScreen(
                                     enabled = !submitting && !deleting,
                                 )
 
-                                Spacer(modifier = Modifier.height(16.dp))
-                                LahmDivider()
-                                Spacer(modifier = Modifier.height(12.dp))
+                                if (!isModeratorMode || !current.isRejected) {
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    LahmDivider()
+                                    Spacer(modifier = Modifier.height(12.dp))
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    FormLabel(text = "Approved:")
-                                    Switch(
-                                        checked = current.isApproved,
-                                        onCheckedChange = { approved ->
-                                            markerDto = current.copy(isApproved = approved)
-                                        },
-                                        enabled = !submitting && !deleting,
-                                        modifier = Modifier.testTag(TestIds.ADMIN_APPROVED_SWITCH),
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = palette.onPrimary,
-                                            checkedTrackColor = palette.primary,
-                                            uncheckedThumbColor = palette.textSecondary,
-                                            uncheckedTrackColor = palette.surfaceSecondary,
-                                            uncheckedBorderColor = palette.borderSubtle,
-                                        ),
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        FormLabel(text = "Approved:")
+                                        Switch(
+                                            checked = current.isApproved,
+                                            onCheckedChange = { approved ->
+                                                markerDto = current.copy(isApproved = approved)
+                                            },
+                                            enabled = !submitting && !deleting,
+                                            modifier = Modifier.testTag(TestIds.ADMIN_APPROVED_SWITCH),
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = palette.onPrimary,
+                                                checkedTrackColor = palette.primary,
+                                                uncheckedThumbColor = palette.textSecondary,
+                                                uncheckedTrackColor = palette.surfaceSecondary,
+                                                uncheckedBorderColor = palette.borderSubtle,
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                         }
 
                         Spacer(modifier = Modifier.height(16.dp))
                         LahmButton(
-                            text = if (submitting) "Submitting..." else "Submit",
+                            text = if (submitting) "Submitting..." else if (isModeratorMode && current.isRejected) "Save & Approve" else "Submit",
                             color = palette.primary,
                             enabled = !submitting && !deleting && !isUploadingPhoto && markerDto != null && coordinatesValid,
                             elevated = true,
@@ -1467,22 +1496,21 @@ fun AdminScreen(
                                         .fillMaxWidth()
                                         .padding(18.dp),
                                 ) {
-                                    EditorialKicker(text = "DANGER ZONE")
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = "Permanently remove this marker and its associated review records from the archive.",
-                                        fontSize = 13.sp,
-                                        lineHeight = 19.sp,
-                                        color = palette.textSecondary,
-                                    )
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    LahmButton(
-                                        text = if (deleting) "Deleting..." else "Delete Marker",
-                                        color = palette.alert,
-                                        enabled = !submitting && !deleting,
+                                    val enabled = !submitting && !deleting && !isUploadingPhoto && busyPendingPhotoIds.isEmpty()
+                                    if (pending) {
+                                        LahmButton(
+                                            text = "Reject",
+                                            color = palette.alert,
+                                            enabled = enabled,
+                                            onClick = { showRejectConfirm = true },
+                                            modifier = Modifier.fillMaxWidth().testTag(TestIds.MODERATION_REJECT_BUTTON),
+                                        )
+                                    }
+                                    TextButton(
+                                        enabled = enabled,
                                         onClick = { showDeleteConfirm = true },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
+                                        modifier = Modifier.fillMaxWidth().testTag(TestIds.MODERATION_DELETE_PERMANENTLY_BUTTON),
+                                    ) { Text("Delete Permanently", color = palette.alert) }
                                 }
                             }
                         }
@@ -1499,24 +1527,53 @@ fun AdminScreen(
                     .padding(bottom = 16.dp),
             )
 
-            if (showDeleteConfirm && markerDto != null) {
+            inspecting?.let { match ->
+                var detail by remember(match.id) { mutableStateOf<MarkerDto?>(null) }
+                var failed by remember(match.id) { mutableStateOf(false) }
+                LaunchedEffect(match.id) {
+                    runCatching { container.moderationApi.getMarkerById(match.id) }
+                        .onSuccess { detail = it }.onFailure { failed = true }
+                }
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { inspecting = null },
+                    containerColor = palette.surface,
+                    titleContentColor = palette.textPrimary,
+                    textContentColor = palette.textSecondary,
+                    title = { Text(match.name, fontFamily = FontFamily.Serif) },
+                    text = {
+                        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            match.rejectionReason?.let { Text(it, fontWeight = FontWeight.Bold) }
+                            detail?.let { marker ->
+                                val urls = marker.displayPhotoUrls(container.config.photosUrl)
+                                if (urls.isNotEmpty()) PhotoCarousel(photoUrls = urls, height = 180.dp)
+                                Text(marker.description)
+                                Text("${marker.latitude}, ${marker.longitude}")
+                            } ?: Text(if (failed) "Couldn’t load marker." else "Loading…")
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { inspecting = null }) { Text("Close") } },
+                )
+            }
+            if ((showDeleteConfirm || showRejectConfirm) && markerDto != null) {
                 val target = markerDto!!
-                if (target.hasSubmitter) {
+                if (showRejectConfirm || target.hasSubmitter) {
                     DeleteMarkerReasonDialog(
+                        rejecting = showRejectConfirm,
                         markerId = target.id,
                         markerName = target.name.ifBlank { "this marker" },
                         submitterDisplayName = target.submittedByDisplayName,
                         onConfirmDelete = { reason ->
                             showDeleteConfirm = false
-                            deleteMarker(reason)
+                            removeMarker(reason, reject = showRejectConfirm)
+                            showRejectConfirm = false
                         },
-                        onDismiss = { showDeleteConfirm = false },
+                        onDismiss = { showDeleteConfirm = false; showRejectConfirm = false },
                     )
                 } else {
                     ConfirmDialog(
                         message = "Delete \"${target.name.ifBlank { "this marker" }}\" (#${target.id})? This action cannot be undone.",
-                        onConfirm = { deleteMarker(null) },
-                        onDismiss = { showDeleteConfirm = false },
+                        onConfirm = { showDeleteConfirm = false; removeMarker(null) },
+                        onDismiss = { showDeleteConfirm = false; showRejectConfirm = false },
                     )
                 }
             }
@@ -1624,6 +1681,7 @@ fun DeleteMarkerReasonDialog(
     markerId: Int,
     markerName: String,
     submitterDisplayName: String?,
+    rejecting: Boolean = false,
     onConfirmDelete: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1645,7 +1703,7 @@ fun DeleteMarkerReasonDialog(
         textContentColor = palette.textSecondary,
         title = {
             Text(
-                text = "Delete Marker?",
+                text = if (rejecting) "Reject Marker?" else "Delete Marker?",
                 fontFamily = FontFamily.Serif,
                 fontWeight = FontWeight.Bold,
             )
@@ -1653,12 +1711,12 @@ fun DeleteMarkerReasonDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Permanently remove \"$markerName\" (#$markerId)?",
+                    text = if (rejecting) "Reject $markerName (#$markerId)?" else "Permanently remove \"$markerName\" (#$markerId)?",
                     color = palette.textPrimary,
                     fontSize = 14.sp,
                 )
                 Text(
-                    text = "Leave an optional note for $submitterLabel — it will appear under their Authored submissions.",
+                    text = if (rejecting) "Moderators can see this note on future matches. Signed-in submitters can also see it." else "Leave an optional note for $submitterLabel — it will appear under their Authored submissions.",
                     fontSize = 12.5.sp,
                     color = palette.textSecondary,
                 )
@@ -1689,7 +1747,7 @@ fun DeleteMarkerReasonDialog(
                 androidx.compose.material3.OutlinedTextField(
                     value = reasonText,
                     onValueChange = { reasonText = it },
-                    label = { Text("Note for submitter (optional)") },
+                    label = { Text(if (rejecting) "Reason (optional)" else "Note for submitter (optional)") },
                     placeholder = { Text("e.g. Already mapped nearby") },
                     minLines = 2,
                     maxLines = 4,
@@ -1704,7 +1762,7 @@ fun DeleteMarkerReasonDialog(
                     onConfirmDelete(trimmed)
                 },
             ) {
-                Text("Delete Marker", color = palette.alert, fontWeight = FontWeight.SemiBold)
+                Text(if (rejecting) "Reject" else "Delete Permanently", color = palette.alert, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
@@ -2271,6 +2329,8 @@ private fun OcrResultCard(
 
 @Composable
 private fun AdminWarningsCard(
+    priorRejections: List<PriorRejectionMatchDto>,
+    onInspect: (PriorRejectionMatchDto) -> Unit,
     hasNoPhoto: Boolean,
     candidates: List<DuplicateCandidate>,
     photosBaseUrl: String,
@@ -2288,7 +2348,7 @@ private fun AdminWarningsCard(
     val palette = lahmPalette
     val hasHigh = candidates.any { it.confidence == DuplicateConfidence.HIGH }
     val accentColor = if (hasHigh) palette.alert else palette.warning
-    val warningCount = (if (hasNoPhoto) 1 else 0) + candidates.size
+    val warningCount = (if (hasNoPhoto) 1 else 0) + candidates.size + priorRejections.size
 
     Surface(
         modifier = Modifier
@@ -2336,6 +2396,18 @@ private fun AdminWarningsCard(
                 }
             }
 
+            if (priorRejections.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth().testTag(TestIds.ADMIN_PRIOR_REJECTIONS_WARNING)) {
+                    Text("Previously rejected nearby", fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                    priorRejections.forEach { match ->
+                        Column(Modifier.fillMaxWidth().clickable { onInspect(match) }.padding(vertical = 8.dp)) {
+                            Text("${match.name} →", color = palette.primary, fontWeight = FontWeight.SemiBold)
+                            Text("${match.distanceMeters.toInt()} m · ${match.matchReason}", color = palette.textSecondary)
+                            match.rejectionReason?.let { Text(it, color = palette.textPrimary) }
+                        }
+                    }
+                }
+            }
             if (hasNoPhoto) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

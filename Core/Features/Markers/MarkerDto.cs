@@ -19,6 +19,11 @@ public class MarkerDto
 
     public bool IsApproved { get; set; }
 
+    public string ModerationStatus { get; set; } = "Pending";
+    public string? RejectionReason { get; set; }
+    public DateTimeOffset? RejectedAt { get; set; }
+    public DateTimeOffset? ResubmittedAt { get; set; }
+
     public DateTimeOffset CreatedTimestamp { get; set; }
 
     public decimal Distance { get; set; }

@@ -149,6 +149,7 @@ enum class ModerationTab(
     val testId: String,
 ) {
     PENDING("Pending", TestIds.MODERATION_TAB_PENDING),
+    REJECTED("Rejected", TestIds.MODERATION_TAB_REJECTED),
     REPORTS("Reports", TestIds.MODERATION_TAB_REPORTS),
     FEEDBACK("Feedback", TestIds.MODERATION_TAB_FEEDBACK),
     INVITES("Invites", TestIds.MODERATION_TAB_INVITES),
@@ -176,6 +177,7 @@ fun ModerationDashboardScreen(
         buildList {
             if (user?.isModerator == true) {
                 add(ModerationTab.PENDING)
+                add(ModerationTab.REJECTED)
                 add(ModerationTab.REPORTS)
                 add(ModerationTab.FEEDBACK)
             }
@@ -314,6 +316,9 @@ fun ModerationDashboardScreen(
                             onToast = { toastMessage = it },
                         )
 
+                        ModerationTab.REJECTED -> RejectedMarkersTab(
+                            container, combinedRefreshKey, onEditMarker, { refreshTrigger++ }, { toastMessage = it },
+                        )
                         ModerationTab.REPORTS -> ReportsTab(
                             container = container,
                             refreshKey = combinedRefreshKey,
@@ -484,7 +489,7 @@ private fun PendingMarkersTab(
     var pendingPhotos by remember { mutableStateOf<List<PendingPhotoDto>>(emptyList()) }
     var selectedFilter by remember { mutableStateOf(PendingQueueFilter.ALL) }
     var busyPhotoIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
-    var pendingMarkerToDeleteWithReason by remember { mutableStateOf<MarkerDto?>(null) }
+    var markerToReject by remember { mutableStateOf<MarkerDto?>(null) }
     var pendingPhotoToReject by remember { mutableStateOf<PendingPhotoDto?>(null) }
     var lightboxPhotoUrl by remember { mutableStateOf<String?>(null) }
 
@@ -494,15 +499,15 @@ private fun PendingMarkersTab(
         }
     }
 
-    fun deletePendingMarker(marker: MarkerDto, reason: String? = null) {
+    fun rejectPendingMarker(marker: MarkerDto, reason: String? = null) {
         val originalIndex = markers.indexOfFirst { it.id == marker.id }
         markers = markers.filterNot { it.id == marker.id }
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         scope.launch {
-            runCatching { container.moderationApi.deleteMarker(marker.id, reason = reason) }
+            runCatching { container.moderationApi.rejectMarker(container.authSession.getValidAccessToken(), marker.id, reason) }
                 .onSuccess {
                     val label = marker.name.trim().ifBlank { "Marker #${marker.id}" }
-                    onToast("Deleted \"$label\".")
+                    onToast("Rejected \"$label\".")
                 }
                 .onFailure { t ->
                     if (markers.none { it.id == marker.id }) {
@@ -511,7 +516,7 @@ private fun PendingMarkersTab(
                         updated.add(insertAt, marker)
                         markers = updated
                     }
-                    onToast(t.message?.takeIf { it.isNotBlank() } ?: "Failed to delete marker.")
+                    onToast(t.message?.takeIf { it.isNotBlank() } ?: "Failed to reject marker.")
                 }
         }
     }
@@ -666,13 +671,8 @@ private fun PendingMarkersTab(
                                 val dismissState = rememberSwipeToDismissBoxState(
                                     confirmValueChange = { value ->
                                         if (value == SwipeToDismissBoxValue.EndToStart) {
-                                            if (marker.hasSubmitter) {
-                                                pendingMarkerToDeleteWithReason = marker
-                                                false
-                                            } else {
-                                                deletePendingMarker(marker, null)
-                                                true
-                                            }
+                                            markerToReject = marker
+                                            false
                                         } else {
                                             false
                                         }
@@ -700,12 +700,12 @@ private fun PendingMarkersTab(
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Filled.Delete,
-                                                    contentDescription = "Delete",
+                                                    contentDescription = "Reject",
                                                     tint = Color.White,
                                                     modifier = Modifier.size(20.dp),
                                                 )
                                                 Text(
-                                                    text = "Delete",
+                                                    text = "Reject",
                                                     color = Color.White,
                                                     fontSize = 14.sp,
                                                     fontWeight = FontWeight.SemiBold,
@@ -812,12 +812,13 @@ private fun PendingMarkersTab(
                                                         }
                                                     }
                                                 }
-                                                Text(
-                                                    text = "Review →",
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = palette.primary,
-                                                )
+                                                TextButton(
+                                                    onClick = { markerToReject = marker },
+                                                    modifier = Modifier.testTag(TestIds.MODERATION_REJECT_BUTTON),
+                                                ) { Text("Reject", color = palette.alert) }
+                                            }
+                                            if (marker.resubmittedAt != null) {
+                                                StatusPill("Resubmitted", palette.accent)
                                             }
                                         }
                                     }
@@ -846,16 +847,17 @@ private fun PendingMarkersTab(
         }
     }
 
-    pendingMarkerToDeleteWithReason?.let { target ->
+    markerToReject?.let { target ->
         DeleteMarkerReasonDialog(
+            rejecting = true,
             markerId = target.id,
             markerName = target.name.ifBlank { "Untitled Marker #${target.id}" },
             submitterDisplayName = target.submittedByDisplayName,
             onConfirmDelete = { reason ->
-                pendingMarkerToDeleteWithReason = null
-                deletePendingMarker(target, reason)
+                markerToReject = null
+                rejectPendingMarker(target, reason)
             },
-            onDismiss = { pendingMarkerToDeleteWithReason = null },
+            onDismiss = { markerToReject = null },
         )
     }
 
@@ -3054,3 +3056,79 @@ private fun parseIsoInstant(raw: String): Instant? =
     runCatching { OffsetDateTime.parse(raw).toInstant() }
         .recoverCatching { Instant.parse(raw) }
         .getOrNull()
+
+@Composable
+private fun RejectedMarkersTab(
+    container: AppContainer,
+    refreshKey: Int,
+    onEditMarker: (Int) -> Unit,
+    refresh: () -> Unit,
+    onToast: (String) -> Unit,
+) {
+    val palette = lahmPalette
+    val scope = rememberCoroutineScope()
+    var markers by remember { mutableStateOf<List<MarkerDto>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var target by remember { mutableStateOf<MarkerDto?>(null) }
+    var deleting by remember { mutableStateOf(false) }
+    LaunchedEffect(refreshKey) {
+        error = null
+        runCatching { container.moderationApi.getRejectedMarkers(container.authSession.getValidAccessToken()) }
+            .onSuccess { markers = it }
+            .onFailure { error = it.message ?: "Couldn’t load rejected markers." }
+    }
+    when {
+        error != null -> ModerationErrorState(error.orEmpty(), refresh)
+        markers == null -> ModerationLoadingState()
+        markers.isNullOrEmpty() -> ModerationEmptyState(
+            "REJECTED", "No rejected markers", "Rejected submissions will appear here.", "Refresh", refresh,
+        )
+        else -> LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(markers.orEmpty(), key = { it.id }) { marker ->
+                Surface(
+                    onClick = { onEditMarker(marker.id) },
+                    shape = RoundedCornerShape(20.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.borderSubtle),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            PendingMarkerThumbnail(marker, marker.displayPhotoUrls(container.config.photosUrl))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(marker.name.ifBlank { "Marker #${marker.id}" }, fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                                marker.rejectedAt?.let { Text("Rejected ${formatIsoDate(it)}", color = palette.textSecondary) }
+                                StatusPill(marker.submittedByDisplayName ?: if (marker.hasSubmitter) "Registered" else "Anonymous", palette.primary)
+                            }
+                        }
+                        marker.rejectionReason?.let { Text(it, color = palette.textSecondary) }
+                        TextButton(
+                            onClick = { target = marker },
+                            enabled = !deleting,
+                            modifier = Modifier.testTag(TestIds.MODERATION_DELETE_PERMANENTLY_BUTTON),
+                        ) { Text("Delete Permanently", color = palette.alert) }
+                    }
+                }
+            }
+        }
+    }
+    target?.let { marker ->
+        ConfirmDialog(
+            message = "Permanently delete ${marker.name} (#${marker.id})? This cannot be undone.",
+            onDismiss = { target = null },
+            onConfirm = {
+                target = null
+                deleting = true
+                scope.launch {
+                    runCatching { container.moderationApi.deleteMarker(marker.id) }
+                        .onSuccess { refresh() }
+                        .onFailure { onToast(it.message ?: "Couldn’t delete marker.") }
+                    deleting = false
+                }
+            },
+        )
+    }
+}

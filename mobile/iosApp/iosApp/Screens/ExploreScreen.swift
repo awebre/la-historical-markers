@@ -37,6 +37,8 @@ struct ExploreScreen: View {
     @State private var selectedMarker: MarkerDto? = nil
     @State private var lastPinTap: ContinuousClock.Instant?
     @State private var isAdding = false
+    @State private var resubmittingMarker: MarkerDto?
+    @State private var manualPan = UUID()
     @State private var activeDraft: DraftMarker? = nil
     @State private var locationRequest = UUID()
     @State private var submitSessionId = UUID()
@@ -44,6 +46,7 @@ struct ExploreScreen: View {
     @State private var submitSheetCompact = true
     @State private var isManualLocationStep = false
     @State private var showNewMarkerPin = false
+    @State private var confirmReplaceMarker: MarkerDto?
     @State private var confirmReplaceDraft: DraftMarker? = nil
 
     @State private var sheetDetent: SheetDetent = .medium
@@ -151,8 +154,10 @@ struct ExploreScreen: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityIdentifier(TestIds.shared.EXPLORE_MAP)
                     .onMapCameraChange(frequency: .continuous) { _ in
-                        guard isAdding && isManualLocationStep && !suppressManualPinUpdates else { return }
+                        guard isAdding && isManualLocationStep && cameraPosition.positionedByUser else { return }
                         if !isManualPinMoving {
+                            locationManager.cancelOneShotLocation()
+                            manualPan = UUID()
                             isManualPinMoving = true
                             dismissActiveKeyboard()
                         }
@@ -168,7 +173,7 @@ struct ExploreScreen: View {
                         currentRegion = newRegion
                         if !isSearching && selectedMarker == nil { scheduleRegionDebounce(newRegion) }
 
-                        if isAdding && isManualLocationStep && !suppressManualPinUpdates {
+                        if isAdding && isManualLocationStep && (isManualPinMoving || !suppressManualPinUpdates) {
                             if isManualPinMoving {
                                 isManualPinMoving = false
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -216,6 +221,8 @@ struct ExploreScreen: View {
                         location: $newMarkerLocation,
                         locationRequest: locationRequest,
                         initialDraft: activeDraft,
+                        resubmittingMarker: resubmittingMarker,
+                        manualPan: manualPan,
                         bottomClearance: dockClearance,
                         keyboardHeight: keyboardHeight,
                         headerDragGesture: dragGesture,
@@ -223,6 +230,7 @@ struct ExploreScreen: View {
                             dismissActiveKeyboard()
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                 isAdding = false
+                                resubmittingMarker = nil
                                 activeDraft = nil
                                 submitSheetCompact = true
                                 isManualLocationStep = false
@@ -236,6 +244,7 @@ struct ExploreScreen: View {
                             dismissActiveKeyboard()
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                 isAdding = false
+                                resubmittingMarker = nil
                                 activeDraft = nil
                                 submitSheetCompact = true
                                 isManualLocationStep = false
@@ -253,6 +262,7 @@ struct ExploreScreen: View {
                             dismissActiveKeyboard()
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                 isAdding = false
+                                resubmittingMarker = nil
                                 activeDraft = nil
                                 submitSheetCompact = true
                                 isManualLocationStep = false
@@ -263,9 +273,11 @@ struct ExploreScreen: View {
                             appState.openDraftsInMyMarkers()
                         },
                         onSuccess: { submittedName in
+                            let wasResubmission = resubmittingMarker != nil
                             dismissActiveKeyboard()
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                 isAdding = false
+                                resubmittingMarker = nil
                                 activeDraft = nil
                                 submitSheetCompact = true
                                 isManualLocationStep = false
@@ -274,7 +286,7 @@ struct ExploreScreen: View {
                             }
                             newMarkerLocation = nil
                             navigateToLocation(nil, saveLastRegion: false)
-                            appState.showToast("We received your submission of \(submittedName)", durationSeconds: 3.0)
+                            appState.showToast(wasResubmission ? "Resubmitted for review!" : "We received your submission of \(submittedName)", durationSeconds: 3.0)
                             fetchMarkers()
                         },
                         onStepPresentationChange: { isCompact, isManual, showPin, focusZoomDelta in
@@ -440,6 +452,15 @@ struct ExploreScreen: View {
             guard newValue > 0 else { return }
             startAddMarker()
         }
+        .onChange(of: appState.pendingResubmission?.id, initial: true) { _, _ in
+            guard let marker = appState.pendingResubmission else { return }
+            appState.pendingResubmission = nil
+            if isAdding {
+                confirmReplaceMarker = marker
+            } else {
+                startResubmission(marker)
+            }
+        }
         .onChange(of: appState.pendingResumeDraft?.id) { _, _ in
             consumePendingResumeDraftIfNeeded()
         }
@@ -448,6 +469,7 @@ struct ExploreScreen: View {
                 dismissActiveKeyboard()
                 withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                     isAdding = false
+                    resubmittingMarker = nil
                     activeDraft = nil
                     submitSheetCompact = true
                     isManualLocationStep = false
@@ -463,21 +485,25 @@ struct ExploreScreen: View {
         .alert(
             "Replace Current Submission?",
             isPresented: Binding(
-                get: { confirmReplaceDraft != nil },
-                set: { if !$0 { confirmReplaceDraft = nil } }
+                get: { confirmReplaceDraft != nil || confirmReplaceMarker != nil },
+                set: { if !$0 { confirmReplaceDraft = nil; confirmReplaceMarker = nil } }
             )
         ) {
             Button("Replace", role: .destructive) {
-                if let draft = confirmReplaceDraft {
+                if let marker = confirmReplaceMarker {
+                    confirmReplaceMarker = nil
+                    startResubmission(marker)
+                } else if let draft = confirmReplaceDraft {
                     confirmReplaceDraft = nil
                     resumeDraftSubmission(draft)
                 }
             }
             Button("Keep Current", role: .cancel) {
+                confirmReplaceMarker = nil
                 confirmReplaceDraft = nil
             }
         } message: {
-            Text("You have an active submission open. Resuming \"\(confirmReplaceDraft?.displayTitle ?? "this draft")\" will discard your unsaved changes.")
+            Text("You have an active submission open. Resuming \"\(confirmReplaceMarker?.name ?? confirmReplaceDraft?.displayTitle ?? "this draft")\" will discard your unsaved changes.")
         }
         .onAppear {
             consumePendingResumeDraftIfNeeded()
@@ -645,6 +671,7 @@ struct ExploreScreen: View {
             showFilterPopover = false
             selectedMarker = nil
             lastRegion = currentRegion
+            resubmittingMarker = nil
             activeDraft = nil
             submitSessionId = UUID()
             submitSheetCompact = true
@@ -683,18 +710,27 @@ struct ExploreScreen: View {
         }
     }
 
+    private func startResubmission(_ marker: MarkerDto) {
+        openReview(draft: nil, marker: marker, draftLoc: UserLocationDto(latitude: marker.latitude, longitude: marker.longitude))
+    }
+
     private func resumeDraftSubmission(_ draft: DraftMarker) {
-        if isSearching { endSearch() }
         let draftLoc: UserLocationDto? = {
             if let lat = draft.latitude?.doubleValue, let lng = draft.longitude?.doubleValue {
                 return UserLocationDto(latitude: lat, longitude: lng)
             }
             return nil
         }()
+        openReview(draft: draft, marker: nil, draftLoc: draftLoc)
+    }
+
+    private func openReview(draft: DraftMarker?, marker: MarkerDto?, draftLoc: UserLocationDto?) {
+        if isSearching { endSearch() }
         withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
             showFilterPopover = false
             selectedMarker = nil
             lastRegion = currentRegion
+            resubmittingMarker = marker
             activeDraft = draft
             submitSessionId = UUID()
             newMarkerLocation = draftLoc
@@ -831,6 +867,7 @@ struct ExploreScreen: View {
             if marker != nil && isAdding {
                 dismissActiveKeyboard()
                 isAdding = false
+                resubmittingMarker = nil
                 activeDraft = nil
                 newMarkerLocation = nil
                 submitSheetCompact = true

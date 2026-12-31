@@ -1,4 +1,5 @@
 using FastEndpoints;
+using Microsoft.AspNetCore.Authorization;
 using LaHistoricalMarkers.Core.Features.FileStorage;
 using LaHistoricalMarkers.Core.Features.Markers;
 using LaHistoricalMarkers.Core.Features.Moderation;
@@ -18,7 +19,7 @@ public sealed class GetPendingMarkersEndpoint : EndpointWithoutRequest<List<Mark
 
     public override void Configure()
     {
-        Get("moderation/markers/pending");
+        Get("moderation/markers/pending", "moderation/pending");
         Policies(ModerationPolicies.ModerateMarkers);
     }
 
@@ -40,15 +41,18 @@ public sealed class DeleteMarkerRequest
 public sealed class DeleteMarkerEndpoint : Endpoint<DeleteMarkerRequest, EmptyResponse>
 {
     private readonly ModerationService moderationService;
+    private readonly IAuthorizationService authorization;
     private readonly ImageStorageService imageStorageService;
     private readonly SubmissionOutcomeService submissionOutcomeService;
 
     public DeleteMarkerEndpoint(
         ModerationService moderationService,
+        IAuthorizationService authorization,
         ImageStorageService imageStorageService,
         SubmissionOutcomeService submissionOutcomeService)
     {
         this.moderationService = moderationService;
+        this.authorization = authorization;
         this.imageStorageService = imageStorageService;
         this.submissionOutcomeService = submissionOutcomeService;
     }
@@ -67,7 +71,13 @@ public sealed class DeleteMarkerEndpoint : Endpoint<DeleteMarkerRequest, EmptyRe
             imageStorageService,
             moderatorNote: req.Reason,
             actorUserId: actorUserId,
-            cancellationToken: ct);
+            cancellationToken: ct,
+            canDeleteApproved: (await authorization.AuthorizeAsync(User, AuthPolicies.ManageUsers)).Succeeded);
+        if (result.Forbidden)
+        {
+            await Send.ForbiddenAsync(ct);
+            return;
+        }
         if (!result.Deleted)
         {
             await Send.NotFoundAsync(ct);

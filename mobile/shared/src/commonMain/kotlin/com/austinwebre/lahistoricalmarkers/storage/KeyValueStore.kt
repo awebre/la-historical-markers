@@ -59,13 +59,25 @@ class SavedMarkersRepository(
 ) {
     companion object {
         const val KEY_SAVED_MARKERS = "SAVED_MARKERS"
+        private const val KEY_AUTHORED_MARKERS = "AUTHORED_MARKERS"
         const val KEY_SUBMISSION_OUTCOMES = "SUBMISSION_OUTCOMES"
     }
 
     private val _savedMarkers = MutableStateFlow(loadFromStore())
     val savedMarkers: StateFlow<List<SavedMarker>> = _savedMarkers.asStateFlow()
 
-    private val _authoredApprovalStatus = MutableStateFlow<Map<Int, Boolean>>(emptyMap())
+    private val _authoredMarkers = MutableStateFlow(loadAuthoredMarkers())
+    val authoredMarkers: StateFlow<Map<Int, MarkerDto>> = _authoredMarkers.asStateFlow()
+
+    fun findAuthoredMarker(markerId: Int): MarkerDto? = _authoredMarkers.value[markerId]
+
+    private fun loadAuthoredMarkers(): Map<Int, MarkerDto> {
+        val raw = store.getString(KEY_AUTHORED_MARKERS) ?: return emptyMap()
+        return runCatching { json.decodeFromString<List<MarkerDto>>(raw).associateBy { it.id } }
+            .getOrDefault(emptyMap())
+    }
+
+    private val _authoredApprovalStatus = MutableStateFlow(_authoredMarkers.value.mapValues { it.value.isApproved })
     val authoredApprovalStatus: StateFlow<Map<Int, Boolean>> = _authoredApprovalStatus.asStateFlow()
 
     private val _submissionOutcomes = MutableStateFlow(loadOutcomesFromStore())
@@ -138,12 +150,15 @@ class SavedMarkersRepository(
      * preserving any local categories (Visited, For Later, custom tags) and non-authored bookmarks.
      */
     fun syncAuthoredMarkers(serverAuthored: List<MarkerDto>) {
-        val statusMap = serverAuthored.associate { it.id to it.isApproved }
-        _authoredApprovalStatus.value = statusMap
-
-        if (serverAuthored.isEmpty()) return
+        if (serverAuthored.isEmpty()) {
+            clearAuthoredCache()
+            return
+        }
 
         val serverById = serverAuthored.associateBy { it.id }
+        store.putString(KEY_AUTHORED_MARKERS, json.encodeToString(serverAuthored))
+        _authoredMarkers.value = serverById
+        _authoredApprovalStatus.value = serverById.mapValues { it.value.isApproved }
         val existingById = _savedMarkers.value.associateBy { it.id }
 
         val updatedExisting = _savedMarkers.value.map { local ->
@@ -185,7 +200,7 @@ class SavedMarkersRepository(
 
         // Prune stale local saved entries for markers that were merged or removed on the server
         // so the user doesn't see a dead marker next to the Merged/Removed outcome card.
-        val removedOrMergedIds = response.outcomes.map { it.originalMarkerId }.toSet()
+        val removedOrMergedIds = response.outcomes.filter { it.isMerged || it.isRemoved }.map { it.originalMarkerId }.toSet()
         if (removedOrMergedIds.isNotEmpty()) {
             val pruned = _savedMarkers.value.filterNot { it.id in removedOrMergedIds }
             if (pruned.size != _savedMarkers.value.size) {
@@ -211,8 +226,14 @@ class SavedMarkersRepository(
         clearAuthoredApprovalStatus()
     }
 
-    fun clearAuthoredApprovalStatus() {
+    private fun clearAuthoredCache() {
+        store.remove(KEY_AUTHORED_MARKERS)
+        _authoredMarkers.value = emptyMap()
         _authoredApprovalStatus.value = emptyMap()
+    }
+
+    fun clearAuthoredApprovalStatus() {
+        clearAuthoredCache()
         persistOutcomes(emptyList())
     }
 }

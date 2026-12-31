@@ -69,6 +69,12 @@ public sealed class MarkersAndPrivacyTests(AspireTestFixture fixture)
         using var createdDoc = JsonDocument.Parse(await submitResp.Content.ReadAsStringAsync());
         var markerId = createdDoc.RootElement.GetProperty("id").GetInt32();
 
+        // Pending submissions are private. Approve before testing public attribution.
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.ApiClient.GetAsync($"/api/markers/{markerId}")).StatusCode);
+        using var approve = fixture.AuthedRequest(HttpMethod.Get, $"/api/markers/{markerId}/approval/true", modToken);
+        using var approved = await fixture.ApiClient.SendAsync(approve);
+        approved.EnsureSuccessStatusCode();
+
         // 1. Anonymous read MUST strip submitter info
         using var anonResp = await fixture.ApiClient.GetAsync($"/api/markers/{markerId}");
         Assert.Equal(HttpStatusCode.OK, anonResp.StatusCode);

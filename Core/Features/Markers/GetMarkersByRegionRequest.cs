@@ -66,7 +66,7 @@ public class GetMarkersByRegionRequestHandler : IRequestHandler<GetMarkersByRegi
                 ,[Location].[Lat] AS [Latitude]
                 ,[Location].[Long] AS [Longitude]
                 ,[ImageFileName]
-                ,[IsApproved]
+                ,[IsApproved], [ModerationStatus]
                 ,[CreatedTimestamp]
                 ,GEOGRAPHY::Point(@userLatitude, @userLongitude, 4326).STDistance([Location]) AS Distance
                 ,[Type]

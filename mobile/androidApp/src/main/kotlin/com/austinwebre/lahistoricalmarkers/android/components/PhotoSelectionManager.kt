@@ -375,11 +375,13 @@ fun ImagePreviewPicker(
     disabled: Boolean = false,
     buttonLabel: String = "Add Images",
     modifier: Modifier = Modifier,
+    retainedPhotoCount: Int = 0,
 ) {
     val palette = lahmPalette
     val photos by manager.photosFlow.collectAsState()
     var showSourceChooser by remember { mutableStateOf(false) }
-    val picker = rememberPhotoPickerActions(manager.maxPhotos - photos.size, manager::addUris)
+    val available = (manager.maxPhotos - photos.size - retainedPhotoCount).coerceAtLeast(0)
+    val picker = rememberPhotoPickerActions(available) { manager.addUris(it.take(available)) }
     var photoToRetry by remember { mutableStateOf<UploadPhotoItem?>(null) }
     var photoToDelete by remember { mutableStateOf<UploadPhotoItem?>(null) }
 
@@ -419,7 +421,7 @@ fun ImagePreviewPicker(
                 text = buttonLabel,
                 color = palette.tonalButtonBg,
                 contentColor = palette.tonalButtonText,
-                enabled = !disabled && photos.size < manager.maxPhotos,
+                enabled = !disabled && available > 0,
                 onClick = { showSourceChooser = true },
                 modifier = Modifier.testTag(TestIds.ADD_IMAGES_BUTTON),
             )

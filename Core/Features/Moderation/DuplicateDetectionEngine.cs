@@ -148,6 +148,14 @@ public static class DuplicateDetectionEngine
         return Math.Clamp(Math.Max(jaccard, containment), 0.0, 1.0);
     }
 
+    internal const double SimilarTitleThreshold = 0.45;
+
+    internal static (bool Exact, double Score) CompareTitle(string key, HashSet<string> tokens, string name)
+    {
+        var exact = key.Length >= 4 && key == NormalizeExactKey(name);
+        return (exact, exact ? 1.0 : TokenSimilarity(tokens, NormalizeTokens(name)));
+    }
+
     public static List<DuplicateCandidateDto> FindCandidatesForMarker(
         int targetId,
         string targetName,
@@ -182,10 +190,7 @@ public static class DuplicateDetectionEngine
                 (double)existing.Latitude,
                 (double)existing.Longitude);
 
-            var existingNameKey = NormalizeExactKey(existing.Name);
-            var exactName = targetNameKey.Length >= 4 && targetNameKey == existingNameKey;
-            var existingNameTokens = NormalizeTokens(existing.Name);
-            var nameSim = exactName ? 1.0 : TokenSimilarity(targetNameTokens, existingNameTokens);
+            var (exactName, nameSim) = CompareTitle(targetNameKey, targetNameTokens, existing.Name);
 
             // Fast reject if far away and neither name nor OCR could match
             if (dist > maxProximityMeters && !exactName && nameSim < 0.35 && ocrTokens is null)
@@ -200,7 +205,7 @@ public static class DuplicateDetectionEngine
             string? confidence = null;
             int rank = 3;
 
-            if ((dist <= 75.0 && (nameSim >= 0.45 || textSim >= 0.40 || ocrSim >= 0.35))
+            if ((dist <= 75.0 && (nameSim >= SimilarTitleThreshold || textSim >= 0.40 || ocrSim >= 0.35))
                 || (exactName && dist <= 5_000.0)
                 || (ocrSim >= 0.50 && dist <= 2_500.0)
                 || dist <= 25.0)
@@ -230,7 +235,7 @@ public static class DuplicateDetectionEngine
             {
                 reasons.Add("Exact same name");
             }
-            else if (nameSim >= 0.45)
+            else if (nameSim >= SimilarTitleThreshold)
             {
                 reasons.Add("Similar title");
             }
@@ -315,7 +320,7 @@ public static class DuplicateDetectionEngine
                 string? confidence = null;
                 int rank = 3;
 
-                if ((dist <= 75.0 && (exactName || nameSim >= 0.45 || descSim >= 0.45))
+                if ((dist <= 75.0 && (exactName || nameSim >= SimilarTitleThreshold || descSim >= 0.45))
                     || (exactName && dist <= 5_000.0)
                     || (descSim >= 0.65 && dist <= 2_500.0)
                     || dist <= 25.0)
@@ -343,7 +348,7 @@ public static class DuplicateDetectionEngine
                 {
                     reasons.Add("Exact same name");
                 }
-                else if (nameSim >= 0.45)
+                else if (nameSim >= SimilarTitleThreshold)
                 {
                     reasons.Add("Similar title");
                 }

@@ -674,6 +674,7 @@ struct CoordinateInputFields: View {
     let longitude: Double
     var disabled: Bool = false
     var onValidityChange: ((Bool) -> Void)? = nil
+    let onUserEdit: (() -> Void)?
     let onCoordinateChange: (_ latitude: Double, _ longitude: Double) -> Void
 
     @State private var latText: String
@@ -687,12 +688,14 @@ struct CoordinateInputFields: View {
         longitude: Double,
         disabled: Bool = false,
         onValidityChange: ((Bool) -> Void)? = nil,
+        onUserEdit: (() -> Void)? = nil,
         onCoordinateChange: @escaping (_ latitude: Double, _ longitude: Double) -> Void
     ) {
         self.latitude = latitude
         self.longitude = longitude
         self.disabled = disabled
         self.onValidityChange = onValidityChange
+        self.onUserEdit = onUserEdit
         self.onCoordinateChange = onCoordinateChange
         _latText = State(initialValue: CoordinateUtils.shared.format(value: latitude))
         _lngText = State(initialValue: CoordinateUtils.shared.format(value: longitude))
@@ -740,6 +743,7 @@ struct CoordinateInputFields: View {
     }
 
     private func handleUserEdit(newLatText: String, newLngText: String) {
+        onUserEdit?()
         latText = newLatText
         lngText = newLngText
 

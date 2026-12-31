@@ -38,7 +38,7 @@ public class GetMarkerTextSearchRequestHandler : IRequestHandler<GetMarkerTextSe
                 ,[Location].[Lat] AS [Latitude]
                 ,[Location].[Long] AS [Longitude]
                 ,[ImageFileName]
-                ,[IsApproved]
+                ,[IsApproved], [ModerationStatus]
                 ,[CreatedTimestamp]
                 ,CASE
                     WHEN @userLatitude IS NULL OR @userLongitude IS NULL THEN 0

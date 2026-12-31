@@ -36,7 +36,7 @@ public sealed class GetAuthoredMarkersRequestHandler
                     ,[Location].[Lat] AS [Latitude]
                     ,[Location].[Long] AS [Longitude]
                     ,[ImageFileName]
-                    ,[IsApproved]
+                    ,[IsApproved], [ModerationStatus], [RejectionReason], [RejectedAt], [ResubmittedAt]
                     ,[CreatedTimestamp]
                     ,[Type]
                 FROM [dbo].[Marker]

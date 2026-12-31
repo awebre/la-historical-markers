@@ -6,6 +6,7 @@ import com.austinwebre.lahistoricalmarkers.model.MarkerType
 import com.austinwebre.lahistoricalmarkers.model.SavedMarker
 import com.austinwebre.lahistoricalmarkers.model.SavedMarkerCategory
 import com.austinwebre.lahistoricalmarkers.model.SubmissionOutcomeDto
+import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -13,6 +14,61 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RepositoriesTest {
+    @Test
+    fun markerStatusFallsBackToLegacyApprovalAndHonorsExplicitRejection() {
+        val legacy = Json.decodeFromString<MarkerDto>(
+            """{"id":7,"name":"Oak","description":"Tree","latitude":30,"longitude":-91,"isApproved":false}""",
+        )
+        assertTrue(legacy.isPendingReview)
+        assertFalse(legacy.isRejected)
+        assertEquals("Approved", legacy.copy(isApproved = true).effectiveModerationStatus)
+        val rejected = legacy.copy(moderationStatus = "Rejected")
+        assertTrue(rejected.isRejected)
+        assertFalse(rejected.isPendingReview)
+    }
+
+    @Test
+    fun rejectedSubmissionSurvivesReloadAndReturnsToPendingAfterResubmission() {
+        val store = InMemoryKeyValueStore()
+        val rejected = MarkerDto(
+            7, "Oak", "Tree", 30.0, -91.0, isApproved = false,
+            moderationStatus = "Rejected", rejectionReason = "Fix location", rejectedAt = "2026-01-01T00:00:00Z",
+        )
+        val outcome = SubmissionOutcomeDto(1, 7, "Oak", "rejected", moderatorNote = "Fix location")
+        SavedMarkersRepository(store).syncAuthoredSubmissions(AuthoredSubmissionsResponse(listOf(rejected), listOf(outcome)))
+        val offline = SavedMarkersRepository(store)
+        assertTrue(offline.submissionOutcomes.value.single().isRejected)
+        assertEquals(listOf(SavedMarkerCategory.AUTHORED), offline.findById(7)?.categories)
+        assertEquals(rejected, offline.findAuthoredMarker(7))
+        assertEquals("Fix location", offline.findAuthoredMarker(7)?.activeRejectionReason)
+
+        val pending = rejected.copy(moderationStatus = "Pending", resubmittedAt = "2026-01-02T00:00:00Z")
+        offline.syncAuthoredSubmissions(AuthoredSubmissionsResponse(listOf(pending)))
+        val reloaded = SavedMarkersRepository(store)
+        assertTrue(reloaded.authoredMarkers.value.getValue(7).isPendingReview)
+        assertNull(reloaded.findAuthoredMarker(7)?.activeRejectionReason)
+        assertTrue(reloaded.submissionOutcomes.value.isEmpty())
+    }
+
+    @Test
+    fun clearAuthoredMarkersWipesRejectedFeedbackAcrossReloads() {
+        val store = InMemoryKeyValueStore()
+        val repo = SavedMarkersRepository(store)
+        val marker = MarkerDto(
+            7, "Oak", "Tree", 30.0, -91.0, isApproved = false,
+            moderationStatus = "Rejected", rejectionReason = "Fix location",
+        )
+        val outcome = SubmissionOutcomeDto(1, 7, "Oak", "rejected", moderatorNote = "Fix location")
+        repo.syncAuthoredSubmissions(AuthoredSubmissionsResponse(listOf(marker), listOf(outcome)))
+        repo.clearAuthoredMarkers()
+        for (repository in listOf(repo, SavedMarkersRepository(store))) {
+            assertNull(repository.findAuthoredMarker(7))
+            assertNull(repository.findById(7))
+            assertTrue(repository.authoredApprovalStatus.value.isEmpty())
+            assertTrue(repository.submissionOutcomes.value.isEmpty())
+        }
+    }
+
     @Test
     fun clearAuthoredMarkersPreservesLocalCategoriesAndOrderAcrossReloads() {
         val store = InMemoryKeyValueStore()

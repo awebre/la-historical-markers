@@ -77,7 +77,34 @@ data class MarkerDto(
     val hasSubmitter: Boolean = false,
     val submittedByDisplayName: String? = null,
     val photos: List<MarkerPhotoDto> = emptyList(),
+    val moderationStatus: String? = null,
+    val rejectionReason: String? = null,
+    val rejectedAt: String? = null,
+    val resubmittedAt: String? = null,
 ) {
+    // Keep the original initializer available to Swift, which cannot omit Kotlin defaults.
+    constructor(
+        id: Int, name: String, description: String, latitude: Double, longitude: Double,
+        imageFileName: String?, isApproved: Boolean, createdTimestamp: String, distance: Double,
+        type: MarkerType, hasSubmitter: Boolean, submittedByDisplayName: String?, photos: List<MarkerPhotoDto>,
+    ) : this(
+        id, name, description, latitude, longitude, imageFileName, isApproved, createdTimestamp,
+        distance, type, hasSubmitter, submittedByDisplayName, photos, moderationStatus = null,
+    )
+
+    val effectiveModerationStatus: String
+        get() = moderationStatus ?: if (isApproved) "Approved" else "Pending"
+
+    val isRejected: Boolean
+        get() = effectiveModerationStatus.equals("Rejected", ignoreCase = true)
+
+    // The server retains historical feedback after resubmission.
+    val activeRejectionReason: String?
+        get() = rejectionReason.takeIf { isRejected }
+
+    val isPendingReview: Boolean
+        get() = effectiveModerationStatus.equals("Pending", ignoreCase = true)
+
     fun displayPhotoUrls(photosBaseUrl: String): List<String> {
         val base = photosBaseUrl.trimEnd('/')
         if (photos.isNotEmpty()) {
