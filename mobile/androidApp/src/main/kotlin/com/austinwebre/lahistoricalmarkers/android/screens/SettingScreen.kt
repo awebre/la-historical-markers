@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Feedback
@@ -639,20 +640,26 @@ private fun SignedInAccountCard(
             SettingsRow(
                 text = if (isSigningOut) "Signing Out..." else "Sign Out",
                 icon = Icons.AutoMirrored.Filled.Logout,
-                badgeColor = palette.alert,
-                textColor = palette.alert,
+                badgeColor = palette.primary,
+                textColor = palette.textPrimary,
                 trailingIcon = null,
                 enabled = !isSigningOut,
                 onClick = onSignOut,
                 modifier = Modifier.testTag(TestIds.AUTH_SIGN_OUT_BUTTON),
             )
-            TextButton(
-                onClick = onDeleteAccount,
+
+            LahmDivider(modifier = Modifier.padding(start = 56.dp))
+
+            SettingsRow(
+                text = "Delete Account",
+                icon = Icons.Filled.DeleteOutline,
+                badgeColor = palette.alert,
+                textColor = palette.alert,
+                trailingIcon = null,
                 enabled = !isSigningOut && !isSavingDisplayName,
-                modifier = Modifier.padding(start = 44.dp).testTag(TestIds.SETTINGS_DELETE_ACCOUNT_BUTTON),
-            ) {
-                Text("Delete Account", color = palette.alert, fontSize = 14.sp)
-            }
+                onClick = onDeleteAccount,
+                modifier = Modifier.testTag(TestIds.SETTINGS_DELETE_ACCOUNT_BUTTON),
+            )
         }
     }
 }

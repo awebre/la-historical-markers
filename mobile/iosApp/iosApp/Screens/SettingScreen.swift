@@ -188,8 +188,8 @@ struct SettingScreen: View {
                     SettingsRow(
                         text: isSigningOut ? "Signing Out..." : "Sign Out",
                         systemImage: "rectangle.portrait.and.arrow.right",
-                        badgeColor: LahmColors.red500,
-                        textColor: LahmColors.red500,
+                        badgeColor: LahmColors.primary,
+                        textColor: LahmColors.textPrimary,
                         trailingIcon: nil,
                         disabled: isSigningOut,
                         testId: TestIds.shared.AUTH_SIGN_OUT_BUTTON
@@ -199,12 +199,17 @@ struct SettingScreen: View {
 
                     settingsDivider(leadingInset: 54)
 
-                    Button("Delete Account", role: .destructive) { showDeleteAccount = true }
-                        .font(.subheadline)
-                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                        .padding(.leading, 54)
-                        .disabled(isSigningOut)
-                        .accessibilityIdentifier(TestIds.shared.SETTINGS_DELETE_ACCOUNT_BUTTON)
+                    SettingsRow(
+                        text: "Delete Account",
+                        systemImage: "trash",
+                        badgeColor: LahmColors.red500,
+                        textColor: LahmColors.red500,
+                        trailingIcon: nil,
+                        disabled: isSigningOut,
+                        testId: TestIds.shared.SETTINGS_DELETE_ACCOUNT_BUTTON
+                    ) {
+                        showDeleteAccount = true
+                    }
                 }
                 .settingsCardStyle()
             } else {
