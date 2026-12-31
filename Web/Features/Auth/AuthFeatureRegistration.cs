@@ -57,6 +57,14 @@ public static class AuthFeatureRegistration
         {
             passkeySettings.AndroidPackageName = "com.austinwebre.lahistoricalmarkers.v2";
         }
+        var rawAndroidFingerprints = configuration[$"{nameof(PasskeySettings)}:{nameof(PasskeySettings.AndroidSha256Fingerprints)}"];
+        if (!string.IsNullOrWhiteSpace(rawAndroidFingerprints))
+        {
+            passkeySettings.AndroidSha256Fingerprints = (passkeySettings.AndroidSha256Fingerprints ?? [])
+                .Concat(rawAndroidFingerprints.Split([',', ';', '\n', '\r', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
 
         var authSettings = configuration.GetSection(nameof(AuthSettings)).Get<AuthSettings>() ?? new AuthSettings();
 
