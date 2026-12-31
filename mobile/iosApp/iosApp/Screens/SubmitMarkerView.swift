@@ -650,6 +650,8 @@ struct SubmitMarkerView: View {
     let manualPan: UUID
     @State private var retainedPhotos: [MarkerPhotoEntry] = []
     @State private var hasUserEdited = false
+    @FocusState private var coordinateFocused: Bool
+    @State private var coordinateBaseline: UserLocationDto?
     @State private var pendingCoordinate: UserLocationDto?
     var bottomClearance: CGFloat = 84
     var keyboardHeight: CGFloat = 0
@@ -754,33 +756,40 @@ struct SubmitMarkerView: View {
             .padding(.horizontal, 18)
             .padding(.bottom, 10)
             Rectangle().fill(LahmColors.separator).frame(height: 0.5)
-            if let marker = resubmittingMarker, step == .review {
-                VStack(alignment: .leading, spacing: 4) {
-                    BrassKicker(text: "Moderator Feedback")
-                    Text(marker.activeRejectionReason ?? "Review your marker before resubmitting.")
-                        .font(.subheadline).foregroundColor(LahmColors.textPrimary)
-                        .lineLimit(3)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12).background(LahmColors.accent.opacity(0.15))
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: step == .review ? 20 : 12) {
-                    if !error.isEmpty {
-                        LahmAlert(text: error) { error = "" }
-                        if step == .review && resubmittingMarker == nil {
-                            Button("Weak signal? Save as a draft and submit later.", action: saveCurrentDraft)
-                                .foregroundColor(LahmColors.primary)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: step == .review ? 20 : 12) {
+                        if let marker = resubmittingMarker {
+                            moderatorFeedback(marker)
                         }
+                        if !error.isEmpty {
+                            LahmAlert(text: error) { error = "" }
+                            if step == .review && resubmittingMarker == nil {
+                                Button("Weak signal? Save as a draft and submit later.", action: saveCurrentDraft)
+                                    .foregroundColor(LahmColors.primary)
+                            }
+                        }
+                        stepBody
                     }
-                    stepBody
+                    .font(.system(size: 14.5))
+                    .foregroundColor(LahmColors.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 14)
+                    .padding(.bottom, step == .location ? 32 : 12)
                 }
-                .font(.system(size: 14.5))
-                .foregroundColor(LahmColors.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 18)
-                .padding(.top, 14)
-                .padding(.bottom, 12)
+                .onChange(of: coordinateFocused) { _, focused in
+                    if !focused && coordinatesValid { coordinateBaseline = nil }
+                }
+                .task(id: CoordinateScrollState(focused: coordinateFocused, expanded: coordinatesExpanded,
+                                                valid: coordinatesValid, keyboardHeight: keyboardHeight)) {
+                    guard step == .location, coordinateFocused || !coordinatesValid else { return }
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo("coordinateEnd", anchor: .bottom)
+                    }
+                }
             }
             .id(step)
             .scrollDismissesKeyboard(.interactively)
@@ -798,6 +807,7 @@ struct SubmitMarkerView: View {
         }
         .disabled(isSavingDraft || isSubmitting || isCreatingAccount)
         .onChange(of: manualPan) { _, _ in
+            coordinateBaseline = nil
             hasUserEdited = true
             cancelLocationWork()
         }
@@ -907,6 +917,41 @@ struct SubmitMarkerView: View {
         }
     }
 
+    private struct CoordinateScrollState: Equatable {
+        let focused: Bool
+        let expanded: Bool
+        let valid: Bool
+        let keyboardHeight: CGFloat
+    }
+
+    private func moderatorFeedback(_ marker: MarkerDto) -> some View {
+        let note = Text(marker.activeRejectionReason ?? "Review your marker before resubmitting.")
+            .font(.subheadline).foregroundColor(LahmColors.textPrimary)
+            .fixedSize(horizontal: false, vertical: true)
+        return VStack(alignment: .leading, spacing: 4) {
+            if step == .location {
+                DisclosureGroup {
+                    note
+                } label: {
+                    BrassKicker(text: "Moderator Feedback")
+                }
+            } else {
+                BrassKicker(text: "Moderator Feedback")
+                note
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12).background(LahmColors.accent.opacity(0.15))
+    }
+
+    private var hasUnsavedChanges: Bool {
+        guard let marker = resubmittingMarker else { return hasUserEdited }
+        let original = marker.displayPhotoEntries(photosBaseUrl: appState.container.config.photosUrl)
+        return name != marker.name || descriptionText != marker.description_ || markerType != marker.type ||
+            location?.latitude != marker.latitude || location?.longitude != marker.longitude ||
+            !photoStore.photos.isEmpty || retainedPhotos.map(\.guid) != original.map(\.guid)
+    }
+
     @ViewBuilder
     private var stepBody: some View {
         switch step {
@@ -935,13 +980,22 @@ struct SubmitMarkerView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .accessibilityIdentifier(TestIds.shared.SUBMIT_COORDINATES_TOGGLE)
                 if !coordinatesExpanded && !coordinatesValid {
-                    Text("Enter valid coordinates to continue.").font(.caption).foregroundColor(LahmColors.alert)
+                    Text("Enter valid coordinates to continue.").font(.subheadline.bold()).foregroundColor(LahmColors.alert)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                if let location {
+                // Keep previews and rollbacks from replacing the text being edited.
+                if let input = coordinateBaseline ?? location {
                     CoordinateInputFields(
-                        latitude: location.latitude, longitude: location.longitude,
-                        onValidityChange: { coordinatesValid = $0 },
+                        latitude: input.latitude, longitude: input.longitude,
+                        onValidityChange: { valid in
+                            coordinatesValid = valid
+                            if !valid, let baseline = coordinateBaseline, location != baseline {
+                                location = baseline
+                                onFocusLocation(baseline, Locations.shared.MARKER_ZOOM_DELTA)
+                            }
+                        },
                         onUserEdit: {
+                            if coordinateBaseline == nil { coordinateBaseline = location }
                             hasUserEdited = true
                             cancelLocationWork()
                         }
@@ -950,12 +1004,14 @@ struct SubmitMarkerView: View {
                         pendingCoordinate = updated
                         scheduleCoordinateFocus(updated)
                     }
+                    .focused($coordinateFocused)
                     .frame(height: coordinatesExpanded ? nil : 0)
                     .clipped()
                     .accessibilityHidden(!coordinatesExpanded)
                     .allowsHitTesting(coordinatesExpanded)
                 }
             }
+            Color.clear.frame(height: 16).id("coordinateEnd")
         case .photos:
             Text("Photos help moderators verify the sign and can pre-fill the text for you.")
             card {
@@ -1385,7 +1441,7 @@ struct SubmitMarkerView: View {
                             (markerType, name, descriptionText, filledFromPhoto) = snapshot
                         }
                         transition(.review)
-                    } else if !hasUserEdited {
+                    } else if !hasUnsavedChanges {
                         onCancel()
                     } else {
                         showCancelConfirm = true
@@ -1460,6 +1516,7 @@ struct SubmitMarkerView: View {
     private func transition(_ target: SubmitStep, editing: Bool = false) {
         dismissActiveKeyboard()
         cancelLocationWork()
+        coordinateBaseline = nil
         coordinatesExpanded = false
         coordinatesValid = true
         error = ""
@@ -1490,6 +1547,7 @@ struct SubmitMarkerView: View {
             guard locationRequestToken == token else { return }
             awaitingPermission = false
             error = ""
+            coordinateBaseline = nil
             location = loc
             onFocusLocation(loc, Locations.shared.MARKER_ZOOM_DELTA)
         }
@@ -1497,7 +1555,7 @@ struct SubmitMarkerView: View {
 
     private var signedIn: Bool { appState.authSession.isSignedIn }
     private var pushPrefs: PushPreferencesRepository { appState.container.pushPreferencesRepository }
-    private let alertDescription = "Get a push alert when your marker is approved, merged, or removed."
+    private let alertDescription = "Get a push alert when your marker is approved, merged, rejected, or removed."
 
     private func notificationRow(_ icon: String, _ title: String, _ subtitle: String) -> some View {
         HStack(spacing: 12) {

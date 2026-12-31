@@ -97,6 +97,8 @@ public partial class ModerationService : BaseSqlService
             WHERE [Id] = @markerId",
             new { approved, markerId }, transaction);
 
+        if (approved)
+            await SubmissionOutcomeService.DismissRejectionsAsync(connection, transaction, markerId);
         transaction.Commit();
 
         SubmissionStatusUpdateQueueMessage? notification = null;
@@ -152,6 +154,8 @@ public partial class ModerationService : BaseSqlService
                     WHERE [Id] = @markerId",
                 new { approved, markerId, cancellationToken }, transaction);
 
+            if (approved)
+                await SubmissionOutcomeService.DismissRejectionsAsync(connection, transaction, markerId);
             await authService.RevokeOtpsForMarkerAsync(markerId, transaction);
             await transaction.CommitAsync(cancellationToken);
         }
@@ -342,12 +346,8 @@ public partial class ModerationService : BaseSqlService
                 }
             }
 
-            if (markerRow.ModerationStatus == "Rejected")
-            {
-                await connection.ExecuteAsync("DELETE FROM dbo.SubmissionOutcomes WHERE OriginalMarkerId = @markerId",
-                    new { markerId }, transaction);
-            }
-            else if (markerRow.SubmittedByUserId.HasValue)
+            await SubmissionOutcomeService.DismissRejectionsAsync(connection, transaction, markerId);
+            if (markerRow.ModerationStatus != "Rejected" && markerRow.SubmittedByUserId.HasValue)
             {
                 await SubmissionOutcomeService.RecordOutcomeInTransactionAsync(
                     connection,
@@ -993,6 +993,10 @@ public partial class ModerationService : BaseSqlService
                 "SELECT [SubmittedByUserId] FROM [dbo].[Marker] WHERE [Id] = @TargetId",
                 new { TargetId = cmd.TargetMarkerId, cancellationToken },
                 transaction);
+
+            await SubmissionOutcomeService.DismissRejectionsAsync(connection, transaction, cmd.SourceMarkerId);
+            if (cmd.IsApproved)
+                await SubmissionOutcomeService.DismissRejectionsAsync(connection, transaction, cmd.TargetMarkerId);
 
             await SubmissionOutcomeService.RepointMergedTargetInTransactionAsync(
                 connection,

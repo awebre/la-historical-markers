@@ -892,7 +892,7 @@ private struct SavedMarkerStatsView: View {
                                     }
                                     .buttonStyle(.plain)
 
-                                    if let authored, authored.isRejected {
+                                    if appState.authSession.isSignedIn, let authored, authored.isRejected {
                                         HStack(alignment: .center, spacing: 10) {
                                             if let note = authored.activeRejectionReason {
                                                 Text(note)

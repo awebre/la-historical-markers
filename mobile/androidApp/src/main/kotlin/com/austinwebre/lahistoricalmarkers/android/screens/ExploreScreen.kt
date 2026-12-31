@@ -277,7 +277,7 @@ fun ExploreScreen(
         val peek = maxOf(dockClearance.value + (if (isAddingMode) 144f else 76f), h * 0.22f).coerceAtMost((h - top - 78f).coerceAtLeast(160f))
         val mediumMax = (h - top - 64f).coerceAtLeast(peek)
         val medium = when {
-            isAddingMode && isCompactSubmit -> (h * 0.48f).coerceIn(peek, mediumMax)
+            isAddingMode && isCompactSubmit -> maxOf(h * 0.48f, dockClearance.value + 260f).coerceIn(peek, mediumMax)
             isAddingMode -> (h * 0.81f).coerceIn(peek, (h - top - 92f).coerceAtLeast(peek))
             isDetailMode -> (h * 0.67f).coerceIn(minOf(450f, mediumMax).coerceAtLeast(peek), mediumMax)
             else -> (h * 0.45f).coerceIn(minOf(330f, h * 0.50f).coerceAtLeast(peek), (h * 0.50f).coerceAtLeast(peek))
@@ -1051,7 +1051,7 @@ private fun ExploreBottomOverlay(
             (screenHeight * 0.80f).coerceIn(peekHeight, safeAvailableHeight)
         }
         isAdding && submitSheetCompact -> {
-            (screenHeight * 0.48f).coerceIn(peekHeight, mediumMax)
+            maxOf(screenHeight * 0.48f, effectiveDockClearance + 260.dp).coerceIn(peekHeight, mediumMax)
         }
         isAdding -> {
             val tallMax = (screenHeight - statusBarTop - 92.dp).coerceAtLeast(peekHeight)

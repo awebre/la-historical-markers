@@ -622,14 +622,15 @@ struct AdminScreen: View {
                                             showRejectSheet = true
                                         }
                                     }
-                                    if marker.isRejected || marker.isPendingReview {
+                                    let canDelete = !marker.isApproved || appState.authSession.isAdmin
+                                    if canDelete && (marker.isRejected || marker.isPendingReview) {
                                         Button("Delete Permanently", role: .destructive) { showDeleteConfirm = true }
                                             .font(.subheadline)
                                             .frame(minHeight: 44)
                                             .foregroundColor(LahmColors.alert)
                                             .disabled(isSubmitting || isDeleting || isUploadingAdminPhotos)
                                             .accessibilityIdentifier(TestIds.shared.MODERATION_DELETE_PERMANENTLY_BUTTON)
-                                    } else {
+                                    } else if canDelete {
                                         LahmButton(
                                             title: isDeleting ? "Deleting..." : "Delete Marker",
                                             color: LahmColors.alert,
@@ -849,7 +850,7 @@ struct AdminScreen: View {
             if destination.isModeratorSession {
                 loaded = try await appState.container.moderationApi.getMarkerById(markerId: destination.markerId)
             } else {
-                loaded = try await appState.container.api.getMarkerById(id: destination.markerId)
+                loaded = try await appState.container.api.getMarkerById(id: destination.markerId, otp: destination.otp)
             }
             marker = loaded
             name = loaded.name

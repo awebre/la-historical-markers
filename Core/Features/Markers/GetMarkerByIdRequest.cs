@@ -16,6 +16,9 @@ public class GetMarkerByIdRequest
     public System.Guid? ViewerId { get; set; }
 
     [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasValidOtp { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
     public bool IncludeSubmitterInfo { get; set; }
 }
 
@@ -72,8 +75,8 @@ public class GetMarkerByIdRequestHandler : IRequestHandler<GetMarkerByIdRequest,
                 ,[CreatedTimestamp]
                 ,[Type]
             FROM [Marker]
-            WHERE [Id] = @id AND ([IsApproved] = 1 OR [SubmittedByUserId] = @ViewerId)
-            ", new { id = request.Id, request.ViewerId }, transaction);
+            WHERE [Id] = @id AND ([IsApproved] = 1 OR [SubmittedByUserId] = @ViewerId OR @HasValidOtp = 1)
+            ", new { id = request.Id, request.ViewerId, request.HasValidOtp }, transaction);
         }
 
         if (marker is null)

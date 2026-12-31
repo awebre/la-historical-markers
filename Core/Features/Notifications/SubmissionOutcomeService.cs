@@ -43,6 +43,12 @@ public sealed class SubmissionOutcomeService : BaseSqlService
             : trimmed;
     }
 
+    internal static Task DismissRejectionsAsync(IDbConnection connection, IDbTransaction transaction, int markerId) =>
+        connection.ExecuteAsync("""
+            UPDATE dbo.SubmissionOutcomes SET DismissedAt = SYSUTCDATETIME()
+            WHERE OriginalMarkerId = @markerId AND Outcome = 'rejected' AND DismissedAt IS NULL
+            """, new { markerId }, transaction);
+
     public static async Task RecordOutcomeInTransactionAsync(
         IDbConnection connection,
         IDbTransaction transaction,

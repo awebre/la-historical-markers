@@ -9,7 +9,7 @@ final class LocationManager: NSObject, ObservableObject {
 
     private let manager = CLLocationManager()
     private var freshTimeout: Task<Void, Never>?
-    private var freshSince: Date?
+    @Published private(set) var freshSince: Date?
     private var isWatching = false
     private var oneShotCallbacks: [(UserLocationDto) -> Void] = []
 
@@ -64,7 +64,7 @@ final class LocationManager: NSObject, ObservableObject {
         manager.distanceFilter = kCLDistanceFilterNone
         manager.startUpdatingLocation()
         freshTimeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let self else { return }
             if let fix = manager.location {
                 currentLocation = UserLocationDto(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude)

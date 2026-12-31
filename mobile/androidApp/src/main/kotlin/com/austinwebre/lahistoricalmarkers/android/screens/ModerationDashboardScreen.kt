@@ -500,7 +500,6 @@ private fun PendingMarkersTab(
     }
 
     fun rejectPendingMarker(marker: MarkerDto, reason: String? = null) {
-        val originalIndex = markers.indexOfFirst { it.id == marker.id }
         markers = markers.filterNot { it.id == marker.id }
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         scope.launch {
@@ -510,13 +509,9 @@ private fun PendingMarkersTab(
                     onToast("Rejected \"$label\".")
                 }
                 .onFailure { t ->
-                    if (markers.none { it.id == marker.id }) {
-                        val updated = markers.toMutableList()
-                        val insertAt = (if (originalIndex >= 0) originalIndex else updated.size).coerceIn(0, updated.size)
-                        updated.add(insertAt, marker)
-                        markers = updated
-                    }
-                    onToast(t.message?.takeIf { it.isNotBlank() } ?: "Failed to reject marker.")
+                    if (t is CancellationException) throw t
+                    onRequestRefresh()
+                    onToast(t.message?.trim()?.takeIf { it.isNotBlank() } ?: "Failed to reject marker.")
                 }
         }
     }
@@ -2307,6 +2302,7 @@ private fun DuplicatesTab(
 ) {
     val palette = lahmPalette
     val scope = rememberCoroutineScope()
+    val authState by container.authSession.state.collectAsState()
     var showDismissed by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -2542,7 +2538,9 @@ private fun DuplicatesTab(
                                 marker = pair.first,
                                 photosBaseUrl = container.config.photosUrl,
                                 onReview = { onEditMarker(pair.first.id) },
-                                onDelete = { markerToDelete = pair.first },
+                                onDelete = if (!pair.first.isApproved || authState.user?.isAdmin == true) {
+                                    { markerToDelete = pair.first }
+                                } else null,
                             )
 
                             LahmDivider()
@@ -2551,7 +2549,9 @@ private fun DuplicatesTab(
                                 marker = pair.second,
                                 photosBaseUrl = container.config.photosUrl,
                                 onReview = { onEditMarker(pair.second.id) },
-                                onDelete = { markerToDelete = pair.second },
+                                onDelete = if (!pair.second.isApproved || authState.user?.isAdmin == true) {
+                                    { markerToDelete = pair.second }
+                                } else null,
                             )
 
                             LahmDivider()
@@ -2692,7 +2692,7 @@ private fun DuplicatesTab(
     }
 
     markerToDelete?.let { target ->
-        if (target.hasSubmitter) {
+        if (target.hasSubmitter && !target.isRejected) {
             DeleteMarkerReasonDialog(
                 markerId = target.id,
                 markerName = target.name.ifBlank { "Marker #${target.id}" },
@@ -2740,7 +2740,7 @@ private fun DuplicateMarkerRow(
     marker: MarkerDto,
     photosBaseUrl: String,
     onReview: () -> Unit,
-    onDelete: () -> Unit,
+    onDelete: (() -> Unit)?,
 ) {
     val palette = lahmPalette
     val photoUrls = marker.displayPhotoUrls(photosBaseUrl)
@@ -2832,7 +2832,7 @@ private fun DuplicateMarkerRow(
                 }
             }
 
-            Surface(
+            if (onDelete != null) Surface(
                 onClick = onDelete,
                 shape = RoundedCornerShape(999.dp),
                 color = palette.alert.copy(alpha = 0.14f),

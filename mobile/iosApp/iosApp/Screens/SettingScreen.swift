@@ -274,7 +274,7 @@ struct SettingScreen: View {
                         Text("Submission Updates")
                             .font(.system(size: 15.5, weight: .medium))
                             .foregroundColor(LahmColors.textPrimary)
-                        Text("Approved, merged, or removed")
+                        Text("Approved, merged, rejected, or removed")
                             .font(.system(size: 12.5))
                             .foregroundColor(LahmColors.textSecondary)
                     }

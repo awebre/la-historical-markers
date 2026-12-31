@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, test } from '@e2e-dev/mobile';
 import { expect } from 'e2e';
-import { ensureApiHealthy, getMarkerById, resetLocalDatabase } from '../src/apiHelper';
+import { ensureApiHealthy, getMarkerById, getMarkerStatus, resetLocalDatabase } from '../src/apiHelper';
 import {
   SEEDED_MARKERS,
   dismissKeyboardIfVisible,
@@ -74,22 +74,20 @@ describe('Settings, Feedback & Admin Deep Link', () => {
     });
   });
 
-  test('Admin deep link with invalid OTP displays 401 unauthorized alert', async ({
+  test('Admin deep link enforces OTP on load and opens pending marker with valid OTP', async ({
     app,
     device,
     screen,
   }) => {
-    await test.step('Verify seeded pending marker #5 exists on Aspire backend', async () => {
-      const pending = await getMarkerById(SEEDED_MARKERS.pendingTestMarker.id);
+    await test.step('Verify pending marker #5 requires valid OTP on Aspire backend', async () => {
+      expect(await getMarkerStatus(SEEDED_MARKERS.pendingTestMarker.id)).toBe(404);
+      const pending = await getMarkerById(SEEDED_MARKERS.pendingTestMarker.id, 'local-test-otp');
       expect(pending.name).toBe(SEEDED_MARKERS.pendingTestMarker.name);
       expect(pending.isApproved).toBe(false);
     });
 
-    await test.step('Open deep link lahm://admin/marker/5?otp=invalid-otp', async () => {
-      await setupDeviceInBatonRouge({ device, app, screen, clearState: false });
-      await device.openLink('lahm://admin/marker/5?otp=invalid-otp');
-
-      // iOS Simulator shows a system "Open in LAHM?" confirmation alert for custom URL schemes.
+    async function openAdminLink(url: string) {
+      await device.openLink(url);
       if (device.unstable_raw.platform === 'ios') {
         try {
           await device.alert('accept');
@@ -97,6 +95,28 @@ describe('Settings, Feedback & Admin Deep Link', () => {
           // Alert not shown (already trusted).
         }
       }
+    }
+
+    await test.step('Invalid OTP deep link does not load pending marker details', async () => {
+      await setupDeviceInBatonRouge({ device, app, screen, clearState: false });
+      await openAdminLink('lahm://admin/marker/5?otp=invalid-otp');
+
+      await expect(
+        screen.getByText(/Unable to load marker|Failed to load marker/i).first(),
+      ).toBeVisible({ timeout: 15_000 });
+      await expect(screen.getByTestId(TestIds.ADMIN_SUBMIT_BUTTON)).toBeDisabled();
+      await expect(screen.getByTestId(TestIds.MARKER_NAME_INPUT)).toBeHidden();
+      const back = device.unstable_raw.platform === 'ios'
+        ? screen.getByText('Back').first()
+        : screen.getByLabel('Back').first();
+      await back.tap();
+      if (device.unstable_raw.platform === 'ios') {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      }
+    });
+
+    await test.step('Valid OTP deep link loads pending marker #5 while signed out', async () => {
+      await openAdminLink('lahm://admin/marker/5?otp=local-test-otp');
 
       await expect(screen.getByTestId(TestIds.ADMIN_SUBMIT_BUTTON)).toBeVisible({
         timeout: 15_000,
@@ -107,24 +127,6 @@ describe('Settings, Feedback & Admin Deep Link', () => {
         SEEDED_MARKERS.pendingTestMarker.name,
         { timeout: 15_000 },
       );
-    });
-
-    await test.step('Submit with invalid OTP and verify 401 unauthorized alert', async () => {
-      await screen.getByTestId(TestIds.ADMIN_SUBMIT_BUTTON).tap();
-
-      await screen.scrollTo('top');
-      const errorAlert = screen.getByTestId(TestIds.ADMIN_ERROR_ALERT);
-      await expect(errorAlert).toBeVisible({
-        timeout: 15_000,
-      });
-      await expect(
-        screen
-          .getByText(
-            'The supplied OTP was invalid. You are not authorized to make changes.',
-            { exact: false },
-          )
-          .first(),
-      ).toBeVisible({ timeout: 10_000 });
     });
   });
 });

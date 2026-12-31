@@ -103,7 +103,12 @@ describe('Marker rejection and resubmission', () => {
       const details = byId(TestIds.SUBMIT_REVIEW_EDIT_DETAILS);
       if (!(await details.isVisible())) await screen.scrollTo('bottom');
       await details.tap();
-      await byId(TestIds.MARKER_NAME_INPUT).fill(revised);
+      const nameInput = byId(TestIds.MARKER_NAME_INPUT);
+      await expect(nameInput).toBeVisible(wait);
+      await settleDismissal();
+      await nameInput.tap();
+      await settleDismissal();
+      await nameInput.fill(revised);
       await dismissKeyboardIfVisible(device);
       await screen.getByText('Done').first().tap();
       const submit = byId(TestIds.SUBMIT_RESUBMIT_BUTTON);

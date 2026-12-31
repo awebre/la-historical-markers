@@ -717,7 +717,7 @@ private fun NotificationsCard(
                             color = palette.textPrimary,
                         )
                         Text(
-                            text = "Approved, merged, or removed",
+                            text = "Approved, merged, rejected, or removed",
                             fontSize = 12.sp,
                             color = palette.textSecondary,
                         )

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Dapper;
+using LaHistoricalMarkers.Core.Features.Notifications;
 using LaHistoricalMarkers.Core.Data;
 using LaHistoricalMarkers.Core.Features.Authentication;
 using LaHistoricalMarkers.Core.Features.FileStorage;
@@ -212,6 +213,8 @@ public class MarkersService : BaseSqlService
                 type = markerDto.Type.ToString(),
                 isApproved = markerDto.IsApproved
             }, transaction);
+        if (markerDto.IsApproved)
+            await SubmissionOutcomeService.DismissRejectionsAsync(connection, transaction, markerDto.Id);
         transaction.Commit();
 
         LaHistoricalMarkers.Core.Features.Notifications.SubmissionStatusUpdateQueueMessage? notification = null;
@@ -467,6 +470,8 @@ public class MarkersService : BaseSqlService
 
                 if (affected > 0)
                 {
+                    if (markerDto.IsApproved)
+                        await SubmissionOutcomeService.DismissRejectionsAsync(connection, transaction, markerDto.Id);
                     await authService.RevokeOtpsForMarkerAsync(markerDto.Id, transaction);
                 }
 

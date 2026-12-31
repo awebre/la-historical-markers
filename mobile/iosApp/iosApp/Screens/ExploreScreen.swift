@@ -900,7 +900,7 @@ struct ExploreScreen: View {
         let mediumHeight: CGFloat = {
             if isAddingMode {
                 if isCompactSubmit {
-                    return fullHeight * 0.48
+                    return max(fullHeight * 0.48, dockClearance + 318)
                 }
                 return min(screenHeight * 0.80, screenHeight - mapSafeTop - 92)
             }
@@ -973,6 +973,7 @@ struct ExploreScreen: View {
 // MARK: - Isolated Draggable Bottom Overlay (120Hz Smooth Sheet + Floating Search & Filter)
 
 private struct ExploreBottomOverlay<Content: View>: View {
+    @EnvironmentObject private var locationManager: LocationManager
     @Binding var sheetDetent: SheetDetent
     @Binding var filters: [MarkerFilterOption]
     @Binding var showFilterPopover: Bool
@@ -1078,8 +1079,9 @@ private struct ExploreBottomOverlay<Content: View>: View {
                         if keyboardHeight > 0 {
                             return min(screenHeight * 0.78, max(fullHeight * 0.48, keyboardHeight + 280))
                         }
-                        return fullHeight * 0.48
+                        return max(fullHeight * 0.48, dockClearance + 318)
                     }
+                    if keyboardHeight > 0 { return fullHeight - 8 }
                     return min(screenHeight * 0.80, screenHeight - safeTop - 92)
                 }
                 return max(keyboardFloor, fullHeight * (isDetailOrSubmit ? 0.64 : 0.46))
@@ -1198,7 +1200,15 @@ private struct ExploreBottomOverlay<Content: View>: View {
 
                     if isAdding && submitSheetCompact {
                         Button(action: requestLocation) {
-                            Label("Use my location", systemImage: "location.fill")
+                            Label {
+                                Text("Use my location")
+                            } icon: {
+                                if locationManager.freshSince != nil {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "location.fill")
+                                }
+                            }
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundColor(LahmColors.primary)
                                 .padding(.horizontal, 14)

@@ -26,7 +26,12 @@ public sealed class RejectMarkerEndpoint(ModerationService moderation, Submissio
 
         var (marker, error, notification) = await moderation.RejectAsync(req.Id, actor, req.ModeratorNote, ct);
         if (error == TransitionError.Missing) { await Send.NotFoundAsync(ct); return; }
-        if (error == TransitionError.Conflict) { await Send.ErrorsAsync(409, ct); return; }
+        if (error == TransitionError.Conflict)
+        {
+            AddError("This marker has already been reviewed and cannot be rejected.");
+            await Send.ErrorsAsync(409, ct);
+            return;
+        }
         if (notification is not null) await outcomes.EnqueueSubmissionUpdateBestEffortAsync(notification);
         await Send.OkAsync(marker!, ct);
     }
@@ -82,7 +87,10 @@ public sealed class ResubmitMarkerEndpoint(ModerationService moderation, ImageSt
         {
             case TransitionError.Missing: await Send.NotFoundAsync(ct); return;
             case TransitionError.Forbidden: await Send.ForbiddenAsync(ct); return;
-            case TransitionError.Conflict: await Send.ErrorsAsync(409, ct); return;
+            case TransitionError.Conflict:
+                AddError("Only rejected markers can be resubmitted.");
+                await Send.ErrorsAsync(409, ct);
+                return;
             case TransitionError.InvalidPhoto: ThrowError("Provide up to ten distinct, available photo GUIDs."); return;
         }
         await queue.SendMessage(new PendingSubmissionDto

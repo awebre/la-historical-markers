@@ -35,6 +35,120 @@ public sealed class MarkerRejectionTests(AspireTestFixture fixture)
         Send(HttpMethod.Post, $"moderation/markers/{id}/reject", mod, new { moderatorNote = "  Check date  " }, status);
 
     [Fact]
+    public async Task GetMarkerByIdRequiresMatchingOtpAndLeavesItUsableForEdit()
+    {
+        var owner = await UserAsync();
+        var id = await Submit(owner, "OTP test");
+        var other = await Submit(owner, "Other marker");
+        var otp = Guid.NewGuid().ToString("N");
+        await using var db = new SqlConnection(fixture.SqlConnectionString);
+        await db.OpenAsync();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            INSERT dbo.OneTimePassword ([Value]) VALUES (@otp);
+            INSERT dbo.MarkerAccess (MarkerId, OtpId) VALUES (@id, SCOPE_IDENTITY());
+            """;
+        cmd.Parameters.AddWithValue("@otp", otp);
+        cmd.Parameters.AddWithValue("@id", id);
+        await cmd.ExecuteNonQueryAsync();
+
+        var path = $"/api/markers/{id}";
+        var link = $"{path}?otp={otp}";
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.ApiClient.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.ApiClient.GetAsync($"{path}?otp=wrong")).StatusCode);
+        var wrongMarker = $"/api/markers/{other}?otp={otp}";
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.ApiClient.GetAsync(wrongMarker)).StatusCode);
+        await Reject(other, await UserAsync("Moderator"));
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.ApiClient.GetAsync(wrongMarker)).StatusCode);
+        Assert.Equal(id, (await fixture.ApiClient.GetFromJsonAsync<JsonElement>(link)).GetProperty("id").GetInt32());
+        using var edit = await fixture.ApiClient.PutAsJsonAsync(link, new
+        {
+            name = "Edited", description = "Updated", latitude = 30, longitude = -91, type = 0, isApproved = true
+        });
+        Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
+    }
+
+    private async Task AssertRejectionDismissed(int id, string owner)
+    {
+        var submissions = await Send(HttpMethod.Get, "auth/submissions", owner);
+        Assert.DoesNotContain(submissions.GetProperty("outcomes").EnumerateArray(),
+            row => row.GetProperty("outcome").GetString() == "rejected");
+        await using var db = new SqlConnection(fixture.SqlConnectionString);
+        await db.OpenAsync();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT COUNT(*) FROM dbo.SubmissionOutcomes
+            WHERE OriginalMarkerId = @id AND Outcome = 'rejected' AND DismissedAt IS NOT NULL
+            """;
+        cmd.Parameters.AddWithValue("@id", id);
+        Assert.Equal(1, (int)(await cmd.ExecuteScalarAsync())!);
+    }
+
+    [Fact]
+    public async Task DirectApprovalDismissesRejection()
+    {
+        var owner = await UserAsync();
+        var mod = await UserAsync("Moderator");
+        var id = await Submit(owner, "Direct approval");
+        await Reject(id, mod);
+        using var request = fixture.AuthedRequest(HttpMethod.Get, $"/api/markers/{id}/approval/true", mod);
+        using var response = await fixture.ApiClient.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        await AssertRejectionDismissed(id, owner);
+    }
+
+    [Fact]
+    public async Task PermanentDeletionDismissesRejection()
+    {
+        var owner = await UserAsync();
+        var mod = await UserAsync("Moderator");
+        var id = await Submit(owner, "Permanent deletion");
+        await Reject(id, mod);
+        await Send(HttpMethod.Delete, $"moderation/markers/{id}", mod, status: HttpStatusCode.NoContent);
+        await AssertRejectionDismissed(id, owner);
+    }
+
+    [Fact]
+    public async Task MergeDismissesRejection()
+    {
+        var owner = await UserAsync();
+        var mod = await UserAsync("Moderator");
+        var id = await Submit(owner, "Merge source");
+        var target = await Submit(await UserAsync(), "Merge target");
+        await Reject(id, mod);
+        await Send(HttpMethod.Post, $"moderation/markers/{target}/merge", mod, new
+        {
+            sourceMarkerId = id, name = "Merged", description = "Combined", latitude = 30,
+            longitude = -91, type = 0, isApproved = true, keepPhotoGuids = Array.Empty<string>()
+        });
+        await AssertRejectionDismissed(id, owner);
+        var submissions = await Send(HttpMethod.Get, "auth/submissions", owner);
+        Assert.Equal("merged", submissions.GetProperty("outcomes")[0].GetProperty("outcome").GetString());
+    }
+
+    [Fact]
+    public async Task ConcurrentResubmitsReturnOneSuccessAndOneConflict()
+    {
+        var owner = await UserAsync();
+        var id = await Submit(owner, "Concurrent edit");
+        await Reject(id, await UserAsync("Moderator"));
+        async Task<HttpStatusCode> Resubmit()
+        {
+            using var request = fixture.AuthedRequest(HttpMethod.Put, $"/api/auth/submissions/{id}", owner, new
+            {
+                name = "Edited", description = "Updated", latitude = 30, longitude = -91,
+                type = 0, photoGuids = Array.Empty<string>()
+            });
+            using var response = await fixture.ApiClient.SendAsync(request);
+            if (response.StatusCode == HttpStatusCode.Conflict)
+                Assert.Contains("Only rejected markers can be resubmitted.", await response.Content.ReadAsStringAsync());
+            return response.StatusCode;
+        }
+        var results = await Task.WhenAll(Resubmit(), Resubmit());
+        Assert.Equal(new[] { HttpStatusCode.OK, HttpStatusCode.Conflict }, results.Order());
+    }
+
+    [Fact]
     public async Task MigrationEnforcesApprovalConsistency()
     {
         await using var db = new SqlConnection(fixture.SqlConnectionString);

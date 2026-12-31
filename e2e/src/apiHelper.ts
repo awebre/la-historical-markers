@@ -201,8 +201,9 @@ export async function getMarkerStatus(id: number): Promise<number> {
   return res.status;
 }
 
-export async function getMarkerById(id: number): Promise<MarkerDto> {
-  const res = await fetch(`${API_BASE}/api/markers/${id}`);
+export async function getMarkerById(id: number, otp?: string): Promise<MarkerDto> {
+  const qs = otp ? `?otp=${encodeURIComponent(otp)}` : '';
+  const res = await fetch(`${API_BASE}/api/markers/${id}${qs}`);
   if (!res.ok) {
     throw new Error(`GET /api/markers/${id} failed with HTTP ${res.status}`);
   }

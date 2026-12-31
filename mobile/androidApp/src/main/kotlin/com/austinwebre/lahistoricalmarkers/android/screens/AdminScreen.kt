@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -74,6 +75,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -127,6 +129,7 @@ import com.austinwebre.lahistoricalmarkers.domain.DuplicateConfidence
 import com.austinwebre.lahistoricalmarkers.domain.DuplicateDetector
 import com.austinwebre.lahistoricalmarkers.domain.Locations
 import com.austinwebre.lahistoricalmarkers.domain.TestIds
+import com.austinwebre.lahistoricalmarkers.network.ApiException
 import com.austinwebre.lahistoricalmarkers.model.EditMarkerOutcome
 import com.austinwebre.lahistoricalmarkers.model.EditMarkerRequestDto
 import com.austinwebre.lahistoricalmarkers.model.PriorRejectionMatchDto
@@ -168,6 +171,8 @@ fun AdminScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isModeratorMode = otp == null
+    val authState by container.authSession.state.collectAsState()
+    val isAdmin = authState.user?.isAdmin == true
     val supportsSatelliteToggle = remember(context) { hasGoogleMapsApiKey(context) }
     var isLoading by remember { mutableStateOf(true) }
     var hasLoadError by remember { mutableStateOf(false) }
@@ -374,7 +379,7 @@ fun AdminScreen(
             if (isModeratorMode) {
                 container.moderationApi.getMarkerById(markerId)
             } else {
-                container.api.getMarkerById(markerId)
+                container.api.getMarkerById(markerId, otp)
             }
         }
             .onSuccess { fetched ->
@@ -560,8 +565,14 @@ fun AdminScreen(
             result
                 .onSuccess { onNavigateBack() }
                 .onFailure {
-                    error = it.message?.takeIf { msg -> msg.isNotBlank() }
+                    val message = it.message?.trim()?.takeIf { msg -> msg.isNotBlank() }
                         ?: "Couldn’t update marker. Please try again."
+                    if (reject && it is ApiException && it.statusCode == 409) {
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                        onNavigateBack()
+                    } else {
+                        error = message
+                    }
                 }
         }
     }
@@ -624,7 +635,7 @@ fun AdminScreen(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                         )
                     }
-                    if (isModeratorMode && markerDto?.isApproved == true && markerDto?.isRejected == false) {
+                    if (isModeratorMode && isAdmin && markerDto?.isApproved == true && markerDto?.isRejected == false) {
                         IconButton(
                             onClick = { showDeleteConfirm = true },
                             enabled = !submitting && !deleting,
@@ -1483,7 +1494,7 @@ fun AdminScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
 
-                        if (isModeratorMode) {
+                        if (isModeratorMode && (!current.isApproved || isAdmin)) {
                             Spacer(modifier = Modifier.height(16.dp))
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1556,7 +1567,7 @@ fun AdminScreen(
             }
             if ((showDeleteConfirm || showRejectConfirm) && markerDto != null) {
                 val target = markerDto!!
-                if (showRejectConfirm || target.hasSubmitter) {
+                if (showRejectConfirm || (target.hasSubmitter && !target.isRejected)) {
                     DeleteMarkerReasonDialog(
                         rejecting = showRejectConfirm,
                         markerId = target.id,

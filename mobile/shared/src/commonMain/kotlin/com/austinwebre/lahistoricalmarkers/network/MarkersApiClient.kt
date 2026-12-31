@@ -120,8 +120,15 @@ class MarkersApiClient(
     }
 
     @Throws(Throwable::class)
-    suspend fun getMarkerById(id: Int): MarkerDto = executeGetWithRetry {
-        val response = client.get("$apiBaseUrl/markers/$id")
+    suspend fun getMarkerById(id: Int): MarkerDto = getMarkerById(id, null)
+
+    @Throws(Throwable::class)
+    suspend fun getMarkerById(id: Int, otp: String?): MarkerDto = executeGetWithRetry {
+        val response = client.get("$apiBaseUrl/markers/$id") {
+            if (!otp.isNullOrBlank()) {
+                parameter("otp", otp)
+            }
+        }
         if (!response.status.isSuccess()) {
             throw ApiException(response.status.value, "Failed to fetch marker $id")
         }

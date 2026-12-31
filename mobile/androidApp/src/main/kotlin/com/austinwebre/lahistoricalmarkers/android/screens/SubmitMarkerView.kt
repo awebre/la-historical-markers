@@ -294,6 +294,14 @@ fun SubmitMarkerView(
     var latitude by remember(panSequence) { mutableStateOf(location?.latitude?.let(CoordinateUtils::format).orEmpty()) }
     var longitude by remember(panSequence) { mutableStateOf(location?.longitude?.let(CoordinateUtils::format).orEmpty()) }
     var typed by remember(panSequence) { mutableStateOf(false) }
+    // Debounced map previews must never become the rollback point for the same edit.
+    var beforeTyping by remember(panSequence) { mutableStateOf(location) }
+    fun beginCoordinateEdit() {
+        locationRequestSeq++
+        hasUserEdited = true
+        if (!typed) beforeTyping = location
+        typed = true
+    }
     val parsedLat = CoordinateUtils.parseLatitude(latitude)
     val parsedLng = CoordinateUtils.parseLongitude(longitude)
     // Keep incomplete keystrokes out of the map and persisted draft.
@@ -305,10 +313,11 @@ fun SubmitMarkerView(
     val coordinatesValid = !typed || candidate != null
     val focusLocation by androidx.compose.runtime.rememberUpdatedState(onLocationChange)
     LaunchedEffect(typed, latitude, longitude, step) {
-        if (typed && candidate != null && step == SubmitStep.LOCATION && candidate != location) {
-            kotlinx.coroutines.delay(400)
-            focusLocation(candidate, true, Locations.MARKER_ZOOM_DELTA)
-        }
+        if (!typed || step != SubmitStep.LOCATION) return@LaunchedEffect
+        val target = candidate ?: beforeTyping
+        if (target == location) return@LaunchedEffect
+        if (candidate != null) kotlinx.coroutines.delay(400)
+        focusLocation(target, true, Locations.MARKER_ZOOM_DELTA)
     }
     val pushPrefs = container.pushPreferencesRepository
     val authState by container.authSession.state.collectAsState()
@@ -331,6 +340,7 @@ fun SubmitMarkerView(
         step = next
         val compact = next == SubmitStep.LOCATION
         val pin = if (compact) target ?: initialUserLocation ?: Locations.center else target
+        beforeTyping = pin
         latitude = pin?.latitude?.let(CoordinateUtils::format).orEmpty()
         longitude = pin?.longitude?.let(CoordinateUtils::format).orEmpty()
         if (pin != location) onLocationChange(pin, false, null)
@@ -367,6 +377,7 @@ fun SubmitMarkerView(
         fetchCurrentLocation(context, forceFresh = explicit) { fix ->
             if (seq == locationRequestSeq && step == SubmitStep.LOCATION && currentLocation == original) {
                 typed = false
+                beforeTyping = fix
                 latitude = CoordinateUtils.format(fix.latitude)
                 longitude = CoordinateUtils.format(fix.longitude)
                 onLocationChange(fix, true, Locations.MARKER_ZOOM_DELTA)
@@ -617,7 +628,7 @@ fun SubmitMarkerView(
     val canSubmit = location != null && name.isNotBlank() && description.isNotBlank() && !busy && !uploading && !failed
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val bottom = if (keyboardOpen) 12.dp else dockClearanceBottom
-    val updates = "Get a push alert when your marker is approved, rejected, merged, or removed."
+    val updates = "Get a push alert when your marker is approved, merged, rejected, or removed."
     val scroll = androidx.compose.runtime.key(step) { rememberScrollState() }
     LaunchedEffect(keyboardOpen) {
         if (!keyboardOpen && step == SubmitStep.DETAILS) scroll.scrollTo(0)
@@ -625,18 +636,18 @@ fun SubmitMarkerView(
     LaunchedEffect(error) { if (error.isNotEmpty()) scroll.scrollTo(0) }
 
     Column(modifier.fillMaxSize()) {
-        if (resubmittingMarker != null) {
-            Column(Modifier.fillMaxWidth().background(palette.tonalButtonBg)
-                .heightIn(max = 112.dp).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp)) {
-                EditorialKicker("Moderator Feedback")
-                Note(resubmittingMarker.activeRejectionReason ?: "Review the marker details before resubmitting.")
-            }
-        }
         Column(
             Modifier.weight(1f).verticalScroll(scroll)
                 .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (resubmittingMarker != null) {
+                Column(Modifier.fillMaxWidth().background(palette.tonalButtonBg)
+                    .padding(horizontal = 18.dp, vertical = 8.dp)) {
+                    EditorialKicker("Moderator Feedback")
+                    Note(resubmittingMarker.activeRejectionReason ?: "Review the marker details before resubmitting.")
+                }
+            }
             Row(Modifier.fillMaxWidth().then(headerDragModifier), verticalAlignment = Alignment.CenterVertically) {
                 if (step == SubmitStep.NOTIFICATIONS) {
                     DetachedFloatingOrb(Icons.AutoMirrored.Rounded.ArrowBack, "Back", palette.primary, ::back,
@@ -696,15 +707,11 @@ fun SubmitMarkerView(
                         if (expanded) {
                             LahmDivider()
                             FormGroup("Latitude", latitude, {
-                                locationRequestSeq++
-                                hasUserEdited = true
-                                typed = true
+                                beginCoordinateEdit()
                                 latitude = it
                             }, inputTestTag = TestIds.MANUAL_LAT_INPUT, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                             FormGroup("Longitude", longitude, {
-                                locationRequestSeq++
-                                hasUserEdited = true
-                                typed = true
+                                beginCoordinateEdit()
                                 longitude = it
                             }, inputTestTag = TestIds.MANUAL_LNG_INPUT, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                         }

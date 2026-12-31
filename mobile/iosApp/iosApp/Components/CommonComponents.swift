@@ -758,7 +758,9 @@ struct CoordinateInputFields: View {
         if let parsedLat, let parsedLng {
             lastEmittedLat = parsedLat
             lastEmittedLng = parsedLng
-            if abs(parsedLat - latitude) > 1e-7 || abs(parsedLng - longitude) > 1e-7 {
+            // A caller that cancels pending work on each keystroke needs every valid edit,
+            // including a return to the original coordinate after previewing another.
+            if onUserEdit != nil || abs(parsedLat - latitude) > 1e-7 || abs(parsedLng - longitude) > 1e-7 {
                 onCoordinateChange(parsedLat, parsedLng)
             }
         }
