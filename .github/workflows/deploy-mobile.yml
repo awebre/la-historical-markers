@@ -154,7 +154,7 @@ jobs:
             chmod 600 mobile/iosApp/iosApp/GoogleService-Info.plist
           fi
 
-      - name: Archive Release iOS App (Ad-hoc, No Dev Cert Minting)
+      - name: Archive Release iOS App (Unsigned + Entitlements, No Dev Cert Minting)
         working-directory: mobile/iosApp
         run: |
           xcodebuild archive \
@@ -164,14 +164,20 @@ jobs:
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -archivePath "$RUNNER_TEMP/LAHistoricalMarkers.xcarchive" \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            PROVISIONING_PROFILE_SPECIFIER="" \
+            CODE_SIGN_IDENTITY="" \
             MARKETING_VERSION="${{ needs.validate.outputs.version-name }}" \
             CURRENT_PROJECT_VERSION="${{ needs.validate.outputs.build-number }}"
+          APP_PATH="$RUNNER_TEMP/LAHistoricalMarkers.xcarchive/Products/Applications/LAHistoricalMarkers.app"
+          if [ -d "$APP_PATH/Frameworks" ]; then
+            find "$APP_PATH/Frameworks" -maxdepth 1 \( -name "*.framework" -o -name "*.dylib" \) -print0 | while IFS= read -r -d '' fw; do
+              codesign --force --sign - --timestamp=none "$fw"
+            done
+          fi
+          codesign --force --sign - --entitlements iosApp/LAHistoricalMarkers.entitlements --timestamp=none "$APP_PATH"
           echo "=== Embedded archive entitlements ==="
-          codesign -d --entitlements :- "$RUNNER_TEMP/LAHistoricalMarkers.xcarchive/Products/Applications/LAHistoricalMarkers.app"
+          codesign -d --entitlements :- "$APP_PATH"
 
       - name: Cloud-Sign & Upload to App Store Connect (TestFlight)
         working-directory: mobile/iosApp
