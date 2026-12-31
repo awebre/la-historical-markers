@@ -285,7 +285,7 @@ jobs:
           packageName: com.austinwebre.lahistoricalmarkers.v2
           releaseFiles: mobile/androidApp/build/outputs/bundle/release/androidApp-release.aab
           mappingFile: mobile/androidApp/build/outputs/mapping/release/mapping.txt
-          track: ${{ inputs.android_track || 'internal' }}
+          tracks: ${{ inputs.android_track || 'internal' }}
           status: completed
           inAppUpdatePriority: 2
 
