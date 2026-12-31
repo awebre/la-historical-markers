@@ -38,6 +38,7 @@ struct ExploreScreen: View {
     @State private var lastPinTap: ContinuousClock.Instant?
     @State private var isAdding = false
     @State private var activeDraft: DraftMarker? = nil
+    @State private var locationRequest = UUID()
     @State private var submitSessionId = UUID()
     @State private var newMarkerLocation: UserLocationDto? = nil
     @State private var submitSheetCompact = true
@@ -198,6 +199,7 @@ struct ExploreScreen: View {
                 isDetailOrSubmit: isDetailOrSubmit,
                 isAdding: isAdding,
                 submitSheetCompact: isAdding && submitSheetCompact,
+                requestLocation: { locationRequest = UUID() },
                 hasActiveCustomFilter: hasActiveCustomFilter,
                 isSearching: isSearching,
                 searchQuery: $searchQuery,
@@ -212,6 +214,7 @@ struct ExploreScreen: View {
                 if isAdding {
                     SubmitMarkerView(
                         location: $newMarkerLocation,
+                        locationRequest: locationRequest,
                         initialDraft: activeDraft,
                         bottomClearance: dockClearance,
                         keyboardHeight: keyboardHeight,
@@ -386,6 +389,9 @@ struct ExploreScreen: View {
 
                 Spacer()
             }
+            .opacity(isAdding ? 0 : 1)
+            .allowsHitTesting(!isAdding)
+            .accessibilityHidden(isAdding)
         }
         .background(
             GeometryReader { geo in
@@ -410,7 +416,7 @@ struct ExploreScreen: View {
             if !didInitializeLocation {
                 didInitializeLocation = true
                 locationManager.requestOneShotLocation { loc in
-                    guard !isSearching, selectedMarker == nil else { return }
+                    guard !isAdding, !isSearching, selectedMarker == nil else { return }
                     let target = RegionDto(
                         latitude: loc.latitude,
                         longitude: loc.longitude,
@@ -936,6 +942,7 @@ private struct ExploreBottomOverlay<Content: View>: View {
     let isDetailOrSubmit: Bool
     let isAdding: Bool
     let submitSheetCompact: Bool
+    let requestLocation: () -> Void
     let hasActiveCustomFilter: Bool
     let isSearching: Bool
     @Binding var searchQuery: String
@@ -1150,6 +1157,20 @@ private struct ExploreBottomOverlay<Content: View>: View {
                         }
                         .padding(.horizontal, 14)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    if isAdding && submitSheetCompact {
+                        Button(action: requestLocation) {
+                            Label("Use my location", systemImage: "location.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(LahmColors.primary)
+                                .padding(.horizontal, 14)
+                                .frame(height: 44)
+                                .lahmGlassCapsule(interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier(TestIds.shared.SUBMIT_USE_MY_LOCATION_BUTTON)
+                        .padding(.horizontal, 14)
                     }
 
                     FieldGuideSheetContainer(

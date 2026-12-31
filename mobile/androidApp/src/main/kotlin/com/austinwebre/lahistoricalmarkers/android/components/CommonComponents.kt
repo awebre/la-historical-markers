@@ -57,8 +57,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -770,43 +768,6 @@ fun CoordinateInputFields(
                 color = palette.alert,
             )
         }
-    }
-}
-
-@Composable
-fun LocationEntrySwitch(
-    useDeviceLocation: Boolean,
-    onToggle: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = lahmPalette
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "I would like to use my location",
-            fontSize = 15.sp,
-            color = palette.textPrimary,
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
-        )
-        Switch(
-            checked = useDeviceLocation,
-            onCheckedChange = onToggle,
-            modifier = Modifier.testTag(TestIds.LOCATION_ENTRY_SWITCH),
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = palette.onPrimary,
-                checkedTrackColor = palette.primary,
-                uncheckedThumbColor = palette.textSecondary,
-                uncheckedTrackColor = palette.surfaceSecondary,
-                uncheckedBorderColor = palette.borderSubtle,
-            ),
-        )
     }
 }
 

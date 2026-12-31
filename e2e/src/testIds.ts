@@ -57,6 +57,15 @@ export const TestIds = {
   SUBMIT_CANCEL_BUTTON: 'submit_cancel_button',
   SUBMIT_SAVE_DRAFT_BUTTON: 'submit_save_draft_button',
   SUBMIT_RESUME_DRAFT_BANNER: 'submit_resume_draft_banner',
+  SUBMIT_USE_MY_LOCATION_BUTTON: 'submit_use_my_location_button',
+  SUBMIT_COORDINATES_TOGGLE: 'submit_coordinates_toggle',
+  SUBMIT_HEADER_SAVE_DRAFT_BUTTON: 'submit_header_save_draft_button',
+  SUBMIT_REVIEW_EDIT_LOCATION: 'submit_review_edit_location',
+  SUBMIT_REVIEW_EDIT_PHOTOS: 'submit_review_edit_photos',
+  SUBMIT_REVIEW_EDIT_DETAILS: 'submit_review_edit_details',
+  SUBMIT_NOTIFICATIONS_DONT_ASK_TOGGLE: 'submit_notifications_dont_ask_toggle',
+  SUBMIT_NOTIFICATIONS_ENABLE_BUTTON: 'submit_notifications_enable_button',
+  SUBMIT_NOTIFICATIONS_SKIP_BUTTON: 'submit_notifications_skip_button',
 
   // My Markers & Saved Modal
   MY_MARKERS_MAP: 'my_markers_map',

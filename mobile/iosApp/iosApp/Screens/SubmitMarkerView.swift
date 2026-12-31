@@ -417,10 +417,10 @@ struct ImagePreviewPickerView: View {
             }
 
             LahmButton(
-                title: "Add Images",
+                title: "Add Photo",
                 color: LahmColors.primary,
                 style: .tonal,
-                systemImage: "photo.badge.plus",
+                systemImage: "plus",
                 disabled: disabled || photoStore.isLoadingLocalPhotos || photoStore.remainingSlots == 0,
                 testId: TestIds.shared.ADD_IMAGES_BUTTON
             ) {
@@ -432,7 +432,7 @@ struct ImagePreviewPickerView: View {
             isPresented: $showSourceDialog,
             titleVisibility: .visible
         ) {
-            Button("Camera Roll") {
+            Button("Choose from Library") {
                 showPhotosPicker = true
             }
             Button("Take Photo") {
@@ -613,46 +613,27 @@ private struct UploadingProgressBar: View {
 
 // MARK: - Unified Sheet-Over-Map Marker Submission Flow
 
-private enum SubmitStep: Equatable {
-    case start
-    case confirmLocation
-    case manualLocation
-    case photos
-    case description
-    case review
 
-    var isCompact: Bool {
+private enum SubmitStep {
+    case location, photos, details, review, notifications
+
+    var heading: String {
         switch self {
-        case .start, .confirmLocation, .manualLocation:
-            return true
-        case .photos, .description, .review:
-            return false
+        case .location: "Set Location"
+        case .photos: "Add Photos"
+        case .details: "Marker Details"
+        case .review: "Review & Submit"
+        case .notifications: "Get Notified?"
         }
     }
 
-    var showsPin: Bool {
-        self != .start
-    }
-
-    func kicker(isEditingFromReview: Bool) -> String {
+    func kicker(editing: Bool) -> String {
         switch self {
-        case .start: return "SUBMIT A MARKER"
-        case .confirmLocation, .manualLocation: return "SET LOCATION"
-        case .photos: return "ADD PHOTOS"
-        case .description: return "MARKER DETAILS"
-        case .review: return "NEW SUBMISSION"
-        }
-    }
-
-    func heading(isEditingFromReview: Bool) -> String {
-        switch self {
-        case .start: return "Start Submitting a Marker"
-        case .confirmLocation: return "Check and Set the Location"
-        case .manualLocation:
-            return isEditingFromReview ? "Update the Marker's Location" : "Set Marker Location"
-        case .photos: return "Add Photos"
-        case .description: return "Name and Description"
-        case .review: return "Review and Submit Your Submission"
+        case .location: editing ? "EDIT LOCATION" : "STEP 1 OF 4 · SET LOCATION"
+        case .photos: editing ? "EDIT PHOTOS" : "STEP 2 OF 4 · ADD PHOTOS"
+        case .details: editing ? "EDIT DETAILS" : "STEP 3 OF 4 · MARKER DETAILS"
+        case .review: "STEP 4 OF 4 · REVIEW"
+        case .notifications: "OPTIONAL UPDATES"
         }
     }
 }
@@ -663,6 +644,7 @@ struct SubmitMarkerView: View {
     @ObservedObject private var pushManager = PushNotificationManager.shared
 
     @Binding var location: UserLocationDto?
+    let locationRequest: UUID
     var initialDraft: DraftMarker? = nil
     var bottomClearance: CGFloat = 84
     var keyboardHeight: CGFloat = 0
@@ -680,10 +662,13 @@ struct SubmitMarkerView: View {
     @State private var draftId: String? = nil
     @State private var draftCreatedAtEpochMs: Int64 = 0
     @State private var didInitialize = false
-    @State private var step: SubmitStep = .start
-    @State private var isEditingLocationFromReview = false
+    @State private var step: SubmitStep = .location
+    @State private var isEditingFromReview = false
     @State private var locationBeforeReviewEdit: UserLocationDto? = nil
-    @State private var useDeviceLocation = true
+    @State private var coordinatesExpanded = false
+    @State private var dontAskAgain = false
+    @State private var detailsSnapshot: (MarkerType, String, String, Bool)?
+    @State private var awaitingPermission = false
     @State private var coordinatesValid = true
     @State private var isSubmitting = false
     @State private var isSavingDraft = false
@@ -706,8 +691,6 @@ struct SubmitMarkerView: View {
     @State private var lastAutoFilledValues: (name: String, description: String)? = nil
     @State private var photoScanTask: Task<Void, Never>? = nil
 
-    private static let confirmZoomDelta: Double = 0.003
-
     private var hasNameAndDescription: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -715,7 +698,7 @@ struct SubmitMarkerView: View {
 
     private var hasDraftableProgress: Bool {
         draftId != nil ||
-        step != .start ||
+        location != nil || markerType != .official ||
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
         !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
         !photoStore.photos.isEmpty
@@ -726,7 +709,7 @@ struct SubmitMarkerView: View {
         hasNameAndDescription &&
         !isSubmitting &&
         !photoStore.hasPendingUpload &&
-        !photoStore.hasFailedUploads
+        !photoStore.isLoadingLocalPhotos
     }
 
     private var isKeyboardVisible: Bool {
@@ -740,47 +723,68 @@ struct SubmitMarkerView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
-                // Sheet Header (draggable)
-                VStack(alignment: .leading, spacing: 2) {
-                    BrassKicker(text: step.kicker(isEditingFromReview: isEditingLocationFromReview))
-                    Text(step.heading(isEditingFromReview: isEditingLocationFromReview))
-                        .font(LahmTypography.serifHeading(19, weight: .bold))
-                        .foregroundColor(LahmColors.textPrimary)
-                        .lineLimit(2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 18)
-                .padding(.bottom, 10)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    dismissActiveKeyboard()
-                }
-                .highPriorityGesture(headerDragGesture)
 
-                Rectangle()
-                    .fill(LahmColors.separator)
-                    .frame(height: 0.5)
-
-                // Scrollable Step Content
-                ScrollView {
-                    VStack(alignment: .leading, spacing: step.isCompact ? 8 : 12) {
-                        stepBody
+                HStack {
+                    if step == .notifications {
+                        backButton
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        BrassKicker(text: step.kicker(editing: isEditingFromReview))
+                        Text(step.heading)
+                            .font(LahmTypography.serifHeading(19, weight: .bold))
+                            .foregroundColor(LahmColors.textPrimary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 18)
-                    .padding(.top, 10)
-                    .padding(.bottom, floatingBarBottomPadding + (step == .manualLocation ? 124 : 84))
+                    .contentShape(Rectangle())
+                    .onTapGesture { dismissActiveKeyboard() }
+                    .highPriorityGesture(headerDragGesture)
+                    if step != .review && step != .notifications && !isEditingFromReview && hasDraftableProgress {
+                        Button("Save Draft", action: saveCurrentDraft)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(LahmColors.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(LahmColors.surfaceSecondary, in: Capsule())
+                            .accessibilityIdentifier(TestIds.shared.SUBMIT_HEADER_SAVE_DRAFT_BUTTON)
+                    }
                 }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 10)
+                Rectangle().fill(LahmColors.separator).frame(height: 0.5)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: step == .review ? 20 : 12) {
+                        if !error.isEmpty {
+                            LahmAlert(text: error) { error = "" }
+                            if step == .review {
+                                Button("Weak signal? Save as a draft and submit later.", action: saveCurrentDraft)
+                                    .foregroundColor(LahmColors.primary)
+                            }
+                        }
+                        stepBody
+                    }
+                    .font(.system(size: 14.5))
+                    .foregroundColor(LahmColors.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 14)
+                    .padding(.bottom, floatingBarBottomPadding + (step == .notifications ? 18 : 116))
+                }
+                .id(step)
                 .scrollDismissesKeyboard(.interactively)
             }
-
-            // Detached Floating Glass Orbs riding above the dock or keyboard
-            FloatingGlassActionBar(
-                bottomPadding: floatingBarBottomPadding,
-                scrimColor: LahmColors.lightBackground,
-                externalKeyboardVisible: isKeyboardVisible
-            ) {
-                stepFooter
+            if step != .notifications {
+                FloatingGlassActionBar(bottomPadding: floatingBarBottomPadding,
+                                       scrimColor: LahmColors.lightBackground,
+                                       externalKeyboardVisible: isKeyboardVisible) {
+                    stepFooter
+                }
+            }
+        }
+        .disabled(isSavingDraft || isSubmitting || isCreatingAccount)
+        .onChange(of: locationRequest) { _, _ in requestDeviceLocation(explicit: true) }
+        .onChange(of: locationManager.authorizationStatus) { _, status in
+            if awaitingPermission && (status == .denied || status == .restricted) {
+                permissionDenied()
             }
         }
         .onAppear {
@@ -793,7 +797,6 @@ struct SubmitMarkerView: View {
                 name = draft.name
                 descriptionText = draft.description_
                 markerType = draft.type
-                useDeviceLocation = false
                 if let lat = draft.latitude?.doubleValue, let lng = draft.longitude?.doubleValue {
                     location = UserLocationDto(latitude: lat, longitude: lng)
                 } else {
@@ -812,22 +815,9 @@ struct SubmitMarkerView: View {
                     draft.hasLocation ? Locations.shared.MARKER_ZOOM_DELTA : nil
                 )
             } else {
-                onStepPresentationChange(true, false, false, nil)
-                if let existing = location ?? locationManager.currentLocation {
-                    location = existing
-                }
-                if useDeviceLocation {
-                    requestDeviceLocation(focusAfterFetch: false)
-                }
-            }
-        }
-        .onChange(of: useDeviceLocation) { _, isDevice in
-            guard draftId == nil && step != .review else { return }
-            if isDevice {
-                requestDeviceLocation(focusAfterFetch: step != .start)
-            } else if location == nil {
-                let fallback = locationManager.currentLocation ?? Locations.shared.center
-                location = fallback
+
+                location = location ?? locationManager.currentLocation ?? Locations.shared.center
+                transition(.location)
             }
         }
         .onChange(of: photoStore.photos.first?.id) { _, newId in
@@ -888,224 +878,74 @@ struct SubmitMarkerView: View {
     @ViewBuilder
     private var stepBody: some View {
         switch step {
-        case .start:
-            if draftId == nil && !appState.draftMarkers.isEmpty {
+
+        case .location:
+            if !isEditingFromReview && draftId == nil && !appState.draftMarkers.isEmpty {
                 savedDraftsStartBanner
             }
-
-            Text("How would you like to enter the location of the marker?")
-                .font(LahmTypography.serifHeading(17, weight: .semibold))
-                .foregroundColor(LahmColors.textPrimary)
-
-            LocationEntrySwitch(useDeviceLocation: $useDeviceLocation)
-
-            Text(
-                useDeviceLocation
-                    ? "Let's start by getting as close to the marker as possible. Once you're next to the marker, click Next."
-                    : "Your location will be used as a starting point. Click Next to continue setting the location."
-            )
-            .font(.system(size: 14.5))
-            .foregroundColor(LahmColors.textSecondary)
-
-        case .confirmLocation:
-            if location != nil {
-                Text("Does this location look correct?")
-                    .font(LahmTypography.serifHeading(17, weight: .semibold))
-                    .foregroundColor(LahmColors.textPrimary)
-
-                Text("If so, hit Next to set the location. If not, hit Update Marker Location, then Next.")
-                    .font(.system(size: 14.5))
-                    .foregroundColor(LahmColors.textSecondary)
-            } else {
-                Text("Click the button below to load your location.")
-                    .font(.system(size: 15.5))
-                    .foregroundColor(LahmColors.textPrimary)
-            }
-
-            HStack {
-                Spacer()
-                LahmButton(
-                    title: "Update Marker Location",
-                    color: LahmColors.primary,
-                    style: .tonal,
-                    systemImage: "location.fill"
-                ) {
-                    requestDeviceLocation(focusAfterFetch: true)
+            Text("Move the map to place the pin on the marker, use your current location, or edit exact coordinates below.")
+            card {
+                Button {
+                    coordinatesExpanded.toggle()
+                    let compact = step == .location && !coordinatesExpanded
+                    onStepPresentationChange(compact, true, location != nil, nil)
+                } label: {
+                    HStack {
+                        Text("Coordinates")
+                        Spacer()
+                        Image(systemName: coordinatesExpanded ? "chevron.up" : "chevron.down")
+                    }
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle())
                 }
-                Spacer()
+                .foregroundColor(LahmColors.primary)
+                .font(.system(size: 15, weight: .semibold))
+                .accessibilityIdentifier(TestIds.shared.SUBMIT_COORDINATES_TOGGLE)
+                if let location {
+                    CoordinateInputFields(
+                        latitude: location.latitude, longitude: location.longitude,
+                        onValidityChange: { valid in
+                            coordinatesValid = valid
+                            if !valid { coordinateFocusTask?.cancel() }
+                        }
+                    ) { lat, lng in
+                        locationRequestToken = UUID()
+                        let updated = UserLocationDto(latitude: lat, longitude: lng)
+                        self.location = updated
+                        scheduleCoordinateFocus(updated)
+                    }
+                    .frame(height: coordinatesExpanded ? nil : 0)
+                    .clipped()
+                    .accessibilityHidden(!coordinatesExpanded)
+                    .allowsHitTesting(coordinatesExpanded)
+                }
             }
-            .padding(.top, 2)
-
-        case .manualLocation:
-            Text("Move the map above to position the pin, or enter coordinates below.")
-                .font(.system(size: 14))
-                .foregroundColor(LahmColors.textSecondary)
-
-            let activeLocation = location ?? locationManager.currentLocation ?? Locations.shared.center
-            CoordinateInputFields(
-                latitude: activeLocation.latitude,
-                longitude: activeLocation.longitude,
-                onValidityChange: { coordinatesValid = $0 }
-            ) { lat, lng in
-                let updated = UserLocationDto(latitude: lat, longitude: lng)
-                location = updated
-                scheduleCoordinateFocus(updated)
-            }
-
         case .photos:
-            Text("Click \"Add Images\" to select an image or take a photo of the marker.")
-                .font(.system(size: 14.5))
-                .foregroundColor(LahmColors.textSecondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-
-            ImagePreviewPickerView(photoStore: photoStore)
-                .frame(maxWidth: .infinity)
-
-            Text("If you don't have an image or can't safely take a photo of the marker, that's okay! Just hit Next.")
-                .font(.system(size: 14.5))
-                .foregroundColor(LahmColors.textSecondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-
-            skipHintText
-
-        case .description:
-            Text("Enter the name and description as they appear on the marker, then hit Review.")
-                .font(.system(size: 14))
-                .foregroundColor(LahmColors.textSecondary)
-
-            photoAutoFillBanner
-
-            MarkerTypeSelector(selectedType: $markerType)
-
-            FormGroup(
-                label: "Name:",
-                text: $name,
-                placeholder: "Skirmish of Boutte Station",
-                testId: TestIds.shared.MARKER_NAME_INPUT
-            )
-
-            FormGroup(
-                label: "Description:",
-                text: $descriptionText,
-                placeholder: "Union train with sixty men...",
-                multiline: true,
-                testId: TestIds.shared.MARKER_DESCRIPTION_INPUT
-            )
-
-            skipHintText
-
-        case .review:
-            if !error.isEmpty {
-                LahmAlert(text: error) {
-                    error = ""
+            Text("Photos help moderators verify the sign and can pre-fill the text for you.")
+            card {
+                ImagePreviewPickerView(photoStore: photoStore)
+                retryBanner
+                if filledFromPhoto || photoSuggestion != nil {
+                    Label("Text detected — ready to pre-fill", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(LahmColors.checkGreen)
+                        .padding(8)
+                        .background(LahmColors.checkGreen.opacity(0.12), in: Capsule())
                 }
-                HStack(spacing: 10) {
-                    Text("Weak signal? Save as a draft and submit later.")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(LahmColors.textSecondary)
-                    Spacer()
-                    Button("Save Draft") {
-                        saveCurrentDraft()
-                    }
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(LahmColors.primary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(LahmColors.surfaceSecondary, in: Capsule())
-                    .overlay(Capsule().strokeBorder(LahmColors.separator, lineWidth: 1))
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 4)
-            } else if photoStore.hasFailedUploads {
-                HStack(spacing: 10) {
-                    Image(systemName: "wifi.slash")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(LahmColors.primary)
-                    Text("Some photos couldn't upload yet. Retry when back in service, or save as a draft.")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(LahmColors.textSecondary)
-                    Spacer()
-                    Button("Retry") {
-                        photoStore.retryAllFailed(api: appState.container.api)
-                    }
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(LahmColors.onPrimary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(LahmColors.primary, in: Capsule())
-                    .buttonStyle(.plain)
-                }
-                .padding(10)
-                .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(LahmColors.accent.opacity(0.55), lineWidth: 1)
-                )
-            } else {
-                Text(
-                    (!locationManager.permissionGranted && useDeviceLocation)
-                        ? "You must allow location services in order to submit a new Marker. We use your location to report an approximate location of the marker."
-                        : "Check that the above location and the information you entered is correct, then hit Submit."
-                )
-                .font(.system(size: 14))
-                .foregroundColor(LahmColors.textSecondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 2)
             }
-
-            Text("How would you like to set the marker's location?")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(LahmColors.textPrimary)
-
-            LocationEntrySwitch(useDeviceLocation: $useDeviceLocation)
-
-            HStack {
-                Spacer()
-                if useDeviceLocation {
-                    LahmButton(
-                        title: "Update Marker Location",
-                        color: LahmColors.primary,
-                        style: .tonal,
-                        systemImage: "location.fill",
-                        disabled: isSubmitting
-                    ) {
-                        requestDeviceLocation(focusAfterFetch: true, explicit: true)
-                    }
-                } else {
-                    LahmButton(
-                        title: "Change Marker Location",
-                        color: LahmColors.primary,
-                        style: .tonal,
-                        systemImage: "mappin.and.ellipse",
-                        disabled: isSubmitting
-                    ) {
-                        locationBeforeReviewEdit = location
-                        transitionToStep(
-                            .manualLocation,
-                            editingFromReview: true,
-                            focusZoomDelta: Locations.shared.MARKER_ZOOM_DELTA
-                        )
-                    }
-                }
-                Spacer()
-            }
-
-            ImagePreviewPickerView(photoStore: photoStore, disabled: isSubmitting)
-                .frame(maxWidth: .infinity)
-
-            if location != nil {
+            Text("Don't have a photo or can't safely take one? That's okay — tap Skip or Next.")
+                .font(.system(size: 13))
+        case .details:
+            Text("Enter the title and inscription as they appear on the marker.")
+            card {
                 photoAutoFillBanner
 
-                MarkerTypeSelector(selectedType: $markerType, disabled: isSubmitting)
+                MarkerTypeSelector(selectedType: $markerType)
 
                 FormGroup(
                     label: "Name:",
                     text: $name,
                     placeholder: "Skirmish of Boutte Station",
-                    disabled: isSubmitting,
                     testId: TestIds.shared.MARKER_NAME_INPUT
                 )
 
@@ -1114,33 +954,139 @@ struct SubmitMarkerView: View {
                     text: $descriptionText,
                     placeholder: "Union train with sixty men...",
                     multiline: true,
-                    disabled: isSubmitting,
                     testId: TestIds.shared.MARKER_DESCRIPTION_INPUT
                 )
 
-                if !appState.authSession.isSignedIn {
-                    anonymousAccountOptInCard
-                } else if !pushManager.submissionUpdatesEnabled && pushManager.isFirebaseAvailable {
-                    submissionUpdatesPushCard
-                }
-            } else {
-                Text("Please update the marker location in order to enter the name and description.")
-                    .font(.system(size: 14))
-                    .foregroundColor(LahmColors.textSecondary)
-                    .padding(.vertical, 8)
             }
+        case .review:
+            retryBanner
+            reviewCards
+        case .notifications:
+            notifications
+        }
+    }
 
-            if isSubmitting {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .tint(LahmColors.primary)
-                    Text("Saving your submission...")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundColor(LahmColors.primary)
+    private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11.5)
+            .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(LahmColors.separator, lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private var retryBanner: some View {
+        if photoStore.hasFailedUploads {
+            HStack(spacing: 10) {
+                Image(systemName: "wifi.slash")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(LahmColors.primary)
+                Text("Some photos couldn't upload yet. Retry when back in service, or save as a draft.")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(LahmColors.textSecondary)
+                Spacer()
+                Button("Retry") {
+                    photoStore.retryAllFailed(api: appState.container.api)
                 }
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.top, 6)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(LahmColors.onPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(LahmColors.primary, in: Capsule())
+                .buttonStyle(.plain)
             }
+            .padding(10)
+            .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(LahmColors.accent.opacity(0.55), lineWidth: 1)
+            )
+
+        }
+    }
+
+    private func badge(_ icon: String) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 14.5, weight: .semibold))
+            .foregroundColor(LahmColors.primary)
+            .frame(width: 30, height: 30)
+            .background(LahmColors.primary.opacity(0.13), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func edit(_ target: SubmitStep, id: String) -> some View {
+        Button("Edit") {
+            if target == .location {
+                locationBeforeReviewEdit = location
+                location = location ?? locationManager.currentLocation ?? Locations.shared.center
+            } else if target == .details {
+                detailsSnapshot = (markerType, name, descriptionText, filledFromPhoto)
+            }
+            transition(target, editing: true)
+        }
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundColor(LahmColors.primary)
+        .accessibilityIdentifier(id)
+    }
+
+    @ViewBuilder
+    private var reviewCards: some View {
+        card {
+            HStack(spacing: 12) {
+                badge("mappin")
+                if let location {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Pin placed on map above").bold().foregroundColor(LahmColors.textPrimary)
+                        Text(String(format: "%.4f, %.4f", location.latitude, location.longitude))
+                            .font(.system(size: 13))
+                    }
+                } else {
+                    Text("No location set yet").foregroundColor(LahmColors.yellow400)
+                }
+                Spacer()
+                edit(.location, id: TestIds.shared.SUBMIT_REVIEW_EDIT_LOCATION)
+            }
+        }
+        card {
+            HStack {
+                if photoStore.photos.isEmpty {
+                    Text("No photos added")
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack {
+                            ForEach(photoStore.photos) { photo in
+                                Group {
+                                    if let image = photo.image {
+                                        Image(uiImage: image).resizable().scaledToFill()
+                                    } else {
+                                        Image(systemName: "photo")
+                                    }
+                                }
+                                .frame(width: 60, height: 60)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                        }
+                    }
+                }
+                Spacer()
+                edit(.photos, id: TestIds.shared.SUBMIT_REVIEW_EDIT_PHOTOS)
+            }
+            if photoStore.hasPendingUpload || photoStore.isLoadingLocalPhotos {
+                ProgressView("Uploading photos…")
+            }
+        }
+        card {
+            HStack {
+                LahmCardBadge(text: markerType == .official ? "OFFICIAL STATE MARKER" : "OTHER HISTORICAL SITE")
+                Spacer()
+                edit(.details, id: TestIds.shared.SUBMIT_REVIEW_EDIT_DETAILS)
+            }
+            Text(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled marker" : name)
+                .font(LahmTypography.serifHeading(17, weight: .bold))
+                .foregroundColor(LahmColors.textPrimary)
+            Text(descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "No description added" : descriptionText)
+                .lineLimit(3)
         }
     }
 
@@ -1178,7 +1124,7 @@ struct SubmitMarkerView: View {
                 Image(systemName: "sparkles")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(LahmColors.primary)
-                Text("Filled from photo")
+                Text("Pre-filled from photo")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(LahmColors.primary)
                 Spacer()
@@ -1324,15 +1270,6 @@ struct SubmitMarkerView: View {
         }
     }
 
-    private var skipHintText: some View {
-        Text("Click Skip to jump to the end and complete the submission manually.")
-            .font(.system(size: 12))
-            .foregroundColor(LahmColors.textSecondary)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.top, 2)
-    }
-
     private func scheduleCoordinateFocus(_ coords: UserLocationDto) {
         coordinateFocusTask?.cancel()
         coordinateFocusTask = Task {
@@ -1342,420 +1279,238 @@ struct SubmitMarkerView: View {
         }
     }
 
+
+    private var backButton: some View {
+        Button {
+            transition(step == .notifications ? .review : step == .photos ? .location : .photos)
+        } label: {
+            Image(systemName: "chevron.left")
+                .frame(width: 46, height: 46)
+                .contentShape(Rectangle())
+        }
+        .foregroundColor(LahmColors.primary)
+        .accessibilityLabel("Back")
+        .accessibilityIdentifier("submit_back_button")
+    }
+
+    private var separator: some View {
+        Rectangle().fill(LahmColors.separator).frame(width: 1, height: 22)
+    }
+
     @ViewBuilder
     private var stepFooter: some View {
-        if step == .review {
+        if !isEditingFromReview || step != .photos {
             DetachedGlassCluster {
                 Button {
-                    showCancelConfirm = true
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(LahmColors.alert)
-                        .frame(width: 40, height: 46)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(isSubmitting)
-                .accessibilityLabel("Cancel")
-                .accessibilityIdentifier(TestIds.shared.SUBMIT_CANCEL_BUTTON)
-
-                Rectangle()
-                    .fill(LahmColors.separator)
-                    .frame(width: 1, height: 22)
-
-                Button {
-                    saveCurrentDraft()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 13.5, weight: .semibold))
-                        Text("Save Draft")
-                            .font(.system(size: 14, weight: .semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                    if isEditingFromReview {
+                        if step == .location {
+                            location = locationBeforeReviewEdit
+                        } else if let snapshot = detailsSnapshot {
+                            (markerType, name, descriptionText, filledFromPhoto) = snapshot
+                        }
+                        transition(.review)
+                    } else {
+                        showCancelConfirm = true
                     }
-                    .foregroundColor(LahmColors.primary)
-                    .padding(.horizontal, 13)
-                    .frame(height: 46)
+                } label: {
+                    HStack {
+                        Image(systemName: "xmark")
+                        if isEditingFromReview { Text("Cancel edit") }
+                    }
+                    .foregroundColor(LahmColors.alert)
+                    .padding(.horizontal, 14)
+                    .frame(minWidth: 46, minHeight: 46)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .disabled(isSubmitting || isSavingDraft)
-                .accessibilityIdentifier(TestIds.shared.SUBMIT_SAVE_DRAFT_BUTTON)
-            }
-
-            Spacer()
-
-            LahmButton(
-                title: isSubmitting ? "Submitting..." : "Submit",
-                color: LahmColors.primary,
-                style: .solid,
-                floating: true,
-                disabled: !canSubmit,
-                testId: TestIds.shared.SUBMIT_MARKER_BUTTON
-            ) {
-                Task { await submitMarker() }
-            }
-        } else if step == .manualLocation && isEditingLocationFromReview {
-            DetachedGlassOrbButton(
-                systemImage: "xmark",
-                color: LahmColors.alert,
-                accessibilityLabelText: "Close"
-            ) {
-                let previous = locationBeforeReviewEdit
-                location = previous
-                transitionToStep(
-                    .review,
-                    editingFromReview: false,
-                    focusZoomDelta: previous != nil ? Locations.shared.MARKER_ZOOM_DELTA : nil,
-                    showPinOverride: previous != nil
-                )
-            }
-
-            Spacer()
-
-            LahmButton(
-                title: "Save",
-                color: LahmColors.primary,
-                style: .solid,
-                floating: true,
-                disabled: photoStore.hasPendingUpload || !coordinatesValid
-            ) {
-                transitionToStep(
-                    .review,
-                    editingFromReview: false,
-                    focusZoomDelta: Locations.shared.MARKER_ZOOM_DELTA
-                )
-            }
-        } else {
-            DetachedGlassCluster {
-                Button {
-                    showCancelConfirm = true
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(LahmColors.alert)
-                        .frame(width: 40, height: 46)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Cancel")
-                .accessibilityIdentifier(TestIds.shared.TUTORIAL_CANCEL_BUTTON)
-
-                Rectangle()
-                    .fill(LahmColors.separator)
-                    .frame(width: 1, height: 22)
-
-                if step != .start {
-                    Button {
-                        goBackWizardStep()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(LahmColors.primary)
-                            .frame(width: 38, height: 46)
+                .accessibilityLabel(isEditingFromReview ? "Cancel edit" : "Close")
+                .accessibilityIdentifier(TestIds.shared.SUBMIT_CANCEL_BUTTON)
+                if step == .review {
+                    separator
+                    Button(action: saveCurrentDraft) {
+                        Text("Save Draft")
+                            .padding(.horizontal, 13)
+                            .frame(height: 46)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Back")
-                    .accessibilityIdentifier("tutorial_back_button")
-
-                    Rectangle()
-                        .fill(LahmColors.separator)
-                        .frame(width: 1, height: 22)
+                    .accessibilityIdentifier(TestIds.shared.SUBMIT_SAVE_DRAFT_BUTTON)
+                } else if !isEditingFromReview && step != .location {
+                    separator
+                    backButton
+                    if step == .photos {
+                        separator
+                        Button { transition(.details) } label: {
+                            Text("Skip")
+                                .padding(.horizontal, 13)
+                                .frame(height: 46)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier(TestIds.shared.TUTORIAL_SKIP_BUTTON)
+                    }
                 }
-
-                Button {
-                    skipToReview()
-                } label: {
-                    Text("Skip")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(
-                            (step == .manualLocation && !coordinatesValid)
-                                ? LahmColors.textSecondary.opacity(0.45)
-                                : LahmColors.primary
-                        )
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 13)
-                        .frame(height: 46)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(step == .manualLocation && !coordinatesValid)
-                .accessibilityIdentifier(TestIds.shared.TUTORIAL_SKIP_BUTTON)
             }
-
-            Spacer()
-
-            if step == .description {
-                LahmButton(
-                    title: "Review",
-                    color: LahmColors.primary,
-                    style: .solid,
-                    floating: true,
-                    disabled: !hasNameAndDescription,
-                    testId: TestIds.shared.TUTORIAL_NEXT_BUTTON
-                ) {
-                    transitionToStep(.review, editingFromReview: false)
+            .buttonStyle(.plain)
+            .foregroundColor(LahmColors.primary)
+            .font(.system(size: 14, weight: .semibold))
+        }
+        Spacer()
+        if step == .review {
+            LahmButton(title: isSubmitting ? "Submitting…" : "Submit", color: LahmColors.primary,
+                       style: .solid, floating: true, disabled: !canSubmit, testId: TestIds.shared.SUBMIT_MARKER_BUTTON) {
+                if !pushPrefs.currentDismissedSubmissionAlertsPrompt &&
+                    (!signedIn || (!pushManager.submissionUpdatesEnabled && pushManager.isFirebaseAvailable)) {
+                    transition(.notifications)
+                } else {
+                    Task { await submitMarker() }
                 }
-            } else {
-                LahmButton(
-                    title: "Next",
-                    color: LahmColors.primary,
-                    style: .solid,
-                    floating: true,
-                    disabled: step == .manualLocation && !coordinatesValid,
-                    testId: TestIds.shared.TUTORIAL_NEXT_BUTTON
-                ) {
-                    advanceWizardStep()
+            }
+        } else {
+            LahmButton(title: isEditingFromReview ? "Done" : step == .details ? "Review" : "Next",
+                       color: LahmColors.primary, style: .solid, floating: true,
+                       disabled: step == .location && (location == nil || !coordinatesValid),
+                       testId: TestIds.shared.TUTORIAL_NEXT_BUTTON) {
+                if isEditingFromReview || step == .details {
+                    transition(.review)
+                } else {
+                    transition(step == .location ? .photos : .details)
                 }
             }
         }
     }
 
-    private func goBackWizardStep() {
-        switch step {
-        case .confirmLocation, .manualLocation:
-            transitionToStep(
-                .start,
-                editingFromReview: false,
-                focusZoomDelta: Locations.shared.USER_ZOOM_DELTA
-            )
-        case .photos:
-            if useDeviceLocation {
-                transitionToStep(
-                    .confirmLocation,
-                    editingFromReview: false,
-                    focusZoomDelta: Self.confirmZoomDelta
-                )
-            } else {
-                transitionToStep(
-                    .manualLocation,
-                    editingFromReview: false,
-                    focusZoomDelta: Locations.shared.MARKER_ZOOM_DELTA
-                )
-            }
-        case .description:
-            transitionToStep(.photos, editingFromReview: false)
-        case .start, .review:
-            break
-        }
-    }
-
-    private func advanceWizardStep() {
-        switch step {
-        case .start:
-            if useDeviceLocation {
-                if location == nil, let cached = locationManager.currentLocation {
-                    location = cached
-                }
-                transitionToStep(
-                    .confirmLocation,
-                    editingFromReview: false,
-                    focusZoomDelta: Self.confirmZoomDelta
-                )
-                requestDeviceLocation(focusAfterFetch: true)
-            } else {
-                let initial = location ?? locationManager.currentLocation ?? Locations.shared.center
-                location = initial
-                transitionToStep(
-                    .manualLocation,
-                    editingFromReview: false,
-                    focusZoomDelta: Locations.shared.MARKER_ZOOM_DELTA
-                )
-            }
-        case .confirmLocation, .manualLocation:
-            transitionToStep(
-                .photos,
-                editingFromReview: false,
-                focusZoomDelta: Locations.shared.MARKER_ZOOM_DELTA
-            )
-        case .photos:
-            transitionToStep(.description, editingFromReview: false)
-        case .description:
-            transitionToStep(.review, editingFromReview: false)
-        case .review:
-            break
-        }
-    }
-
-    private func skipToReview() {
-        guard !(step == .manualLocation && !coordinatesValid) else { return }
-        if location == nil {
-            if let cached = locationManager.currentLocation {
-                location = cached
-            } else if !useDeviceLocation {
-                location = Locations.shared.center
-            }
-        }
-        transitionToStep(
-            .review,
-            editingFromReview: false,
-            focusZoomDelta: Locations.shared.MARKER_ZOOM_DELTA
-        )
-        if useDeviceLocation && location == nil {
-            requestDeviceLocation(focusAfterFetch: true, explicit: true)
-        }
-    }
-
-    private func transitionToStep(
-        _ next: SubmitStep,
-        editingFromReview: Bool = false,
-        focusZoomDelta: Double? = nil,
-        showPinOverride: Bool? = nil
-    ) {
+    private func transition(_ target: SubmitStep, editing: Bool = false) {
         dismissActiveKeyboard()
+        coordinateFocusTask?.cancel()
+        locationRequestToken = UUID()
+        awaitingPermission = false
+        coordinatesExpanded = false
         coordinatesValid = true
-        isEditingLocationFromReview = editingFromReview
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-            step = next
-        }
-        if next == .manualLocation {
-            locationRequestToken = UUID()
-            let effective = location ?? locationManager.currentLocation ?? Locations.shared.center
-            if location == nil {
-                location = effective
-            }
-        }
-        let showsPin = showPinOverride ?? (next == .review ? (location != nil) : next.showsPin)
-        onStepPresentationChange(
-            next.isCompact,
-            next == .manualLocation,
-            showsPin,
-            focusZoomDelta
-        )
+        error = ""
+        step = target
+        isEditingFromReview = editing
+        let compact = target == .location
+        onStepPresentationChange(compact, compact, location != nil, location == nil ? nil : Locations.shared.MARKER_ZOOM_DELTA)
     }
 
-    private func requestDeviceLocation(focusAfterFetch: Bool, explicit: Bool = false) {
+    private func permissionDenied() {
+        awaitingPermission = false
+        locationRequestToken = UUID()
+        error = "Location permission is off — move the map or edit coordinates below."
+    }
+
+    private func requestDeviceLocation(explicit: Bool) {
+        guard step == .location else { return }
+        if locationManager.authorizationStatus == .denied || locationManager.authorizationStatus == .restricted {
+            permissionDenied()
+            return
+        }
+        awaitingPermission = true
+        coordinateFocusTask?.cancel()
         let token = UUID()
         locationRequestToken = token
         locationManager.requestOneShotLocation(forceFresh: explicit) { loc in
             guard locationRequestToken == token else { return }
-            if !explicit {
-                guard useDeviceLocation,
-                      draftId == nil,
-                      step != .review else {
-                    return
+            awaitingPermission = false
+            error = ""
+            location = loc
+            onFocusLocation(loc, Locations.shared.MARKER_ZOOM_DELTA)
+        }
+    }
+
+    private var signedIn: Bool { appState.authSession.isSignedIn }
+    private var pushPrefs: PushPreferencesRepository { appState.container.pushPreferencesRepository }
+    private let alertDescription = "Get a push alert when your marker is approved, merged, or removed."
+
+    private func notificationRow(_ icon: String, _ title: String, _ subtitle: String) -> some View {
+        HStack(spacing: 12) {
+            badge(icon)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.system(size: 15, weight: .semibold)).foregroundColor(LahmColors.textPrimary)
+                Text(subtitle).font(.system(size: 13))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11.5)
+    }
+
+    @ViewBuilder
+    private var notifications: some View {
+        Text(alertDescription)
+        VStack(alignment: .leading, spacing: 0) {
+            if !signedIn {
+                notificationRow("person.crop.circle.badge.plus", "Create an anonymous account",
+                                "Track your submissions in My Markers. No email or password needed.")
+                if pushManager.isFirebaseAvailable {
+                    Rectangle().fill(LahmColors.separator).frame(height: 0.5).padding(.leading, 54)
                 }
             }
-            location = loc
-            if focusAfterFetch {
-                let delta = step == .confirmLocation
-                    ? Self.confirmZoomDelta
-                    : Locations.shared.MARKER_ZOOM_DELTA
-                onFocusLocation(loc, delta)
+            if pushManager.isFirebaseAvailable {
+                notificationRow("bell.fill", "Allow notifications",
+                                signedIn ? alertDescription : "Your phone will ask permission to send review updates.")
             }
         }
-    }
-
-    private var anonymousAccountOptInCard: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "person.badge.key.fill")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(LahmColors.primary)
-                .frame(width: 34, height: 34)
-                .background(LahmColors.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Track this submission?")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(LahmColors.textPrimary)
-                Text("Optional anonymous passkey — no email needed.")
-                    .font(.system(size: 12))
-                    .foregroundColor(LahmColors.textSecondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(LahmColors.separator, lineWidth: 1))
+        if !signedIn {
+            Button("Already have an account? Sign in") {
+                Task { await configureAccount(login: true) }
             }
-
-            Spacer(minLength: 4)
-
-            Button {
-                Task { await createAnonymousAccountInline() }
-            } label: {
-                Text(isCreatingAccount ? "Saving..." : "Set Up")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(LahmColors.onPrimary)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(LahmColors.primary, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(isCreatingAccount || isSubmitting)
+            .foregroundColor(LahmColors.primary)
         }
-        .padding(11)
-        .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(LahmColors.separator, lineWidth: 1)
-        )
-    }
-
-    private var submissionUpdatesPushCard: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "bell.badge.fill")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(LahmColors.secondaryPin)
-                .frame(width: 34, height: 34)
-                .background(LahmColors.secondaryPin.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Get notified when reviewed?")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(LahmColors.textPrimary)
-                Text("Know when it's approved, merged, or removed.")
-                    .font(.system(size: 12))
-                    .foregroundColor(LahmColors.textSecondary)
-            }
-
-            Spacer(minLength: 4)
-
-            Button {
-                Task { await pushManager.setSubmissionUpdatesEnabled(true) }
-            } label: {
-                Text(pushManager.isUpdating ? "Saving..." : "Notify Me")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(LahmColors.onPrimary)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(LahmColors.secondaryPin, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(pushManager.isUpdating || isSubmitting)
+        Toggle("Don't ask me again", isOn: $dontAskAgain)
+            .font(.system(size: 13))
+            .tint(LahmColors.primary)
+            .accessibilityIdentifier(TestIds.shared.SUBMIT_NOTIFICATIONS_DONT_ASK_TOGGLE)
+        LahmButton(title: signedIn ? "Turn on alerts & submit" : "Set up alerts & submit",
+                   color: LahmColors.primary, style: .solid, fullWidth: true,
+                   testId: TestIds.shared.SUBMIT_NOTIFICATIONS_ENABLE_BUTTON) {
+            Task { await configureAccount(login: false) }
         }
-        .padding(11)
-        .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(LahmColors.separator, lineWidth: 1)
-        )
+        Button(signedIn ? "Submit without alerts" : "Submit without tracking") {
+            if dontAskAgain { pushPrefs.setDismissedSubmissionAlertsPrompt(dismissed: true) }
+            Task { await submitMarker() }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .foregroundColor(LahmColors.primary)
+        .accessibilityIdentifier(TestIds.shared.SUBMIT_NOTIFICATIONS_SKIP_BUTTON)
+        if isCreatingAccount || isSubmitting { ProgressView().frame(maxWidth: .infinity) }
     }
 
-    private func createAnonymousAccountInline() async {
-        guard !isCreatingAccount else { return }
+    private func configureAccount(login: Bool) async {
+        guard !isCreatingAccount && !isSubmitting else { return }
         isCreatingAccount = true
         defer { isCreatingAccount = false }
-
+        error = ""
         do {
-            let options = try await appState.container.authApi.requestAnonymousPasskeyRegisterOptions(displayName: nil)
-            let credentialJson = try await IosPasskeyProvider.shared.register(optionsJson: options.optionsJson)
-            _ = try await appState.container.authSession.completeAnonymousPasskeyRegistration(
-                challengeId: options.challengeId,
-                credentialJson: credentialJson,
-                deviceLabel: IosPasskeyProvider.defaultDeviceLabel
-            )
-            appState.showToast("Anonymous account ready — submission will be linked.")
-        } catch let providerError as PasskeyProviderError where providerError.isCancellation {
-            // Cancelled cleanly.
+            if login {
+                let options = try await appState.container.authApi.requestPasskeyLoginOptions(userName: nil)
+                let credential = try await IosPasskeyProvider.shared.authenticate(optionsJson: options.optionsJson)
+                _ = try await appState.container.authSession.completePasskeyLogin(
+                    challengeId: options.challengeId, credentialJson: credential,
+                    deviceLabel: IosPasskeyProvider.defaultDeviceLabel
+                )
+            } else if !signedIn {
+                let options = try await appState.container.authApi.requestAnonymousPasskeyRegisterOptions(displayName: nil)
+                let credentialJson = try await IosPasskeyProvider.shared.register(optionsJson: options.optionsJson)
+                _ = try await appState.container.authSession.completeAnonymousPasskeyRegistration(
+                    challengeId: options.challengeId,
+                    credentialJson: credentialJson,
+                    deviceLabel: IosPasskeyProvider.defaultDeviceLabel
+                )
+            }
+            appState.authSession = appState.container.authSession.currentSnapshot
+            if login && pushManager.isFirebaseAvailable && !pushManager.submissionUpdatesEnabled { return }
+            if !login && pushManager.isFirebaseAvailable {
+                await pushManager.setSubmissionUpdatesEnabled(true)
+            }
+            await submitMarker()
         } catch {
-            let raw = error.localizedDescription
-            self.error = raw.isEmpty
-                ? "Passkeys require iCloud Keychain and a device passcode. You can still submit without an account."
-                : raw
+            self.error = login ? "Couldn't sign in. Try again or skip." : "Couldn't create your account. Try again or skip."
         }
     }
 
     private func submitMarker() async {
-        guard let loc = location,
+        guard canSubmit, let loc = location,
               hasNameAndDescription else {
             return
         }
@@ -1808,6 +1563,7 @@ struct SubmitMarkerView: View {
             }
             onSuccess(name.trimmingCharacters(in: .whitespacesAndNewlines))
         } catch let apiError as NSError {
+            transition(.review)
             if apiError.localizedDescription.contains("not accepted") {
                 error = "Your submission was not accepted. Please check that the Name and Description are both entered and that the location of the marker looks correct on the map above."
             } else {
@@ -1832,13 +1588,14 @@ struct SubmitMarkerView: View {
                 error = "Could not save \(snapshot.failedCount) \(snapshot.failedCount == 1 ? "photo" : "photos") locally. Please try again."
                 return
             }
+            let savedLocation = coordinatesValid ? location : nil
             let draft = DraftMarker(
                 id: id,
                 name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                 description: descriptionText.trimmingCharacters(in: .whitespacesAndNewlines),
                 type: markerType,
-                latitude: location.map { KotlinDouble(value: $0.latitude) },
-                longitude: location.map { KotlinDouble(value: $0.longitude) },
+                latitude: savedLocation.map { KotlinDouble(value: $0.latitude) },
+                longitude: savedLocation.map { KotlinDouble(value: $0.longitude) },
                 photos: snapshot.photos,
                 createdAtEpochMs: createdAt,
                 updatedAtEpochMs: nowMs

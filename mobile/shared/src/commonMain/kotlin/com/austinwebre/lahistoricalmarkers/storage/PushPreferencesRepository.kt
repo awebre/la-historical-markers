@@ -10,6 +10,7 @@ class PushPreferencesRepository(
     companion object {
         const val KEY_MODERATOR_PUSH_ENABLED = "MODERATOR_PUSH_ENABLED"
         const val KEY_SUBMISSION_PUSH_ENABLED = "SUBMISSION_PUSH_ENABLED"
+        const val KEY_DISMISSED_SUBMISSION_ALERTS_PROMPT = "DISMISSED_SUBMISSION_ALERTS_PROMPT"
         const val KEY_LAST_FCM_TOKEN = "LAST_REGISTERED_FCM_TOKEN"
     }
 
@@ -18,6 +19,13 @@ class PushPreferencesRepository(
 
     private val _submissionUpdatesEnabled = MutableStateFlow(store.getString(KEY_SUBMISSION_PUSH_ENABLED) == "true")
     val submissionUpdatesEnabled: StateFlow<Boolean> = _submissionUpdatesEnabled.asStateFlow()
+
+    private val _dismissedSubmissionAlertsPrompt =
+        MutableStateFlow(store.getString(KEY_DISMISSED_SUBMISSION_ALERTS_PROMPT) == "true")
+    val dismissedSubmissionAlertsPrompt: StateFlow<Boolean> = _dismissedSubmissionAlertsPrompt.asStateFlow()
+
+    val currentDismissedSubmissionAlertsPrompt: Boolean
+        get() = _dismissedSubmissionAlertsPrompt.value
 
     val currentEnabled: Boolean
         get() = _isEnabled.value
@@ -36,6 +44,11 @@ class PushPreferencesRepository(
     fun setSubmissionUpdatesEnabled(enabled: Boolean) {
         store.putString(KEY_SUBMISSION_PUSH_ENABLED, if (enabled) "true" else "false")
         _submissionUpdatesEnabled.value = enabled
+    }
+
+    fun setDismissedSubmissionAlertsPrompt(dismissed: Boolean) {
+        store.putString(KEY_DISMISSED_SUBMISSION_ALERTS_PROMPT, dismissed.toString())
+        _dismissedSubmissionAlertsPrompt.value = dismissed
     }
 
     fun getLastRegisteredToken(): String? =

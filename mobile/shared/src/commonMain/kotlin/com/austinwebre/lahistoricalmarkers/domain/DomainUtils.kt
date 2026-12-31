@@ -307,6 +307,16 @@ object TestIds {
     const val SUBMIT_SAVE_DRAFT_BUTTON = "submit_save_draft_button"
     const val SUBMIT_RESUME_DRAFT_BANNER = "submit_resume_draft_banner"
 
+    const val SUBMIT_USE_MY_LOCATION_BUTTON = "submit_use_my_location_button"
+    const val SUBMIT_COORDINATES_TOGGLE = "submit_coordinates_toggle"
+    const val SUBMIT_HEADER_SAVE_DRAFT_BUTTON = "submit_header_save_draft_button"
+    const val SUBMIT_REVIEW_EDIT_LOCATION = "submit_review_edit_location"
+    const val SUBMIT_REVIEW_EDIT_PHOTOS = "submit_review_edit_photos"
+    const val SUBMIT_REVIEW_EDIT_DETAILS = "submit_review_edit_details"
+    const val SUBMIT_NOTIFICATIONS_DONT_ASK_TOGGLE = "submit_notifications_dont_ask_toggle"
+    const val SUBMIT_NOTIFICATIONS_ENABLE_BUTTON = "submit_notifications_enable_button"
+    const val SUBMIT_NOTIFICATIONS_SKIP_BUTTON = "submit_notifications_skip_button"
+
     // My Markers & Saved Modal
     const val MY_MARKERS_MAP = "my_markers_map"
     const val MY_MARKERS_EMPTY = "my_markers_empty"

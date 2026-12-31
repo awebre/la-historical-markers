@@ -447,7 +447,7 @@ fun ImagePreviewPicker(
                         picker.chooseFromLibrary()
                     },
                 ) {
-                    Text("Camera Roll", color = palette.primary, fontWeight = FontWeight.SemiBold)
+                    Text("Choose from Library", color = palette.primary, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {

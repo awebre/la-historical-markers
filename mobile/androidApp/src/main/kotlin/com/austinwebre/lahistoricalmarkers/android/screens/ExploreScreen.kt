@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.Close
@@ -218,6 +219,7 @@ fun ExploreScreen(
     var confirmReplaceDraft by remember { mutableStateOf<DraftMarker?>(null) }
     var submitSessionKey by remember { mutableIntStateOf(0) }
     var newMarkerLocation by remember { mutableStateOf<UserLocationDto?>(null) }
+    var locationRequest by remember { mutableIntStateOf(0) }
     var submitSheetCompact by remember { mutableStateOf(true) }
     var isManualLocationStep by remember { mutableStateOf(false) }
     var showNewMarkerPin by remember { mutableStateOf(false) }
@@ -267,7 +269,7 @@ fun ExploreScreen(
     ): Float {
         val h = viewportHeightDp.coerceAtLeast(320f)
         val top = statusBarTop.value
-        val peek = maxOf(dockClearance.value + 76f, h * 0.22f).coerceAtMost((h - top - 78f).coerceAtLeast(160f))
+        val peek = maxOf(dockClearance.value + (if (isAddingMode) 144f else 76f), h * 0.22f).coerceAtMost((h - top - 78f).coerceAtLeast(160f))
         val mediumMax = (h - top - 64f).coerceAtLeast(peek)
         val medium = when {
             isAddingMode && isCompactSubmit -> (h * 0.48f).coerceIn(peek, mediumMax)
@@ -275,7 +277,9 @@ fun ExploreScreen(
             isDetailMode -> (h * 0.67f).coerceIn(minOf(450f, mediumMax).coerceAtLeast(peek), mediumMax)
             else -> (h * 0.45f).coerceIn(minOf(330f, h * 0.50f).coerceAtLeast(peek), (h * 0.50f).coerceAtLeast(peek))
         }
-        val expanded = if (isAddingMode || isDetailMode) {
+        val expanded = if (isAddingMode && isCompactSubmit) {
+            (h - top - 132f).coerceAtLeast(medium)
+        } else if (isAddingMode || isDetailMode) {
             (h * 0.85f).coerceAtMost((h - top - 78f).coerceAtLeast(medium)).coerceAtLeast(medium)
         } else {
             (h * 0.78f).coerceAtMost((h - top - 88f).coerceAtLeast(medium)).coerceAtLeast(medium)
@@ -313,7 +317,7 @@ fun ExploreScreen(
             // [statusBarTop + 6dp, screenHeight - sheetH]. Since regionToZoom(delta) maps delta
             // across 256dp, latDegPerDp = (delta / 256.0) * cos(lat).
             val visibleTop = statusBarTop.value + 6f
-            val visibleBottom = maxOf(visibleTop + 56f, h - sheetH)
+            val visibleBottom = maxOf(visibleTop + 56f, h - sheetH - if (isAdding && isCompact) 60f else 0f)
             val targetAnchorY = (visibleTop + visibleBottom) / 2f + 18f
             val shiftDp = (h / 2f - targetAnchorY).coerceAtLeast(0f)
             val cosLat = kotlin.math.cos(Math.toRadians(loc.latitude)).coerceAtLeast(0.2)
@@ -362,7 +366,7 @@ fun ExploreScreen(
         }
     }
 
-    LaunchedEffect(sheetDetent) {
+    LaunchedEffect(sheetDetent, viewportHeightDp, statusBarTop) {
         if (isAdding && showNewMarkerPin && newMarkerLocation != null) {
             navigateToLocation(
                 loc = newMarkerLocation,
@@ -396,6 +400,7 @@ fun ExploreScreen(
                 onClick = {
                     lastRegion = cameraRegion
                     activeDraft = null
+                    newMarkerLocation = userLocation ?: Locations.center
                     submitSessionKey++
                     submitSheetCompact = true
                     isManualLocationStep = false
@@ -495,7 +500,7 @@ fun ExploreScreen(
             detent = detent,
         )
         val visibleTop = statusBarTop.value + 6f
-        val visibleBottom = maxOf(visibleTop + 56f, h - sheetH)
+        val visibleBottom = maxOf(visibleTop + 56f, h - sheetH - if (isAddingMode && isCompactSubmit) 60f else 0f)
         return (visibleTop + visibleBottom) / 2f + 18f
     }
 
@@ -517,7 +522,7 @@ fun ExploreScreen(
         if (granted) {
             fetchCurrentLocation(context) { loc ->
                 userLocation = loc
-                if (isSearching) return@fetchCurrentLocation
+                if (isSearching || isAdding) return@fetchCurrentLocation
                 navigateToLocation(
                     loc = loc,
                     zoomDelta = Locations.USER_ZOOM_DELTA,
@@ -544,7 +549,7 @@ fun ExploreScreen(
         } else if (hasLocationPermission(context)) {
             fetchCurrentLocation(context) { loc ->
                 userLocation = loc
-                applyRecenter(loc)
+                if (!isAdding) applyRecenter(loc)
             }
         } else {
             locationPermissionLauncher.launch(LOCATION_PERMISSIONS)
@@ -556,7 +561,7 @@ fun ExploreScreen(
             locationPermissionGranted = true
             fetchCurrentLocation(context) { loc ->
                 userLocation = loc
-                if (isSearching) return@fetchCurrentLocation
+                if (isSearching || isAdding) return@fetchCurrentLocation
                 navigateToLocation(
                     loc = loc,
                     zoomDelta = Locations.USER_ZOOM_DELTA,
@@ -737,7 +742,7 @@ fun ExploreScreen(
         }
 
         // 2. Top-right Floating Recenter Location Button
-        Surface(
+        if (!isAdding) Surface(
             onClick = { recenterOnUserLocation() },
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -773,7 +778,24 @@ fun ExploreScreen(
             onSheetDetentChange = { sheetDetent = it },
             onDismissMarker = if (selectedMarker != null && !isAdding) ::dismissSelectedMarker else null,
             controls = { modifier ->
-                FloatingExploreControls(
+                if (isAdding) {
+                    Surface(
+                        onClick = { locationRequest++ },
+                        modifier = modifier.testTag(TestIds.SUBMIT_USE_MY_LOCATION_BUTTON),
+                        shape = CircleShape,
+                        color = palette.surface,
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        shadowElevation = 6.dp,
+                    ) {
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.MyLocation, null, Modifier.size(18.dp), tint = palette.primary)
+                            Text("Use my location", color = palette.primary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        }
+                    }
+                } else FloatingExploreControls(
                     showFilters = showFilters,
                     onToggleFilters = { showFilters = !showFilters },
                     filters = filters,
@@ -799,6 +821,7 @@ fun ExploreScreen(
                     SubmitMarkerView(
                         container = container,
                         initialUserLocation = userLocation,
+                        locationRequest = locationRequest,
                         initialDraft = activeDraft,
                         isScreenActive = isTabVisible,
                         location = newMarkerLocation,
@@ -998,7 +1021,7 @@ private fun ExploreBottomOverlay(
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     val safeAvailableHeight = (screenHeight - statusBarTop - 44.dp).coerceAtLeast(160.dp)
     val effectiveDockClearance = if (isImeVisible) 0.dp else dockClearance
-    val peekHeight = maxOf(effectiveDockClearance + 76.dp, screenHeight * 0.22f)
+    val peekHeight = maxOf(effectiveDockClearance + (if (isAdding) 144.dp else 76.dp), screenHeight * 0.22f)
         .coerceAtMost(safeAvailableHeight)
     val mediumMax = (screenHeight - statusBarTop - 64.dp).coerceAtLeast(peekHeight)
     val mediumHeight = when {
@@ -1022,6 +1045,7 @@ private fun ExploreBottomOverlay(
         }
     }
     val expandedHeight = when {
+        isAdding && submitSheetCompact -> (screenHeight - statusBarTop - 132.dp).coerceAtLeast(mediumHeight)
         isAdding || isDetailOrSubmit -> (screenHeight * 0.85f).coerceAtMost((screenHeight - statusBarTop - 78.dp).coerceAtLeast(mediumHeight))
         else -> (screenHeight * 0.78f).coerceAtMost((screenHeight - statusBarTop - 88.dp).coerceAtLeast(mediumHeight))
     }.coerceAtLeast(mediumHeight)
@@ -1177,7 +1201,7 @@ private fun ExploreBottomOverlay(
     }
 
     Box(modifier = modifier) {
-        if (!isDetailOrSubmit) {
+        if (!isDetailOrSubmit || submitSheetCompact) {
             controls(
                 Modifier
                     .align(Alignment.BottomCenter)

@@ -49,11 +49,17 @@ fun fetchCurrentLocation(
 
     fun requestFreshFix() {
         runCatching {
-            client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cancellation.token)
+            client.getCurrentLocation(
+                com.google.android.gms.location.CurrentLocationRequest.Builder()
+                    .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+                    .apply { if (forceFresh) setMaxUpdateAgeMillis(0) }
+                    .build(),
+                cancellation.token,
+            )
                 .addOnSuccessListener { location ->
                     if (location != null) {
                         onLocation(UserLocationDto(location.latitude, location.longitude))
-                    } else {
+                    } else if (!forceFresh) {
                         client.lastLocation.addOnSuccessListener { last ->
                             if (last != null) {
                                 onLocation(UserLocationDto(last.latitude, last.longitude))
@@ -62,6 +68,7 @@ fun fetchCurrentLocation(
                     }
                 }
                 .addOnFailureListener {
+                    if (forceFresh) return@addOnFailureListener
                     client.lastLocation.addOnSuccessListener { last ->
                         if (last != null) {
                             onLocation(UserLocationDto(last.latitude, last.longitude))

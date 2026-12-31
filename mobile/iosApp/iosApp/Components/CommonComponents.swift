@@ -639,27 +639,6 @@ struct MarkerTypeSelector: View {
     }
 }
 
-struct LocationEntrySwitch: View {
-    @Binding var useDeviceLocation: Bool
-
-    var body: some View {
-        Toggle(isOn: $useDeviceLocation) {
-            Text("I would like to use my location")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundColor(LahmColors.textPrimary)
-        }
-        .tint(LahmColors.goGreen)
-        .accessibilityIdentifier(TestIds.shared.LOCATION_ENTRY_SWITCH)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(LahmColors.separator, lineWidth: 1)
-        )
-    }
-}
-
 // MARK: - Centered Target Map Pin (fixed overlay while panning map underneath)
 
 struct CenteredTargetMapPin: View {
@@ -702,8 +681,6 @@ struct CoordinateInputFields: View {
     @State private var lastEmittedLat: Double? = nil
     @State private var lastEmittedLng: Double? = nil
     @State private var isValid = true
-    @State private var pasteFeedback: String? = nil
-    @State private var pasteFeedbackTask: Task<Void, Never>? = nil
 
     init(
         latitude: Double,
@@ -747,35 +724,6 @@ struct CoordinateInputFields: View {
                 )
             }
 
-            HStack(spacing: 8) {
-                Button {
-                    pasteCoordinatePairFromClipboard()
-                } label: {
-                    Label("Paste lat, lng", systemImage: "doc.on.clipboard")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(LahmColors.primary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(LahmColors.surfaceSecondary, in: Capsule())
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(LahmColors.separator, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .disabled(disabled)
-                .fixedSize(horizontal: true, vertical: false)
-
-                if let pasteFeedback {
-                    Text(pasteFeedback)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(LahmColors.textSecondary)
-                        .lineLimit(2)
-                }
-
-                Spacer(minLength: 0)
-            }
-
             if !isValid {
                 Text("Enter a valid latitude (-90 to 90) and longitude (-180 to 180).")
                     .font(.system(size: 12, weight: .medium))
@@ -788,9 +736,6 @@ struct CoordinateInputFields: View {
         }
         .onChange(of: longitude) { _, _ in
             syncFromExternalIfNeeded()
-        }
-        .onDisappear {
-            pasteFeedbackTask?.cancel()
         }
     }
 
@@ -829,34 +774,6 @@ struct CoordinateInputFields: View {
         if !isValid {
             isValid = true
             onValidityChange?(true)
-        }
-    }
-
-    private func pasteCoordinatePairFromClipboard() {
-        let raw = UIPasteboard.general.string ?? ""
-        guard let pair = CoordinateUtils.shared.parsePair(input: raw) else {
-            showTemporaryPasteFeedback("Clipboard doesn't contain a valid lat, lng pair")
-            return
-        }
-        latText = CoordinateUtils.shared.format(value: pair.latitude)
-        lngText = CoordinateUtils.shared.format(value: pair.longitude)
-        lastEmittedLat = pair.latitude
-        lastEmittedLng = pair.longitude
-        if !isValid {
-            isValid = true
-            onValidityChange?(true)
-        }
-        onCoordinateChange(pair.latitude, pair.longitude)
-        showTemporaryPasteFeedback("Coordinates pasted")
-    }
-
-    private func showTemporaryPasteFeedback(_ message: String) {
-        pasteFeedbackTask?.cancel()
-        pasteFeedback = message
-        pasteFeedbackTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2.5))
-            guard !Task.isCancelled else { return }
-            pasteFeedback = nil
         }
     }
 }

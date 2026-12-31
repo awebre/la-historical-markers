@@ -56,7 +56,7 @@
 
         <activity
             android:name=".android.MainActivity"
-            android:configChanges="uiMode"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|fontScale|density"
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="portrait"
