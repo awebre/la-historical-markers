@@ -154,11 +154,8 @@ jobs:
             chmod 600 mobile/iosApp/iosApp/GoogleService-Info.plist
           fi
 
-      - name: Archive Release iOS App (Cloud Signing)
+      - name: Archive Release iOS App (Ad-hoc, No Dev Cert Minting)
         working-directory: mobile/iosApp
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           xcodebuild archive \
             -project LAHistoricalMarkers.xcodeproj \
@@ -167,12 +164,14 @@ jobs:
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -archivePath "$RUNNER_TEMP/LAHistoricalMarkers.xcarchive" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$ASC_KEY_PATH" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            PROVISIONING_PROFILE_SPECIFIER="" \
             MARKETING_VERSION="${{ needs.validate.outputs.version-name }}" \
             CURRENT_PROJECT_VERSION="${{ needs.validate.outputs.build-number }}"
+          echo "=== Embedded archive entitlements ==="
+          codesign -d --entitlements :- "$RUNNER_TEMP/LAHistoricalMarkers.xcarchive/Products/Applications/LAHistoricalMarkers.app"
 
       - name: Cloud-Sign & Upload to App Store Connect (TestFlight)
         working-directory: mobile/iosApp
