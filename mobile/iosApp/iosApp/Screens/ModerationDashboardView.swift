@@ -150,6 +150,7 @@ struct ModerationDashboardView: View {
     @State private var busyPairKeys: Set<String> = []
     @State private var duplicateMarkerToDelete: MarkerDto? = nil
     @State private var markerToReject: MarkerDto? = nil
+    @State private var pendingMarkerToDelete: MarkerDto? = nil
     @State private var duplicateMarkerToDeleteWithReason: MarkerDto? = nil
     @State private var mergingDestination: MergeDestination? = nil
 
@@ -655,7 +656,7 @@ struct ModerationDashboardView: View {
                     ForEach(items) { item in
                         switch item {
                         case .marker(let marker):
-                            queueRow(marker)
+                            pendingQueueRow(marker)
                         case .photo(let photo):
                             pendingPhotoRow(photo)
                                 .listRowSeparator(.hidden)
@@ -672,6 +673,46 @@ struct ModerationDashboardView: View {
                 await loadPending()
             }
         }
+        .alert(
+            "Delete Marker?",
+            isPresented: Binding(
+                get: { pendingMarkerToDelete != nil && pendingMarkerToDelete?.hasSubmitter != true },
+                set: { if !$0 { pendingMarkerToDelete = nil } }
+            ),
+            presenting: pendingMarkerToDelete
+        ) { target in
+            Button("Delete", role: .destructive) {
+                Task { await deletePendingMarker(target) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { target in
+            Text("Permanently remove \"\(displayName(target))\" (#\(target.id))? This cannot be undone.")
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { pendingMarkerToDelete?.hasSubmitter == true },
+                set: { if !$0 { pendingMarkerToDelete = nil } }
+            )
+        ) {
+            if let target = pendingMarkerToDelete {
+                DeleteMarkerReasonSheet(
+                    markerId: target.id,
+                    markerName: displayName(target),
+                    submitterDisplayName: target.submittedByDisplayName,
+                    onConfirmDelete: { reason in
+                        pendingMarkerToDelete = nil
+                        Task { await deletePendingMarker(target, reason: reason) }
+                    },
+                    onCancel: { pendingMarkerToDelete = nil }
+                )
+                .presentationDetents([.medium])
+            }
+        }
+    }
+
+    private func displayName(_ marker: MarkerDto) -> String {
+        let name = marker.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Marker #\(marker.id)" : name
     }
 
     private var pendingEmptyTitle: String {
@@ -895,7 +936,38 @@ struct ModerationDashboardView: View {
         )
     }
 
-    private func queueRow(_ marker: MarkerDto) -> some View {
+    private func pendingQueueRow(_ marker: MarkerDto) -> some View {
+        Button {
+            editingDestination = AdminDestination(markerId: marker.id, otp: nil)
+        } label: {
+            pendingMarkerRow(marker)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(TestIds.shared.MODERATION_PENDING_MARKER_ROW)
+        // No destructive role: it removes the row before the user confirms.
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button {
+                markerToReject = marker
+            } label: {
+                Label("Reject", systemImage: "xmark.circle")
+            }
+            .tint(LahmColors.primaryDark)
+            .accessibilityIdentifier(TestIds.shared.MODERATION_REJECT_BUTTON)
+
+            Button {
+                pendingMarkerToDelete = marker
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            .tint(LahmColors.alert)
+            .accessibilityIdentifier(TestIds.shared.MODERATION_DELETE_PERMANENTLY_BUTTON)
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+    }
+
+    private func rejectedQueueRow(_ marker: MarkerDto) -> some View {
         VStack(alignment: .trailing, spacing: 4) {
             Button {
                 editingDestination = AdminDestination(markerId: marker.id, otp: nil)
@@ -903,15 +975,14 @@ struct ModerationDashboardView: View {
                 pendingMarkerRow(marker)
             }
             .buttonStyle(.plain)
-            Button(marker.isRejected ? "Delete Permanently" : "Reject") {
-                if marker.isRejected { permanentDeleteTarget = marker }
-                else { markerToReject = marker }
+            Button("Delete Permanently") {
+                permanentDeleteTarget = marker
             }
             .buttonStyle(.plain)
             .font(.subheadline.weight(.semibold))
             .foregroundColor(LahmColors.alert)
             .frame(minHeight: 44)
-            .accessibilityIdentifier(marker.isRejected ? TestIds.shared.MODERATION_DELETE_PERMANENTLY_BUTTON : TestIds.shared.MODERATION_REJECT_BUTTON)
+            .accessibilityIdentifier(TestIds.shared.MODERATION_DELETE_PERMANENTLY_BUTTON)
         }
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
@@ -927,7 +998,7 @@ struct ModerationDashboardView: View {
             } else if rejectedMarkers.isEmpty {
                 Text("No rejected markers").foregroundColor(LahmColors.textSecondary)
             }
-            ForEach(rejectedMarkers, id: \.id) { marker in queueRow(marker) }
+            ForEach(rejectedMarkers, id: \.id) { marker in rejectedQueueRow(marker) }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -2158,6 +2229,24 @@ struct ModerationDashboardView: View {
     }
 
     private func rejectMarker(_ marker: MarkerDto, reason: String? = nil) async {
+        await removeFromPending(marker, verb: "Rejected", fallbackError: "Failed to reject marker.") {
+            let token = try await appState.container.authSession.getValidAccessToken(forceRefresh: false)
+            _ = try await appState.container.moderationApi.rejectMarker(accessToken: token, markerId: marker.id, moderatorNote: reason)
+        }
+    }
+
+    private func deletePendingMarker(_ marker: MarkerDto, reason: String? = nil) async {
+        await removeFromPending(marker, verb: "Deleted", fallbackError: "Failed to delete marker.") {
+            try await appState.container.moderationApi.deleteMarker(markerId: marker.id, reason: reason)
+        }
+    }
+
+    private func removeFromPending(
+        _ marker: MarkerDto,
+        verb: String,
+        fallbackError: String,
+        request: () async throws -> Void
+    ) async {
         pendingError = ""
         let originalIndex = pendingMarkers.firstIndex(where: { $0.id == marker.id })
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
@@ -2166,10 +2255,8 @@ struct ModerationDashboardView: View {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
 
         do {
-            let token = try await appState.container.authSession.getValidAccessToken(forceRefresh: false)
-            _ = try await appState.container.moderationApi.rejectMarker(accessToken: token, markerId: marker.id, moderatorNote: reason)
-            let label = marker.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            appState.showToast("Rejected \"\(label.isEmpty ? "Marker #\(marker.id)" : label)\".")
+            try await request()
+            appState.showToast("\(verb) \"\(displayName(marker))\".")
         } catch {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                 if !pendingMarkers.contains(where: { $0.id == marker.id }) {
@@ -2178,7 +2265,7 @@ struct ModerationDashboardView: View {
                 }
             }
             pendingError = error.localizedDescription.isEmpty
-                ? "Failed to reject marker."
+                ? fallbackError
                 : error.localizedDescription
         }
     }

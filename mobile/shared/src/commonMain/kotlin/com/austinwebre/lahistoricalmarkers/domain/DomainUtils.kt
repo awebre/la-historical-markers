@@ -369,6 +369,7 @@ object TestIds {
     const val MODERATION_DASHBOARD_BUTTON = "moderation_dashboard_button"
     const val MODERATION_TAB_PENDING = "moderation_tab_pending"
     const val MODERATION_TAB_REJECTED = "moderation_tab_rejected"
+    const val MODERATION_PENDING_MARKER_ROW = "moderation_pending_marker_row"
     const val MODERATION_REJECT_BUTTON = "moderation_reject_button"
     const val MODERATION_DELETE_PERMANENTLY_BUTTON = "moderation_delete_permanently_button"
     const val ADMIN_PRIOR_REJECTIONS_WARNING = "admin_prior_rejections_warning"

@@ -397,6 +397,7 @@ The tone is a quiet Louisiana field guide: parchment, bronze, brass, and cypress
 | Use one solid `primary` action in each view                               | Put two solid buttons side by side                                   |
 | Use `alert` for all destructive and error elements                        | Add another red, or use `#B91C1C` outside the final account deletion |
 | Use a quiet red row or ghost button to start a deletion, then confirm it  | Put a filled red button in a list or a sheet footer                  |
+| Use a swipe for quick list actions, then confirm: Reject in `primary`, Delete in `alert` | Repeat a reject or delete button on each row of the pending list |
 | Use brass or neutral banners for problems that the user can recover from  | Show each problem as a red error                                     |
 | Align the kicker, heading, and body to the same 18 leading edge           | Mix centered and left-aligned text in one step                       |
 | Use serif for titles and marker names                                     | Use serif for body text, labels, or buttons                          |

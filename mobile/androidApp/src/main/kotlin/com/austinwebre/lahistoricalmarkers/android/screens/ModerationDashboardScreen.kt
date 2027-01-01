@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallMerge
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -92,6 +93,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -490,6 +494,7 @@ private fun PendingMarkersTab(
     var selectedFilter by remember { mutableStateOf(PendingQueueFilter.ALL) }
     var busyPhotoIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var markerToReject by remember { mutableStateOf<MarkerDto?>(null) }
+    var markerToDelete by remember { mutableStateOf<MarkerDto?>(null) }
     var pendingPhotoToReject by remember { mutableStateOf<PendingPhotoDto?>(null) }
     var lightboxPhotoUrl by remember { mutableStateOf<String?>(null) }
 
@@ -499,22 +504,32 @@ private fun PendingMarkersTab(
         }
     }
 
-    fun rejectPendingMarker(marker: MarkerDto, reason: String? = null) {
+    fun removePendingMarker(marker: MarkerDto, verb: String, fallbackError: String, request: suspend () -> Unit) {
         markers = markers.filterNot { it.id == marker.id }
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         scope.launch {
-            runCatching { container.moderationApi.rejectMarker(container.authSession.getValidAccessToken(), marker.id, reason) }
+            runCatching { request() }
                 .onSuccess {
                     val label = marker.name.trim().ifBlank { "Marker #${marker.id}" }
-                    onToast("Rejected \"$label\".")
+                    onToast("$verb \"$label\".")
                 }
                 .onFailure { t ->
                     if (t is CancellationException) throw t
                     onRequestRefresh()
-                    onToast(t.message?.trim()?.takeIf { it.isNotBlank() } ?: "Failed to reject marker.")
+                    onToast(t.message?.trim()?.takeIf { it.isNotBlank() } ?: fallbackError)
                 }
         }
     }
+
+    fun rejectPendingMarker(marker: MarkerDto, reason: String?) =
+        removePendingMarker(marker, "Rejected", "Failed to reject marker.") {
+            container.moderationApi.rejectMarker(container.authSession.getValidAccessToken(), marker.id, reason)
+        }
+
+    fun deletePendingMarker(marker: MarkerDto, reason: String?) =
+        removePendingMarker(marker, "Deleted", "Failed to delete marker.") {
+            container.moderationApi.deleteMarker(marker.id, reason)
+        }
 
     fun approvePendingPhoto(photo: PendingPhotoDto) {
         scope.launch {
@@ -665,53 +680,37 @@ private fun PendingMarkersTab(
                                 val photoCount = photoUrls.size
                                 val dismissState = rememberSwipeToDismissBoxState(
                                     confirmValueChange = { value ->
-                                        if (value == SwipeToDismissBoxValue.EndToStart) {
-                                            markerToReject = marker
-                                            false
-                                        } else {
-                                            false
+                                        when (value) {
+                                            SwipeToDismissBoxValue.EndToStart -> markerToReject = marker
+                                            SwipeToDismissBoxValue.StartToEnd -> markerToDelete = marker
+                                            SwipeToDismissBoxValue.Settled -> Unit
                                         }
+                                        // The card stays until the dialog confirms the action.
+                                        false
                                     },
                                 )
                                 SwipeToDismissBox(
                                     state = dismissState,
-                                    enableDismissFromStartToEnd = false,
+                                    enableDismissFromStartToEnd = true,
                                     enableDismissFromEndToStart = true,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .animateItem(),
                                     backgroundContent = {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .clip(RoundedCornerShape(20.dp))
-                                                .background(palette.alert)
-                                                .padding(horizontal = 22.dp),
-                                            contentAlignment = Alignment.CenterEnd,
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Delete,
-                                                    contentDescription = "Reject",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(20.dp),
-                                                )
-                                                Text(
-                                                    text = "Reject",
-                                                    color = Color.White,
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                            }
-                                        }
+                                        PendingSwipeBackground(deleting = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd)
                                     },
                                 ) {
                                     Surface(
                                         onClick = { onEditMarker(marker.id) },
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag(TestIds.MODERATION_PENDING_MARKER_ROW)
+                                            .semantics {
+                                                customActions = listOf(
+                                                    CustomAccessibilityAction("Reject") { markerToReject = marker; true },
+                                                    CustomAccessibilityAction("Delete") { markerToDelete = marker; true },
+                                                )
+                                            },
                                         shape = RoundedCornerShape(20.dp),
                                         color = palette.surface,
                                         border = BorderStroke(1.dp, palette.borderSubtle),
@@ -807,10 +806,6 @@ private fun PendingMarkersTab(
                                                         }
                                                     }
                                                 }
-                                                TextButton(
-                                                    onClick = { markerToReject = marker },
-                                                    modifier = Modifier.testTag(TestIds.MODERATION_REJECT_BUTTON),
-                                                ) { Text("Reject", color = palette.alert) }
                                             }
                                             if (marker.resubmittedAt != null) {
                                                 StatusPill("Resubmitted", palette.accent)
@@ -856,6 +851,28 @@ private fun PendingMarkersTab(
         )
     }
 
+    markerToDelete?.let { target ->
+        val name = target.name.ifBlank { "Untitled Marker #${target.id}" }
+        if (target.hasSubmitter) {
+            DeleteMarkerReasonDialog(
+                markerId = target.id,
+                markerName = name,
+                submitterDisplayName = target.submittedByDisplayName,
+                onConfirmDelete = { reason ->
+                    markerToDelete = null
+                    deletePendingMarker(target, reason)
+                },
+                onDismiss = { markerToDelete = null },
+            )
+        } else {
+            ConfirmDialog(
+                message = "Permanently delete \"$name\" (#${target.id})? This cannot be undone.",
+                onConfirm = { deletePendingMarker(target, null) },
+                onDismiss = { markerToDelete = null },
+            )
+        }
+    }
+
     pendingPhotoToReject?.let { photo ->
         if (photo.hasSubmitter) {
             RejectPendingPhotoReasonDialog(
@@ -880,6 +897,34 @@ private fun PendingMarkersTab(
         FullscreenPhotoLightboxDialog(
             model = url,
             onDismiss = { lightboxPhotoUrl = null },
+        )
+    }
+}
+
+@Composable
+private fun PendingSwipeBackground(deleting: Boolean) {
+    val palette = lahmPalette
+    val content = if (deleting) palette.onAlert else palette.onPrimary
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .clip(RoundedCornerShape(20.dp))
+            .background(if (deleting) palette.alert else palette.primary)
+            .padding(horizontal = 22.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, if (deleting) Alignment.Start else Alignment.End),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = if (deleting) Icons.Filled.Delete else Icons.Filled.Cancel,
+            contentDescription = null,
+            tint = content,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = if (deleting) "Delete" else "Reject",
+            color = content,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
         )
     }
 }

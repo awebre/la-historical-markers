@@ -240,9 +240,9 @@ export async function setupDeviceInBatonRouge({
   await setSimulatedLocation(device, BATON_ROUGE_COORDS);
 
   if (acceptTerms) {
-    // Only wait the full 8s when state was cleared; otherwise use a fast 1.5s probe
-    // so specs with already-accepted terms don't burn 8s waiting for a hidden modal.
-    await acceptTermsIfVisible(screen, clearState ? 8_000 : 1_500);
+    // Cleared state always shows the modal, but the first launch after an install can take
+    // longer than 30s on an Android emulator. Otherwise use a fast 1.5s probe.
+    await acceptTermsIfVisible(screen, clearState ? 60_000 : 1_500);
   }
 }
 

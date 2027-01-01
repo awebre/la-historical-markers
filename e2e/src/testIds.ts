@@ -121,6 +121,7 @@ export const TestIds = {
   // Moderation
   MODERATION_DASHBOARD_BUTTON: 'moderation_dashboard_button',
   MODERATION_TAB_REJECTED: 'moderation_tab_rejected',
+  MODERATION_PENDING_MARKER_ROW: 'moderation_pending_marker_row',
   MODERATION_REJECT_BUTTON: 'moderation_reject_button',
   MODERATION_DELETE_PERMANENTLY_BUTTON: 'moderation_delete_permanently_button',
   MODERATION_TAB_PENDING: 'moderation_tab_pending',
