@@ -179,7 +179,7 @@ jobs:
           echo "=== Embedded archive entitlements ==="
           codesign -d --entitlements :- "$APP_PATH"
 
-      - name: Cloud-Sign & Upload to App Store Connect (TestFlight)
+      - name: Cloud-Sign & Export IPA
         working-directory: mobile/iosApp
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -193,6 +193,47 @@ jobs:
             -authenticationKeyPath "$ASC_KEY_PATH" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      # Export re-signs the app, so only the exported IPA shows what ships.
+      - name: Verify signed IPA entitlements
+        run: |
+          unzip -q "$RUNNER_TEMP/export/LAHistoricalMarkers.ipa" -d "$RUNNER_TEMP/ipa"
+          APP_PATH="$RUNNER_TEMP/ipa/Payload/LAHistoricalMarkers.app"
+          SIGNED="$RUNNER_TEMP/signed-entitlements.plist"
+          codesign --verify --strict "$APP_PATH"
+          codesign -d --entitlements - --xml "$APP_PATH" > "$SIGNED"
+          echo "=== Signed IPA entitlements ==="
+          plutil -p "$SIGNED"
+
+          missing=0
+          require() {
+            if ! /usr/libexec/PlistBuddy -c "Print :$1" "$SIGNED" 2>/dev/null | sed 's/^ *//' | grep -Fxq -- "$2"; then
+              echo "::error::Signed IPA entitlement $1 does not contain $2"
+              missing=1
+            fi
+          }
+          require application-identifier 694EQ53NPH.com.austinwebre.lahistoricalmarkers
+          require aps-environment production
+          require com.apple.developer.associated-domains applinks:api.lahistoricalmarkers.com
+          require com.apple.developer.associated-domains webcredentials:api.lahistoricalmarkers.com
+          exit $missing
+
+      - name: Upload verified IPA to App Store Connect (TestFlight)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          API_PRIVATE_KEYS_DIR: ${{ runner.temp }}
+        run: |
+          set -o pipefail
+          xcrun altool --upload-app -f "$RUNNER_TEMP/export/LAHistoricalMarkers.ipa" \
+            -t ios \
+            --api-key "$ASC_KEY_ID" \
+            --api-issuer "$ASC_ISSUER_ID" 2>&1 | tee "$RUNNER_TEMP/altool.log"
+          # Some altool versions exit 0 after a failed upload.
+          if grep -Eq "UPLOAD FAILED|ERROR:" "$RUNNER_TEMP/altool.log"; then
+            echo "::error::altool reported an upload failure"
+            exit 1
+          fi
 
       - name: Clean up App Store Connect key
         if: always()
