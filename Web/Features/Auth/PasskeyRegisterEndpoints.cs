@@ -156,17 +156,20 @@ public sealed class PasskeyRegisterVerifyEndpoint : Endpoint<PasskeyRegisterVeri
     private readonly AuthChallengeService challengeService;
     private readonly DapperUserStore userStore;
     private readonly SessionService sessionService;
+    private readonly AdminSecurityAlerts alerts;
 
     public PasskeyRegisterVerifyEndpoint(
         IPasskeyHandler<AppUser> passkeyHandler,
         AuthChallengeService challengeService,
         DapperUserStore userStore,
-        SessionService sessionService)
+        SessionService sessionService,
+        AdminSecurityAlerts alerts)
     {
         this.passkeyHandler = passkeyHandler;
         this.challengeService = challengeService;
         this.userStore = userStore;
         this.sessionService = sessionService;
+        this.alerts = alerts;
     }
 
     public override void Configure()
@@ -215,6 +218,10 @@ public sealed class PasskeyRegisterVerifyEndpoint : Endpoint<PasskeyRegisterVeri
             : req.DeviceLabel.Trim();
         attestationResult.Passkey.Name = rawLabel.Length <= 128 ? rawLabel : rawLabel[..128];
 
+        // Device-link codes also use invites, but they target an account that already exists.
+        var isNewAccount = challenge.UserId is not { } challengeUserId ||
+            await userStore.FindByGuidAsync(challengeUserId, ct) is null;
+
         var (success, error, user, roles) = await userStore.CompletePasskeyRegistrationAsync(
             challenge,
             attestationResult.Passkey,
@@ -226,6 +233,10 @@ public sealed class PasskeyRegisterVerifyEndpoint : Endpoint<PasskeyRegisterVeri
             await Send.ErrorsAsync(400, ct);
             return;
         }
+
+        await (isNewAccount
+            ? alerts.InviteAcceptedAsync(user, roles)
+            : alerts.PasskeyAddedAsync(user, roles, attestationResult.Passkey.Name));
 
         var response = await sessionService.CreateSessionAsync(
             user,

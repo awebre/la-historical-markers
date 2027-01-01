@@ -11,6 +11,7 @@ param apiAppName = 'lahm-prod'
 param workersAppName = 'lahm-workers-prod'
 param fromEmail = 'noreply@lahistoricalmarkers.com'
 param notificationToEmails = 'austin@thewebres.com'
+param securityAlertEmails = 'dev@thewebres.com'
 param photosBaseUrl = 'https://photos.lahistoricalmarkers.com/marker-photos'
 param deepLinkBaseUrl = 'lahm:///admin/marker/'
 param enableCloudflareIpRestrictions = true

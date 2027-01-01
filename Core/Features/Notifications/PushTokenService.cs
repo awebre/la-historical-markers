@@ -240,6 +240,19 @@ public sealed class PushTokenService : BaseSqlService
                       WHERE r.[UserId] = u.[Id]
                         AND r.[Role] IN ('Admin', 'Moderator')
                   )"),
+            // Admins cannot opt out, so this ignores the Notify* preferences.
+            ModeratorNotificationKind.SecurityAlert => await connection.QueryAsync<string>(
+                @"
+                SELECT DISTINCT t.[Token]
+                FROM [dbo].[DevicePushTokens] t
+                INNER JOIN [dbo].[Users] u ON u.[Id] = t.[UserId]
+                WHERE u.[IsActive] = 1
+                  AND EXISTS (
+                      SELECT 1
+                      FROM [dbo].[UserRoles] r
+                      WHERE r.[UserId] = u.[Id]
+                        AND r.[Role] = 'Admin'
+                  )"),
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
 

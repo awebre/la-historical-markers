@@ -51,6 +51,9 @@ param fromEmail string = 'noreply@lahistoricalmarkers.com'
 @description('Comma-separated email addresses that receive moderation notifications.')
 param notificationToEmails string = 'austin@thewebres.com'
 
+@description('Comma-separated email addresses that receive admin security alerts.')
+param securityAlertEmails string = 'dev@thewebres.com'
+
 @description('Public base URL for marker photos rendered in moderation notification emails.')
 param photosBaseUrl string = 'https://photos.lahistoricalmarkers.com/marker-photos'
 
@@ -123,6 +126,8 @@ var queueNames = [
   'la-hm-invites-poison'
   'la-hm-submission-updates'
   'la-hm-submission-updates-poison'
+  'la-hm-security-alerts'
+  'la-hm-security-alerts-poison'
 ]
 
 resource managedEnvironment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
@@ -402,6 +407,10 @@ resource workersApp 'Microsoft.App/containerApps@2025-01-01' = if (!migrationOnl
               value: notificationToEmails
             }
             {
+              name: 'NotificationSettings__SecurityAlertEmails'
+              value: securityAlertEmails
+            }
+            {
               name: 'NotificationSettings__PhotosBaseUrl'
               value: photosBaseUrl
             }
@@ -464,6 +473,15 @@ resource workersApp 'Microsoft.App/containerApps@2025-01-01' = if (!migrationOnl
               accountName: queuesStorageAccount.name
               identity: 'system'
               queueName: 'la-hm-submission-updates'
+              queueLength: 1
+            }
+          }
+          {
+            name: 'security-alerts'
+            azureQueue: {
+              accountName: queuesStorageAccount.name
+              identity: 'system'
+              queueName: 'la-hm-security-alerts'
               queueLength: 1
             }
           }

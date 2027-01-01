@@ -8,7 +8,8 @@ public enum ModeratorNotificationKind
 {
     PendingMarker,
     UserReport,
-    UserFeedback
+    UserFeedback,
+    SecurityAlert
 }
 
 public sealed class RegisterPushTokenRequest

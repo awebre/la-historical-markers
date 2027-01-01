@@ -2369,7 +2369,9 @@ struct ModerationDashboardView: View {
         invitesError = ""
         defer { busyInviteIds.remove(invite.id) }
         do {
-            try await appState.container.authSession.revokeInvite(inviteId: invite.id)
+            try await withStepUpReauth {
+                try await appState.container.authSession.revokeInvite(inviteId: invite.id)
+            }
             appState.showToast("Invite revoked.")
             await loadInvites()
         } catch {

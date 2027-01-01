@@ -107,6 +107,16 @@ public sealed class AspireTestFixture : IAsyncLifetime
         string displayName,
         params string[] roles)
     {
+        var (userId, freshToken, _) = await CreateTestUserWithStaleTokenAsync(userName, displayName, roles);
+        return (userId, freshToken);
+    }
+
+    /// <summary>Also returns a token whose passkey check is too old for step-up endpoints.</summary>
+    public async Task<(Guid UserId, string AccessToken, string StaleAccessToken)> CreateTestUserWithStaleTokenAsync(
+        string userName,
+        string displayName,
+        params string[] roles)
+    {
         var userId = Guid.NewGuid();
         var securityStamp = Guid.NewGuid().ToString("N");
 
@@ -148,7 +158,8 @@ public sealed class AspireTestFixture : IAsyncLifetime
             CreatedAt = DateTimeOffset.UtcNow,
         };
         var (jwt, _) = jwtService.CreateAccessToken(appUser, roles, passkeyVerifiedAt: DateTimeOffset.UtcNow);
-        return (userId, jwt);
+        var (staleJwt, _) = jwtService.CreateAccessToken(appUser, roles, passkeyVerifiedAt: DateTimeOffset.UtcNow.AddHours(-1));
+        return (userId, jwt, staleJwt);
     }
 
     public HttpRequestMessage AuthedRequest(HttpMethod method, string path, string accessToken, object? jsonBody = null)

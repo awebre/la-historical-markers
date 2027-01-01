@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text;
 using LaHistoricalMarkers.Core.Features.Authentication;
+using LaHistoricalMarkers.Core.Features.Notifications;
 using LAHistoricalMarkers.Core.Settings;
 using LAHistoricalMarkers.Web.Security;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -99,6 +100,8 @@ public static class AuthFeatureRegistration
         services.AddScoped<AccountDeletionService>();
         services.AddScoped<AuthChallengeService>();
         services.AddScoped<InviteService>();
+        services.AddSingleton<SecurityAlertPublisher>();
+        services.AddScoped<AdminSecurityAlerts>();
         services.AddScoped<BootstrapInviteSeeder>();
         services.AddScoped<IAuthorizationHandler, ActiveUserRoleHandler>();
 

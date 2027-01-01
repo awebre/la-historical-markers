@@ -17,4 +17,6 @@ public class QueueSettings
     public string InviteEmailQueue { get; set; } = "la-hm-invites";
 
     public string SubmissionUpdateQueue { get; set; } = "la-hm-submission-updates";
+
+    public string SecurityAlertQueue { get; set; } = "la-hm-security-alerts";
 }

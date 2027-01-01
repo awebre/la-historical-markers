@@ -42,7 +42,11 @@ public sealed class DeleteAccountRequest
     public bool DeletePendingSubmissions { get; set; } = false;
 }
 
-public sealed class DeleteAccountEndpoint(AccountDeletionService service, ImageStorageService storage)
+public sealed class DeleteAccountEndpoint(
+    AccountDeletionService service,
+    ImageStorageService storage,
+    DapperUserStore userStore,
+    AdminSecurityAlerts alerts)
     : Endpoint<DeleteAccountRequest, AccountDeletionResponseDto>
 {
     public override void Configure()
@@ -59,6 +63,8 @@ public sealed class DeleteAccountEndpoint(AccountDeletionService service, ImageS
             return;
         }
 
+        var user = await userStore.FindByGuidAsync(id, ct);
+        var roles = await userStore.GetRolesAsync(id, ct);
         var result = await service.DeleteAccountAsync(id, req.DeletePendingSubmissions, storage, ct);
         switch (result.Status)
         {
@@ -72,6 +78,11 @@ public sealed class DeleteAccountEndpoint(AccountDeletionService service, ImageS
                     WebJsonContext.Default.AccountDeletionConflict, cancellationToken: ct);
                 return;
             default:
+                if (user is not null)
+                {
+                    await alerts.AccountDeletedAsync(user, roles);
+                }
+
                 await Send.OkAsync(new AccountDeletionResponseDto(result.DeletedPendingMarkersCount,
                     result.DeletedPendingPhotosCount, result.AnonymizedApprovedMarkersCount,
                     result.AnonymizedApprovedPhotosCount), ct);

@@ -34,10 +34,12 @@ public sealed class CreateInviteRequest
 public sealed class CreateInviteEndpoint : Endpoint<CreateInviteRequest, InviteSummaryDto>
 {
     private readonly InviteService inviteService;
+    private readonly AdminSecurityAlerts alerts;
 
-    public CreateInviteEndpoint(InviteService inviteService)
+    public CreateInviteEndpoint(InviteService inviteService, AdminSecurityAlerts alerts)
     {
         this.inviteService = inviteService;
+        this.alerts = alerts;
     }
 
     public override void Configure()
@@ -76,6 +78,7 @@ public sealed class CreateInviteEndpoint : Endpoint<CreateInviteRequest, InviteS
         }
 
         var created = await inviteService.CreateInviteAsync(req.Email, role, userId, ct);
+        await alerts.InviteCreatedAsync(userId, created);
         await Send.OkAsync(created, ct);
     }
 }
@@ -88,10 +91,12 @@ public sealed class InviteIdRequest
 public sealed class ResendInviteEndpoint : Endpoint<InviteIdRequest, InviteSummaryDto>
 {
     private readonly InviteService inviteService;
+    private readonly AdminSecurityAlerts alerts;
 
-    public ResendInviteEndpoint(InviteService inviteService)
+    public ResendInviteEndpoint(InviteService inviteService, AdminSecurityAlerts alerts)
     {
         this.inviteService = inviteService;
+        this.alerts = alerts;
     }
 
     public override void Configure()
@@ -102,6 +107,12 @@ public sealed class ResendInviteEndpoint : Endpoint<InviteIdRequest, InviteSumma
 
     public override async Task HandleAsync(InviteIdRequest req, CancellationToken ct)
     {
+        if (!User.TryGetUserId(out var userId))
+        {
+            await Send.UnauthorizedAsync(ct);
+            return;
+        }
+
         if (!User.HasRecentPasskeyAuth())
         {
             await HttpContext.Response.WriteReauthRequiredAsync(ct);
@@ -112,6 +123,7 @@ public sealed class ResendInviteEndpoint : Endpoint<InviteIdRequest, InviteSumma
         switch (outcome)
         {
             case ResendInviteOutcome.Queued when invite is not null:
+                await alerts.InviteResentAsync(userId, invite);
                 await Send.OkAsync(invite, ct);
                 return;
             case ResendInviteOutcome.NotFound:
@@ -132,10 +144,12 @@ public sealed class ResendInviteEndpoint : Endpoint<InviteIdRequest, InviteSumma
 public sealed class RevokeInviteEndpoint : Endpoint<InviteIdRequest, EmptyResponse>
 {
     private readonly InviteService inviteService;
+    private readonly AdminSecurityAlerts alerts;
 
-    public RevokeInviteEndpoint(InviteService inviteService)
+    public RevokeInviteEndpoint(InviteService inviteService, AdminSecurityAlerts alerts)
     {
         this.inviteService = inviteService;
+        this.alerts = alerts;
     }
 
     public override void Configure()
@@ -146,13 +160,26 @@ public sealed class RevokeInviteEndpoint : Endpoint<InviteIdRequest, EmptyRespon
 
     public override async Task HandleAsync(InviteIdRequest req, CancellationToken ct)
     {
+        if (!User.TryGetUserId(out var userId))
+        {
+            await Send.UnauthorizedAsync(ct);
+            return;
+        }
+
+        if (!User.HasRecentPasskeyAuth())
+        {
+            await HttpContext.Response.WriteReauthRequiredAsync(ct);
+            return;
+        }
+
         var revoked = await inviteService.RevokeInviteAsync(req.Id, ct);
-        if (!revoked)
+        if (revoked is null)
         {
             await Send.NotFoundAsync(ct);
             return;
         }
 
+        await alerts.InviteRevokedAsync(userId, revoked);
         await Send.NoContentAsync(ct);
     }
 }

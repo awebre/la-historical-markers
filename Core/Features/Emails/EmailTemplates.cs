@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Net;
 using LaHistoricalMarkers.Core.Features.Moderation;
+using LaHistoricalMarkers.Core.Features.Notifications;
 
 namespace LaHistoricalMarkers.Core.Features.Emails;
 
@@ -133,5 +134,20 @@ public static class EmailTemplates
             <div style="margin:0;padding:16px;background-color:#F3ECE0;border-left:4px solid #C89B54;border-radius:8px;white-space:pre-line;">{WebUtility.HtmlEncode(feedback)}</div>
             """;
         return (text, WrapHtml("Community Feedback", "New User Feedback", inner));
+    }
+
+    public static (string Text, string Html) BuildSecurityAlertEmail(SecurityAlertQueueMessage alert)
+    {
+        var when = alert.OccurredAt.ToUniversalTime().ToString("MMMM d, yyyy h:mm:ss tt 'UTC'", CultureInfo.InvariantCulture);
+        const string advice = "If you did not expect this, sign in and review the invites and passkeys now.";
+        var text = $"{alert.Action}\n\n{alert.Details}\n\nBy: {alert.Actor}\nWhen: {when}\n\n{advice}";
+        var inner =
+            $"""
+            <div style="margin:0 0 16px 0;padding:16px;background-color:#F3ECE0;border-left:4px solid #C0483A;border-radius:8px;">{WebUtility.HtmlEncode(alert.Details)}</div>
+            <p style="margin:0 0 4px 0;"><strong>By:</strong> {WebUtility.HtmlEncode(alert.Actor)}</p>
+            <p style="margin:0 0 16px 0;"><strong>When:</strong> {WebUtility.HtmlEncode(when)}</p>
+            <p style="margin:0;">{advice}</p>
+            """;
+        return (text, WrapHtml("Security Alert", alert.Action, inner));
     }
 }

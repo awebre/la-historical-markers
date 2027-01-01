@@ -115,6 +115,22 @@ public sealed class ModeratorPushService
         return DispatchBestEffortAsync(ModeratorNotificationKind.UserFeedback, message, cancellationToken);
     }
 
+    public Task NotifySecurityAlertAsync(SecurityAlertQueueMessage alert, CancellationToken cancellationToken = default)
+    {
+        var message = new PushNotificationMessage
+        {
+            Title = $"Security alert: {alert.Action}",
+            Body = Truncate($"{alert.Details} By {alert.Actor}.", 200),
+            Data = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["type"] = "security_alert",
+                ["tab"] = "invites"
+            }
+        };
+
+        return DispatchBestEffortAsync(ModeratorNotificationKind.SecurityAlert, message, cancellationToken);
+    }
+
     private async Task DispatchBestEffortAsync(
         ModeratorNotificationKind kind,
         PushNotificationMessage message,

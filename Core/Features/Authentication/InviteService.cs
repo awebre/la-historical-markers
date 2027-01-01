@@ -188,19 +188,23 @@ public class InviteService : BaseSqlService
         return (ResendInviteOutcome.Queued, MapSummary(updated), null);
     }
 
-    public async Task<bool> RevokeInviteAsync(Guid inviteId, CancellationToken cancellationToken = default)
+    public async Task<InviteSummaryDto?> RevokeInviteAsync(Guid inviteId, CancellationToken cancellationToken = default)
     {
         await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
 
-        var affected = await connection.ExecuteAsync(
+        var revoked = await connection.QuerySingleOrDefaultAsync<InviteRecord>(
             @"
                 UPDATE [dbo].[Invites]
                 SET [RevokedAt] = SYSUTCDATETIME()
+                OUTPUT INSERTED.[Id], INSERTED.[Email], INSERTED.[TargetRole], INSERTED.[TargetUserId],
+                       INSERTED.[CreatedByUserId], INSERTED.[CodeHash],
+                       INSERTED.[ResendCount], INSERTED.[SentAt], INSERTED.[ExpiresAt],
+                       INSERTED.[UsedAt], INSERTED.[RevokedAt], INSERTED.[CreatedAt]
                 WHERE [Id] = @Id AND [UsedAt] IS NULL AND [RevokedAt] IS NULL",
             new { Id = inviteId, cancellationToken });
 
-        return affected > 0;
+        return revoked is null ? null : MapSummary(revoked);
     }
 
     public async Task<DeviceLinkCodeResult> CreateDeviceLinkCodeAsync(

@@ -39,12 +39,12 @@ public sealed class DeleteMyPasskeyRequest
 public sealed class DeleteMyPasskeyEndpoint : Endpoint<DeleteMyPasskeyRequest, EmptyResponse>
 {
     private readonly DapperUserStore userStore;
-    private readonly SessionService sessionService;
+    private readonly AdminSecurityAlerts alerts;
 
-    public DeleteMyPasskeyEndpoint(DapperUserStore userStore, SessionService sessionService)
+    public DeleteMyPasskeyEndpoint(DapperUserStore userStore, AdminSecurityAlerts alerts)
     {
         this.userStore = userStore;
-        this.sessionService = sessionService;
+        this.alerts = alerts;
     }
 
     public override void Configure()
@@ -86,6 +86,7 @@ public sealed class DeleteMyPasskeyEndpoint : Endpoint<DeleteMyPasskeyRequest, E
             return;
         }
 
+        var roles = await userStore.GetRolesAsync(userId, ct);
         var outcome = await userStore.DeletePasskeyIfNotLastAsync(userId, credentialId, ct);
         if (outcome == DeletePasskeyOutcome.LastPasskey)
         {
@@ -100,6 +101,7 @@ public sealed class DeleteMyPasskeyEndpoint : Endpoint<DeleteMyPasskeyRequest, E
             return;
         }
 
+        await alerts.PasskeyRemovedAsync(currentUser, roles);
         // Sessions and open device-link codes were atomically revoked inside DeletePasskeyIfNotLastAsync.
         await Send.NoContentAsync(ct);
     }
@@ -109,11 +111,13 @@ public sealed class CreateDeviceLinkCodeEndpoint : EndpointWithoutRequest<Device
 {
     private readonly DapperUserStore userStore;
     private readonly InviteService inviteService;
+    private readonly AdminSecurityAlerts alerts;
 
-    public CreateDeviceLinkCodeEndpoint(DapperUserStore userStore, InviteService inviteService)
+    public CreateDeviceLinkCodeEndpoint(DapperUserStore userStore, InviteService inviteService, AdminSecurityAlerts alerts)
     {
         this.userStore = userStore;
         this.inviteService = inviteService;
+        this.alerts = alerts;
     }
 
     public override void Configure()
@@ -145,6 +149,7 @@ public sealed class CreateDeviceLinkCodeEndpoint : EndpointWithoutRequest<Device
 
         var roles = await userStore.GetRolesAsync(user.Id, ct);
         var result = await inviteService.CreateDeviceLinkCodeAsync(user, roles, ct);
+        await alerts.DeviceLinkCodeCreatedAsync(user, roles);
         await Send.OkAsync(result, ct);
     }
 }

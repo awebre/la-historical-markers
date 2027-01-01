@@ -1892,7 +1892,11 @@ private fun InvitesTab(
             onConfirm = {
                 busyInviteId = target.id
                 scope.launch {
-                    runCatching { container.authSession.revokeInvite(target.id) }
+                    runCatching {
+                        withStepUpReauth(container, context, passkeyProvider) {
+                            container.authSession.revokeInvite(target.id)
+                        }
+                    }
                         .onSuccess {
                             onToast("Invite revoked.")
                             localRefresh++

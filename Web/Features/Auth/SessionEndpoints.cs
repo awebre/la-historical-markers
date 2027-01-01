@@ -210,10 +210,12 @@ public sealed class DeactivateUserRequest
 public sealed class DeactivateUserEndpoint : Endpoint<DeactivateUserRequest, EmptyResponse>
 {
     private readonly DapperUserStore userStore;
+    private readonly AdminSecurityAlerts alerts;
 
-    public DeactivateUserEndpoint(DapperUserStore userStore)
+    public DeactivateUserEndpoint(DapperUserStore userStore, AdminSecurityAlerts alerts)
     {
         this.userStore = userStore;
+        this.alerts = alerts;
     }
 
     public override void Configure()
@@ -264,12 +266,16 @@ public sealed class DeactivateUserEndpoint : Endpoint<DeactivateUserRequest, Emp
             return;
         }
 
+        var target = await userStore.FindByGuidAsync(req.UserId, ct);
+        var targetRoles = await userStore.GetRolesAsync(req.UserId, ct);
         var deactivated = await userStore.DeactivateUserAsync(req.UserId, ct);
         if (!deactivated)
         {
             await Send.NotFoundAsync(ct);
             return;
         }
+
+        await alerts.UserDeactivatedAsync(actorUserId, target, req.UserId, targetRoles);
 
         await Send.NoContentAsync(ct);
     }
