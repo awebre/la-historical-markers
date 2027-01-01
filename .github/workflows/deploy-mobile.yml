@@ -228,9 +228,9 @@ jobs:
             -t ios \
             --api-key "$ASC_KEY_ID" \
             --api-issuer "$ASC_ISSUER_ID" 2>&1 | tee "$RUNNER_TEMP/altool.log"
-          # Some altool versions exit 0 after a failed upload.
-          if grep -Eq "UPLOAD FAILED|ERROR:" "$RUNNER_TEMP/altool.log"; then
-            echo "::error::altool reported an upload failure"
+          # altool can exit 0 after a failed upload, and can log ERROR lines on a good one.
+          if ! grep -q "UPLOAD SUCCEEDED" "$RUNNER_TEMP/altool.log"; then
+            echo "::error::altool did not confirm the upload"
             exit 1
           fi
 
