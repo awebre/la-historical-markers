@@ -96,7 +96,7 @@ jobs:
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_dispatch' || inputs.deploy_ios)
-    runs-on: macos-26
+    runs-on: xcode-27
     environment: Production
     steps:
       - name: Checkout
@@ -128,11 +128,10 @@ jobs:
         with:
           cache-cleanup: on-success
 
-      - name: Select latest Xcode
+      # Pinned: the runner image also carries release candidates.
+      - name: Select Xcode 27.2
         run: |
-          LATEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
-          echo "Using Xcode: $LATEST_XCODE"
-          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
           xcodebuild -version
 
       - name: Write App Store Connect API key
