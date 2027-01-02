@@ -71,9 +71,12 @@ describe('Marker Photo Contributions, Unified Pending Queue & Consolidated Admin
       await expect(screen.getByTestId(TestIds.VIEW_MARKER_CARD)).toBeVisible({
         timeout: 10_000,
       });
-      await expect(screen.getByTestId(TestIds.VIEW_MARKER_ADD_PHOTO_BUTTON)).toBeVisible({
-        timeout: 10_000,
-      });
+      const detailAddPhoto = screen.getByTestId(TestIds.VIEW_MARKER_ADD_PHOTO_BUTTON);
+      if (!(await detailAddPhoto.isVisible())) {
+        // The photo can push the button below the fold of the card.
+        await screen.swipe({ from: { x: 200, y: 690 }, to: { x: 200, y: 540 }, duration: 400 });
+      }
+      await expect(detailAddPhoto).toBeVisible({ timeout: 10_000 });
       await screen.getByTestId(TestIds.VIEW_MARKER_DONE_BUTTON).tap();
     });
 

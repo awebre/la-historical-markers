@@ -171,6 +171,20 @@ class PhotoSelectionManager(
         }
     }
 
+    /**
+     * Hands over finished uploads in picked order, stopping at the first unfinished one.
+     * The caller then owns remote cleanup.
+     */
+    fun takeFinishedUploads(): List<String> {
+        val finished = photosFlow.value.takeWhile { it.status == PhotoUploadStatus.UPLOADED && it.guid != null }
+        finished.forEach { photo ->
+            localUris.remove(photo.id)
+            persistedFileNames.remove(photo.id)
+            sharedManager.deletePhoto(photo.id, deleteRemote = false)
+        }
+        return finished.mapNotNull { it.guid }
+    }
+
     fun flushDeferredRemoteDeletes() {
         val remaining = uploadedGuids.toSet()
         val toDelete = deferredDeleteGuids.filter { it.isNotBlank() && it !in remaining }
@@ -376,6 +390,8 @@ fun ImagePreviewPicker(
     buttonLabel: String = "Add Images",
     modifier: Modifier = Modifier,
     retainedPhotoCount: Int = 0,
+    testTag: String = TestIds.ADD_IMAGES_BUTTON,
+    leadingTiles: (@Composable () -> Unit)? = null,
 ) {
     val palette = lahmPalette
     val photos by manager.photosFlow.collectAsState()
@@ -389,7 +405,7 @@ fun ImagePreviewPicker(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (photos.isNotEmpty()) {
+        if (photos.isNotEmpty() || leadingTiles != null) {
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -397,6 +413,7 @@ fun ImagePreviewPicker(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                leadingTiles?.invoke()
                 photos.forEach { photo ->
                     val uri = manager.uriFor(photo)
                     if (uri != null) {
@@ -423,7 +440,7 @@ fun ImagePreviewPicker(
                 contentColor = palette.tonalButtonText,
                 enabled = !disabled && available > 0,
                 onClick = { showSourceChooser = true },
-                modifier = Modifier.testTag(TestIds.ADD_IMAGES_BUTTON),
+                modifier = Modifier.testTag(testTag),
             )
         }
     }

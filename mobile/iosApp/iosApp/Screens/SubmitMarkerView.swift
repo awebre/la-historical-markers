@@ -228,6 +228,23 @@ final class PhotoUploadStore: ObservableObject {
         }
     }
 
+    /// Hands over finished uploads in picked order, stopping at the first unfinished one.
+    /// The caller then owns remote cleanup.
+    func takeFinishedUploads() -> [(guid: String, image: UIImage?)] {
+        var taken: [(guid: String, image: UIImage?)] = []
+        for entry in photos {
+            guard entry.status == .uploaded, let guid = entry.guid else { break }
+            taken.append((guid, entry.image))
+            trackedIds.remove(entry.id)
+            thumbnails.removeValue(forKey: entry.id)
+            localRawData.removeValue(forKey: entry.id)
+            persistedFileNames.removeValue(forKey: entry.id)
+            sharedManager?.deletePhoto(id: entry.id, deleteRemote: false)
+        }
+        if !taken.isEmpty { photos.removeFirst(taken.count) }
+        return taken
+    }
+
     func flushDeferredRemoteDeletes(api: MarkersApiClient) {
         let remainingGuids = Set(uploadedGuids)
         let toDelete = deferredDeleteGuids.filter { !$0.isEmpty && !remainingGuids.contains($0) }
@@ -378,10 +395,13 @@ struct CameraPickerView: UIViewControllerRepresentable {
 
 // MARK: - Image Preview Picker & Thumbnail
 
-struct ImagePreviewPickerView: View {
+struct ImagePreviewPickerView<Leading: View>: View {
     @EnvironmentObject private var appState: AppState
-    @ObservedObject var photoStore: PhotoUploadStore
-    var disabled: Bool = false
+    @ObservedObject private var photoStore: PhotoUploadStore
+    private let disabled: Bool
+    private let hasLeading: Bool
+    private let testId: String
+    private let leading: Leading
 
     @State private var showSourceDialog = false
     @State private var showPhotosPicker = false
@@ -393,10 +413,26 @@ struct ImagePreviewPickerView: View {
         GridItem(.adaptive(minimum: 136), spacing: 12)
     ]
 
+    /// `leading` shows photos that are already saved, ahead of the uploads in the same grid.
+    init(
+        photoStore: PhotoUploadStore,
+        disabled: Bool = false,
+        hasLeading: Bool,
+        testId: String = TestIds.shared.ADD_IMAGES_BUTTON,
+        @ViewBuilder leading: () -> Leading
+    ) {
+        self.photoStore = photoStore
+        self.disabled = disabled
+        self.hasLeading = hasLeading
+        self.testId = testId
+        self.leading = leading()
+    }
+
     var body: some View {
         VStack(spacing: 12) {
-            if !photoStore.photos.isEmpty {
+            if hasLeading || !photoStore.photos.isEmpty {
                 LazyVGrid(columns: columns, spacing: 16) {
+                    leading
                     ForEach(photoStore.photos) { photo in
                         PhotoUploadThumbnailView(
                             photo: photo,
@@ -422,7 +458,7 @@ struct ImagePreviewPickerView: View {
                 style: .tonal,
                 systemImage: "plus",
                 disabled: disabled || photoStore.isLoadingLocalPhotos || photoStore.remainingSlots == 0,
-                testId: TestIds.shared.ADD_IMAGES_BUTTON
+                testId: testId
             ) {
                 showSourceDialog = true
             }
@@ -468,6 +504,12 @@ struct ImagePreviewPickerView: View {
         } message: {
             Text("Camera access is not available on this device.")
         }
+    }
+}
+
+extension ImagePreviewPickerView where Leading == EmptyView {
+    init(photoStore: PhotoUploadStore, disabled: Bool = false) {
+        self.init(photoStore: photoStore, disabled: disabled, hasLeading: false) { EmptyView() }
     }
 }
 

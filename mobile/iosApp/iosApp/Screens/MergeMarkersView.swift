@@ -47,7 +47,6 @@ struct MergeMarkersView: View {
     @State private var name: String
     @State private var descriptionText: String
     @State private var markerType: MarkerType
-    @State private var isApproved: Bool
     @State private var selectedPhotoGuids: Set<String>
     @State private var primaryPhotoGuid: String?
     @State private var allPhotos: [(entry: MarkerPhotoEntry, sourceLabel: String)]
@@ -103,7 +102,6 @@ struct MergeMarkersView: View {
         _name = State(initialValue: primary.name.isEmpty ? (defaultKeepFirst ? secondMarker.name : firstMarker.name) : primary.name)
         _descriptionText = State(initialValue: primary.description_.isEmpty ? (defaultKeepFirst ? secondMarker.description_ : firstMarker.description_) : primary.description_)
         _markerType = State(initialValue: primary.type)
-        _isApproved = State(initialValue: firstMarker.isApproved || secondMarker.isApproved)
         _selectedPhotoGuids = State(initialValue: Set(combined.map { $0.entry.guid }))
         _primaryPhotoGuid = State(initialValue: defaultPrimaryGuid)
         _allPhotos = State(initialValue: combined)
@@ -897,27 +895,6 @@ struct MergeMarkersView: View {
                 multiline: true,
                 disabled: isMerging
             )
-
-            Toggle(isOn: $isApproved) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Approved")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(LahmColors.textPrimary)
-                    Text("Publish merged marker to the public map")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(LahmColors.textSecondary)
-                }
-            }
-            .tint(LahmColors.goGreen)
-            .disabled(isMerging)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(LahmColors.lightBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(LahmColors.separator, lineWidth: 1)
-            )
-            .padding(.top, 4)
         }
         .padding(14)
         .background(LahmColors.surfaceSecondary.opacity(0.6), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -1012,7 +989,7 @@ struct MergeMarkersView: View {
             latitude: chosenLocation.lat,
             longitude: chosenLocation.lng,
             type: markerType,
-            isApproved: isApproved,
+            isApproved: firstMarker.isApproved || secondMarker.isApproved,
             keepPhotoGuids: orderedKept,
             primaryPhotoGuid: primaryPhotoGuid
         )

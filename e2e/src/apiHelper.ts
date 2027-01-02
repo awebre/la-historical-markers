@@ -161,6 +161,17 @@ export async function approveMarkerViaApi(
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
+export async function reportMarkerViaApi(markerId: number, report: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/markers/report`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ markerId, report }),
+  });
+  if (!res.ok) {
+    throw new Error(`POST /api/markers/report failed with HTTP ${res.status}`);
+  }
+}
+
 export async function uploadTinyPhotoViaApi(): Promise<string> {
   const bytes = Buffer.from(TINY_PNG_BASE64, 'base64');
   const form = new FormData();

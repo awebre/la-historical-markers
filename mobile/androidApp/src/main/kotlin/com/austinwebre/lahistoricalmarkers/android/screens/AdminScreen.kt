@@ -1,17 +1,12 @@
 package com.austinwebre.lahistoricalmarkers.android.screens
 
-import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,7 +33,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallMerge
-import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -66,8 +61,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -96,7 +89,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import com.austinwebre.lahistoricalmarkers.AppContainer
 import com.austinwebre.lahistoricalmarkers.android.components.CenteredTargetMapPin
@@ -104,7 +96,6 @@ import com.austinwebre.lahistoricalmarkers.android.components.ConfirmDialog
 import com.austinwebre.lahistoricalmarkers.android.components.CoordinateInputFields
 import com.austinwebre.lahistoricalmarkers.android.components.EditorialKicker
 import com.austinwebre.lahistoricalmarkers.android.components.FormGroup
-import com.austinwebre.lahistoricalmarkers.android.components.FormLabel
 import com.austinwebre.lahistoricalmarkers.android.components.FullscreenPhotoLightboxDialog
 import com.austinwebre.lahistoricalmarkers.android.components.LahmAlert
 import com.austinwebre.lahistoricalmarkers.android.components.LahmButton
@@ -114,9 +105,12 @@ import com.austinwebre.lahistoricalmarkers.android.components.MapPin
 import com.austinwebre.lahistoricalmarkers.android.components.MapWithBorder
 import com.austinwebre.lahistoricalmarkers.android.components.MarkerIconPlaque
 import com.austinwebre.lahistoricalmarkers.android.components.MarkerTypeSelector
+import com.austinwebre.lahistoricalmarkers.android.components.IconBadge
+import com.austinwebre.lahistoricalmarkers.android.components.IconBadgeKind
+import com.austinwebre.lahistoricalmarkers.android.components.ImagePreviewPicker
 import com.austinwebre.lahistoricalmarkers.android.components.PhotoCarousel
+import com.austinwebre.lahistoricalmarkers.android.components.PhotoSelectionManager
 import com.austinwebre.lahistoricalmarkers.android.components.ToastBanner
-import com.austinwebre.lahistoricalmarkers.android.components.createTempCameraUri
 import com.austinwebre.lahistoricalmarkers.android.components.hasGoogleMapsApiKey
 import com.austinwebre.lahistoricalmarkers.android.components.openGoogleStreetView
 import com.austinwebre.lahistoricalmarkers.android.ml.OnDeviceIntelligence
@@ -140,18 +134,15 @@ import com.austinwebre.lahistoricalmarkers.model.MarkerType
 import com.austinwebre.lahistoricalmarkers.model.PendingPhotoDto
 import com.austinwebre.lahistoricalmarkers.model.RegionDto
 import com.austinwebre.lahistoricalmarkers.model.UserLocationDto
-import com.austinwebre.lahistoricalmarkers.photos.normalizeImageToPng
+import com.austinwebre.lahistoricalmarkers.photos.PhotoUploadStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
 import java.net.URLEncoder
 import java.util.Locale
-import java.util.UUID
 import kotlin.math.abs
 
 private val AdminTopBarLight = Color(0xFF432812)
@@ -176,7 +167,6 @@ fun AdminScreen(
     val supportsSatelliteToggle = remember(context) { hasGoogleMapsApiKey(context) }
     var isLoading by remember { mutableStateOf(true) }
     var hasLoadError by remember { mutableStateOf(false) }
-    var persistedApproval by remember(markerId) { mutableStateOf<Boolean?>(null) }
     var markerDto by remember { mutableStateOf<MarkerDto?>(null) }
     var originalLocation by remember { mutableStateOf<UserLocationDto?>(null) }
     var isHybridMap by remember { mutableStateOf(false) }
@@ -192,6 +182,7 @@ fun AdminScreen(
     var priorRejections by remember(markerId) { mutableStateOf<List<PriorRejectionMatchDto>>(emptyList()) }
     var inspecting by remember(markerId) { mutableStateOf<PriorRejectionMatchDto?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showMoveToPendingConfirm by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var actionToast by remember { mutableStateOf<String?>(null) }
 
@@ -214,9 +205,10 @@ fun AdminScreen(
     var editablePhotos by remember { mutableStateOf<List<MarkerPhotoEntry>>(emptyList()) }
     var initialApprovedPhotoGuids by remember { mutableStateOf<List<String>>(emptyList()) }
     var newlyUploadedGuids by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var isUploadingPhoto by remember { mutableStateOf(false) }
-    var showPhotoSourceChooser by remember { mutableStateOf(false) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    val photoManager = remember(markerId) { PhotoSelectionManager(context, container.api) }
+    val uploads by photoManager.photosFlow.collectAsState()
+    // Finished uploads move to editablePhotos, so anything left here still blocks a save.
+    val isUploadingPhoto = uploads.isNotEmpty()
     var pendingPhotos by remember { mutableStateOf<List<PendingPhotoDto>>(emptyList()) }
     var busyPendingPhotoIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var pendingPhotoToReject by remember { mutableStateOf<PendingPhotoDto?>(null) }
@@ -247,89 +239,21 @@ fun AdminScreen(
         }
     }
 
-    fun uploadSelectedUris(uris: List<Uri>) {
-        val remaining = (10 - editablePhotos.size).coerceAtLeast(0)
-        if (remaining <= 0 || uris.isEmpty()) return
-        val toUpload = uris.take(remaining)
-        val appContext = context.applicationContext
+    DisposableEffect(photoManager) {
+        onDispose { photoManager.close() }
+    }
+
+    LaunchedEffect(photoManager) {
         val photosBaseUrl = container.config.photosUrl.trimEnd('/')
-        scope.launch {
-            isUploadingPhoto = true
-            var uploadedCount = 0
-            var failedCount = 0
-            for (uri in toUpload) {
-                runCatching {
-                    val pngBytes = withContext(Dispatchers.IO) {
-                        val rawBytes = if (uri.scheme == "file") {
-                            File(uri.path ?: error("Missing file path")).readBytes()
-                        } else {
-                            appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                                ?: error("Unable to open image stream")
-                        }
-                        normalizeImageToPng(rawBytes)
-                    }
-                    val guid = container.api.uploadPhoto(
-                        pngBytes = pngBytes,
-                        fileName = "${UUID.randomUUID()}.png",
-                    )
-                    guid.trim().lowercase().removeSuffix(".png")
-                }.onSuccess { cleanGuid ->
-                    if (cleanGuid.isNotEmpty() && editablePhotos.none { it.guid == cleanGuid }) {
-                        editablePhotos = editablePhotos + MarkerPhotoEntry(
-                            guid = cleanGuid,
-                            url = "$photosBaseUrl/$cleanGuid.png",
-                        )
-                        newlyUploadedGuids = newlyUploadedGuids + cleanGuid
-                        uploadedCount++
-                    }
-                }.onFailure {
-                    failedCount++
-                }
-            }
-            isUploadingPhoto = false
-            when {
-                failedCount > 0 && uploadedCount > 0 ->
-                    actionToast = "Added $uploadedCount photo${if (uploadedCount == 1) "" else "s"} ($failedCount failed)."
-                failedCount > 0 ->
-                    error = "Failed to upload photo. Please try again."
-                uploadedCount > 0 ->
-                    actionToast = if (uploadedCount == 1) "Photo added. Tap Save to apply." else "$uploadedCount photos added. Tap Save to apply."
+        photoManager.photosFlow.collect {
+            val added = photoManager.takeFinishedUploads()
+                .map { it.trim().lowercase().removeSuffix(".png") }
+                .filter { it.isNotEmpty() && it !in newlyUploadedGuids }
+            if (added.isNotEmpty()) {
+                newlyUploadedGuids = newlyUploadedGuids + added
+                editablePhotos = editablePhotos + added.map { MarkerPhotoEntry(guid = it, url = "$photosBaseUrl/$it.png") }
             }
         }
-    }
-
-    val multiGalleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(10),
-    ) { uris ->
-        if (uris.isNotEmpty()) uploadSelectedUris(uris)
-    }
-
-    val singleGalleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri != null) uploadSelectedUris(listOf(uri))
-    }
-
-    val cameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicture(),
-    ) { success ->
-        val uri = pendingCameraUri
-        pendingCameraUri = null
-        if (success && uri != null) {
-            uploadSelectedUris(listOf(uri))
-        }
-    }
-
-    val launchCamera = {
-        val uri = createTempCameraUri(context)
-        pendingCameraUri = uri
-        cameraLauncher.launch(uri)
-    }
-
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) launchCamera()
     }
 
     LaunchedEffect(Unit) {
@@ -384,7 +308,6 @@ fun AdminScreen(
             }
         }
             .onSuccess { fetched ->
-                persistedApproval = fetched.isApproved
                 markerDto = fetched
                 if (isModeratorMode && fetched.effectiveModerationStatus.equals("Pending", true)) {
                     launch {
@@ -478,7 +401,7 @@ fun AdminScreen(
         nearbyApprovedMarkers = merged.values.toList()
     }
 
-    fun submitEdit() {
+    fun submitEdit(approve: Boolean) {
         val current = markerDto ?: return
         if (!coordinatesValid || submitting || deleting || isUploadingPhoto || busyPendingPhotoIds.isNotEmpty()) return
         val currentPhotoGuids = editablePhotos.map { it.guid }
@@ -489,7 +412,7 @@ fun AdminScreen(
                 description = current.description,
                 latitude = current.latitude,
                 longitude = current.longitude,
-                isApproved = current.isApproved || (isModeratorMode && current.isRejected),
+                isApproved = approve,
                 type = current.type,
                 photoGuids = currentPhotoGuids,
                 primaryPhotoGuid = editablePhotos.firstOrNull()?.guid,
@@ -500,7 +423,7 @@ fun AdminScreen(
                 description = current.description,
                 latitude = current.latitude,
                 longitude = current.longitude,
-                isApproved = current.isApproved || (isModeratorMode && current.isRejected),
+                isApproved = approve,
                 type = current.type,
             )
         }
@@ -585,7 +508,12 @@ fun AdminScreen(
                 title = {
                     Column {
                         Text(
-                            text = "ARCHIVE MODERATION",
+                            text = when {
+                                markerDto == null -> "ARCHIVE MODERATION"
+                                markerDto?.isRejected == true -> "REJECTED"
+                                markerDto?.isPendingReview == true -> "PENDING REVIEW"
+                                else -> "LIVE ON THE MAP"
+                            },
                             color = palette.accent,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -621,7 +549,7 @@ fun AdminScreen(
                 actions = {
                     val canSave = !submitting && !deleting && !isUploadingPhoto && busyPendingPhotoIds.isEmpty() && markerDto != null && coordinatesValid
                     Surface(
-                        onClick = { submitEdit() },
+                        onClick = { submitEdit(approve = true) },
                         enabled = canSave,
                         shape = CircleShape,
                         color = if (canSave) palette.accent else AdminTopBarText.copy(alpha = 0.16f),
@@ -630,7 +558,7 @@ fun AdminScreen(
                             .testTag(TestIds.ADMIN_SUBMIT_BUTTON),
                     ) {
                         Text(
-                            text = if (submitting) "Saving..." else if (markerDto?.isRejected == true && isModeratorMode) "Approve" else "Save",
+                            text = if (submitting) "Saving..." else if (markerDto?.isRejected == true || markerDto?.isPendingReview == true) "Approve" else "Save",
                             color = if (canSave) AdminTopBarDark else AdminTopBarText.copy(alpha = 0.45f),
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -712,7 +640,8 @@ fun AdminScreen(
 
                     val current = markerDto
                     if (!isLoading && !hasLoadError && current != null) {
-                        val pending = current.effectiveModerationStatus.equals("Pending", true)
+                        val pending = current.isPendingReview
+                        val live = !pending && !current.isRejected
                         if (isModeratorMode && (current.isRejected || (pending && current.resubmittedAt != null))) {
                             Column(Modifier.fillMaxWidth().background(palette.tonalButtonBg, RoundedCornerShape(14.dp)).padding(14.dp)) {
                                 Text(if (current.isRejected) "Rejected" else "Resubmitted for review",
@@ -1201,9 +1130,9 @@ fun AdminScreen(
                             Spacer(modifier = Modifier.height(12.dp))
                             AdminPhotoManagerCard(
                                 photos = editablePhotos,
-                                isUploading = isUploadingPhoto,
+                                manager = photoManager,
+                                hasFailedUploads = uploads.any { it.status == PhotoUploadStatus.ERROR },
                                 enabled = !submitting && !deleting,
-                                onAddPhotoClick = { showPhotoSourceChooser = true },
                                 onSetCover = { selected ->
                                     if (editablePhotos.firstOrNull()?.guid != selected.guid) {
                                         editablePhotos = listOf(selected) + editablePhotos.filterNot { it.guid == selected.guid }
@@ -1454,49 +1383,32 @@ fun AdminScreen(
                                     minHeight = 120.dp,
                                     enabled = !submitting && !deleting,
                                 )
-
-                                if (!isModeratorMode || !current.isRejected) {
-                                    Spacer(modifier = Modifier.height(16.dp))
-                                    LahmDivider()
-                                    Spacer(modifier = Modifier.height(12.dp))
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        FormLabel(text = "Approved:")
-                                        Switch(
-                                            checked = current.isApproved,
-                                            onCheckedChange = { approved ->
-                                                markerDto = current.copy(isApproved = approved)
-                                            },
-                                            enabled = !submitting && !deleting,
-                                            modifier = Modifier.testTag(TestIds.ADMIN_APPROVED_SWITCH),
-                                            colors = SwitchDefaults.colors(
-                                                checkedThumbColor = palette.onPrimary,
-                                                checkedTrackColor = palette.primary,
-                                                uncheckedThumbColor = palette.textSecondary,
-                                                uncheckedTrackColor = palette.surfaceSecondary,
-                                                uncheckedBorderColor = palette.borderSubtle,
-                                            ),
-                                        )
-                                    }
-                                }
                             }
                         }
 
                         Spacer(modifier = Modifier.height(16.dp))
                         LahmButton(
-                            text = if (submitting) "Submitting..." else if (isModeratorMode && current.isRejected) "Save & Approve" else "Submit",
+                            text = if (submitting) "Saving..." else if (live) "Save Changes" else "Save & Approve",
                             color = palette.primary,
                             enabled = !submitting && !deleting && !isUploadingPhoto && markerDto != null && coordinatesValid,
                             elevated = true,
-                            onClick = { submitEdit() },
+                            onClick = { submitEdit(approve = true) },
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        if (pending || live) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LahmButton(
+                                text = if (live) "Move Back to Pending" else "Save Changes",
+                                color = palette.tonalButtonBg,
+                                enabled = !submitting && !deleting && !isUploadingPhoto && coordinatesValid,
+                                onClick = { if (live) showMoveToPendingConfirm = true else submitEdit(approve = false) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(if (live) TestIds.ADMIN_MOVE_TO_PENDING_BUTTON else TestIds.ADMIN_SAVE_PENDING_BUTTON),
+                            )
+                        }
 
-                        if (isModeratorMode && (persistedApproval == false || isAdmin)) {
+                        if (isModeratorMode && (!current.isApproved || isAdmin)) {
                             Spacer(modifier = Modifier.height(16.dp))
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1567,6 +1479,13 @@ fun AdminScreen(
                     confirmButton = { TextButton(onClick = { inspecting = null }) { Text("Close") } },
                 )
             }
+            if (showMoveToPendingConfirm) {
+                ConfirmDialog(
+                    message = "Take this marker off the public map until it is approved again? Your other changes are also saved.",
+                    onConfirm = { submitEdit(approve = false) },
+                    onDismiss = { showMoveToPendingConfirm = false },
+                )
+            }
             if ((showDeleteConfirm || showRejectConfirm) && markerDto != null) {
                 val target = markerDto!!
                 if (showRejectConfirm || (target.hasSubmitter && !target.isRejected)) {
@@ -1589,61 +1508,6 @@ fun AdminScreen(
                         onDismiss = { showDeleteConfirm = false; showRejectConfirm = false },
                     )
                 }
-            }
-
-            if (showPhotoSourceChooser) {
-                AlertDialog(
-                    onDismissRequest = { showPhotoSourceChooser = false },
-                    containerColor = palette.surface,
-                    titleContentColor = palette.textPrimary,
-                    textContentColor = palette.textSecondary,
-                    title = {
-                        Text(
-                            text = "Add Photo",
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    },
-                    text = { Text("Choose how you would like to add photos to this marker.") },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                showPhotoSourceChooser = false
-                                val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                if (10 - editablePhotos.size <= 1) {
-                                    singleGalleryLauncher.launch(request)
-                                } else {
-                                    multiGalleryLauncher.launch(request)
-                                }
-                            },
-                        ) {
-                            Text("Camera Roll", color = palette.primary, fontWeight = FontWeight.SemiBold)
-                        }
-                    },
-                    dismissButton = {
-                        Row {
-                            TextButton(
-                                onClick = {
-                                    showPhotoSourceChooser = false
-                                    val hasCamera = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.CAMERA,
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (hasCamera) {
-                                        launchCamera()
-                                    } else {
-                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                    }
-                                },
-                            ) {
-                                Text("Take Photo", color = palette.primary, fontWeight = FontWeight.SemiBold)
-                            }
-                            TextButton(onClick = { showPhotoSourceChooser = false }) {
-                                Text("Cancel", color = palette.textSecondary)
-                            }
-                        }
-                    },
-                )
             }
 
             pendingPhotoToReject?.let { photo ->
@@ -1884,9 +1748,9 @@ fun RejectPendingPhotoReasonDialog(
 @Composable
 private fun AdminPhotoManagerCard(
     photos: List<MarkerPhotoEntry>,
-    isUploading: Boolean,
+    manager: PhotoSelectionManager,
+    hasFailedUploads: Boolean,
     enabled: Boolean,
-    onAddPhotoClick: () -> Unit,
     onSetCover: (MarkerPhotoEntry) -> Unit,
     onRemovePhoto: (MarkerPhotoEntry) -> Unit,
 ) {
@@ -1897,142 +1761,84 @@ private fun AdminPhotoManagerCard(
         color = palette.surface,
         border = BorderStroke(1.dp, palette.borderSubtle),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    EditorialKicker(text = "PHOTOS · ${photos.size} / 10")
-                    if (photos.size > 1) {
-                        Text(
-                            text = "Tap a thumbnail to set as cover",
-                            fontSize = 11.5.sp,
-                            color = palette.textSecondary,
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onAddPhotoClick,
-                    enabled = enabled && !isUploading && photos.size < 10,
-                    shape = CircleShape,
-                    color = palette.tonalButtonBg,
-                    border = BorderStroke(1.dp, palette.borderSubtle),
-                    modifier = Modifier.testTag(TestIds.ADMIN_ADD_PHOTO_BUTTON),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (isUploading) {
-                            CircularProgressIndicator(
-                                color = palette.primary,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.AddAPhoto,
-                                contentDescription = null,
-                                tint = palette.primary,
-                                modifier = Modifier.size(14.dp),
+        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+            EditorialKicker(text = "PHOTOS · ${photos.size} / 10")
+            ImagePreviewPicker(
+                manager = manager,
+                disabled = !enabled,
+                buttonLabel = "+ Add Photo",
+                retainedPhotoCount = photos.size,
+                testTag = TestIds.ADMIN_ADD_PHOTO_BUTTON,
+                leadingTiles = if (photos.isEmpty()) null else {
+                    {
+                        photos.forEachIndexed { index, entry ->
+                            SavedPhotoTile(
+                                entry = entry,
+                                isCover = index == 0,
+                                enabled = enabled,
+                                onSetCover = { onSetCover(entry) },
+                                onRemove = { onRemovePhoto(entry) },
                             )
                         }
-                        Text(
-                            text = if (isUploading) "Uploading..." else "+ Add Photo",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.tonalButtonText,
-                        )
                     }
-                }
+                },
+            )
+            val hint = when {
+                hasFailedUploads -> "Retry or remove the failed photo before you save."
+                photos.size > 1 -> "Tap a photo to set as cover. Changes apply when you save."
+                photos.isNotEmpty() -> "Changes apply when you save."
+                else -> null
             }
+            hint?.let { Text(text = it, fontSize = 11.5.sp, color = palette.textSecondary) }
+        }
+    }
+}
 
-            if (photos.isNotEmpty()) {
+@Composable
+private fun SavedPhotoTile(
+    entry: MarkerPhotoEntry,
+    isCover: Boolean,
+    enabled: Boolean,
+    onSetCover: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val palette = lahmPalette
+    val shape = RoundedCornerShape(14.dp)
+    Box(modifier = Modifier.size(140.dp).padding(6.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(shape)
+                .background(palette.surfaceSecondary)
+                .border(if (isCover) 2.dp else 1.dp, if (isCover) palette.accent else palette.borderSubtle, shape)
+                .clickable(enabled = enabled, onClick = onSetCover),
+        ) {
+            AsyncImage(
+                model = entry.url,
+                contentDescription = if (isCover) "Cover photo" else "Set as cover photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (isCover) {
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 8.dp)
+                        .background(palette.primary.copy(alpha = 0.92f), CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    photos.forEachIndexed { index, entry ->
-                        val isCover = index == 0
-                        Box(
-                            modifier = Modifier
-                                .size(80.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.surfaceSecondary)
-                                .border(
-                                    width = if (isCover) 2.dp else 1.dp,
-                                    color = if (isCover) palette.accent else palette.borderSubtle,
-                                    shape = RoundedCornerShape(12.dp),
-                                )
-                                .clickable(enabled = enabled) { onSetCover(entry) },
-                        ) {
-                            AsyncImage(
-                                model = entry.url,
-                                contentDescription = if (isCover) "Cover photo" else "Marker photo ${index + 1}",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-
-                            if (isCover) {
-                                Surface(
-                                    shape = RoundedCornerShape(topEnd = 8.dp),
-                                    color = palette.primary.copy(alpha = 0.92f),
-                                    modifier = Modifier.align(Alignment.BottomStart),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Star,
-                                            contentDescription = null,
-                                            tint = palette.accent,
-                                            modifier = Modifier.size(10.dp),
-                                        )
-                                        Text(
-                                            text = "Cover",
-                                            color = palette.onPrimary,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
-                                }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(4.dp)
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xC717120D))
-                                    .clickable(enabled = enabled) { onRemovePhoto(entry) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Remove photo",
-                                    tint = Color(0xFFFAF6F0),
-                                    modifier = Modifier.size(13.dp),
-                                )
-                            }
-                        }
-                    }
+                    Icon(Icons.Filled.Star, contentDescription = null, tint = palette.accent, modifier = Modifier.size(11.dp))
+                    Text("Cover", color = palette.onPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
+        IconBadge(
+            kind = IconBadgeKind.TRASH,
+            onClick = { if (enabled) onRemove() },
+            modifier = Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-8).dp),
+        )
     }
 }
 

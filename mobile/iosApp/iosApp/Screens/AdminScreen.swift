@@ -1,5 +1,4 @@
 import MapKit
-import PhotosUI
 import SwiftUI
 import UIKit
 import Shared
@@ -30,12 +29,12 @@ struct AdminScreen: View {
     @State private var showRejectSheet = false
     @State private var showDeleteConfirm = false
     @State private var showDeleteReasonSheet = false
+    @State private var showMoveToPendingConfirm = false
     @State private var error = ""
 
     @State private var name = ""
     @State private var descriptionText = ""
     @State private var markerType: MarkerType = .official
-    @State private var isApproved = false
     @State private var latitude: Double = 0
     @State private var longitude: Double = 0
     @State private var originalLatitude: Double = 0
@@ -78,12 +77,7 @@ struct AdminScreen: View {
     @State private var newlyUploadedGuids: Set<String> = []
     @State private var localUploadedThumbnails: [String: UIImage] = [:]
     @State private var didSave = false
-    @State private var isUploadingAdminPhotos = false
-    @State private var showPhotoSourceDialog = false
-    @State private var showPhotoLibraryPicker = false
-    @State private var showPhotoCameraPicker = false
-    @State private var showCameraUnavailableAlert = false
-    @State private var adminPickerItems: [PhotosPickerItem] = []
+    @StateObject private var uploadStore = PhotoUploadStore()
 
     @State private var pendingPhotos: [PendingPhotoDto] = []
     @State private var busyPendingPhotoIds: Set<Int32> = []
@@ -92,6 +86,20 @@ struct AdminScreen: View {
 
     private var canManagePhotos: Bool {
         destination.isModeratorSession && appState.authSession.user?.isModerator == true
+    }
+
+    // Finished uploads move to `editablePhotos`, so anything left here still blocks a save.
+    private var isUploadingAdminPhotos: Bool {
+        uploadStore.isLoadingLocalPhotos || !uploadStore.photos.isEmpty
+    }
+
+    private var isLive: Bool {
+        marker.map { !$0.isPendingReview && !$0.isRejected } ?? false
+    }
+
+    private var statusKicker: String {
+        guard let marker else { return destination.isModeratorSession ? "MODERATOR REVIEW" : "ADMIN REVIEW" }
+        return marker.isRejected ? "REJECTED" : marker.isPendingReview ? "PENDING REVIEW" : "LIVE ON THE MAP"
     }
 
     private var currentPhotoUrls: [String] {
@@ -153,9 +161,9 @@ struct AdminScreen: View {
                     let canSave = !isSubmitting && !isDeleting && !isLoading && !isUploadingAdminPhotos && busyPendingPhotoIds.isEmpty && marker != nil && coordinatesValid
                     Button {
                         dismissActiveKeyboard()
-                        Task { await submit() }
+                        Task { await submit(approve: true) }
                     } label: {
-                        Text(isSubmitting ? "Saving..." : "Save")
+                        Text(isSubmitting ? "Saving..." : marker == nil || isLive ? "Save" : "Approve")
                             .font(.system(size: 14, weight: .bold))
                             .foregroundColor(canSave ? Color(hex: 0x17120D) : LahmColors.lightText.opacity(0.45))
                             .padding(.horizontal, 14)
@@ -171,7 +179,7 @@ struct AdminScreen: View {
                 }
 
                 VStack(spacing: 1) {
-                    BrassKicker(text: destination.isModeratorSession ? "MODERATOR REVIEW" : "ADMIN REVIEW")
+                    BrassKicker(text: statusKicker)
                     Text("Edit Marker")
                         .font(LahmTypography.serifHeading(18, weight: .bold))
                         .foregroundColor(LahmColors.lightText)
@@ -578,40 +586,34 @@ struct AdminScreen: View {
                             .focused($isDescriptionFocused)
                             .id("admin_description_field")
 
-                            if !marker.isRejected {
-                                Toggle(isOn: $isApproved) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Approved")
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundColor(LahmColors.textPrimary)
-                                        Text("Publish this marker to the public map")
-                                            .font(.system(size: 12.5))
-                                            .foregroundColor(LahmColors.textSecondary)
-                                    }
-                                }
-                                .tint(LahmColors.goGreen)
-                                .disabled(isSubmitting)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
-                                .background(LahmColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(LahmColors.separator, lineWidth: 1)
-                                )
-                                .padding(.top, 6)
-                                .accessibilityIdentifier(TestIds.shared.ADMIN_APPROVED_SWITCH)
-                            }
-
                             VStack(spacing: 10) {
                                 LahmButton(
-                                    title: isSubmitting ? "Submitting..." : marker.isRejected ? "Save & Approve" : "Submit",
+                                    title: isSubmitting ? "Saving..." : isLive ? "Save Changes" : "Save & Approve",
                                     color: LahmColors.primary,
                                     style: .solid,
                                     fullWidth: true,
                                     disabled: isSubmitting || isDeleting || isLoading || isUploadingAdminPhotos || !coordinatesValid
                                 ) {
                                     dismissActiveKeyboard()
-                                    Task { await submit() }
+                                    Task { await submit(approve: true) }
+                                }
+
+                                if marker.isPendingReview {
+                                    LahmButton(title: "Save Changes", color: LahmColors.primary, style: .tonal,
+                                               fullWidth: true,
+                                               disabled: isSubmitting || isDeleting || isUploadingAdminPhotos || !coordinatesValid,
+                                               testId: TestIds.shared.ADMIN_SAVE_PENDING_BUTTON) {
+                                        dismissActiveKeyboard()
+                                        Task { await submit(approve: false) }
+                                    }
+                                } else if isLive {
+                                    LahmButton(title: "Move Back to Pending", color: LahmColors.primary, style: .tonal,
+                                               fullWidth: true,
+                                               disabled: isSubmitting || isDeleting || isUploadingAdminPhotos || !coordinatesValid,
+                                               testId: TestIds.shared.ADMIN_MOVE_TO_PENDING_BUTTON) {
+                                        dismissActiveKeyboard()
+                                        showMoveToPendingConfirm = true
+                                    }
                                 }
 
                                 if destination.isModeratorSession {
@@ -729,6 +731,20 @@ struct AdminScreen: View {
                 }, onCancel: { showRejectSheet = false })
                 .presentationDetents([.medium, .large])
         }
+        .alert("Move Back to Pending?", isPresented: $showMoveToPendingConfirm) {
+            Button("Move to Pending", role: .destructive) {
+                Task { await submit(approve: false) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This takes the marker off the public map until it is approved again. Your other changes are also saved.")
+        }
+        .onChange(of: uploadStore.photos.map { "\($0.id)|\($0.guid ?? "")" }) { _, _ in
+            addFinishedUploads()
+        }
+        .onChange(of: editablePhotos.count) { _, count in
+            uploadStore.maxCapacity = max(0, PhotoUploadStore.maxPhotos - count)
+        }
         .alert("Delete Marker?", isPresented: $showDeleteConfirm) {
             Button("Delete", role: .destructive) {
                 Task { await deleteMarker(reason: nil) }
@@ -751,46 +767,6 @@ struct AdminScreen: View {
                 }
             )
             .presentationDetents([.medium])
-        }
-        .confirmationDialog(
-            "Add Marker Photo",
-            isPresented: $showPhotoSourceDialog,
-            titleVisibility: .visible
-        ) {
-            Button("Camera Roll") {
-                showPhotoLibraryPicker = true
-            }
-            Button("Take Photo") {
-                if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                    showPhotoCameraPicker = true
-                } else {
-                    showCameraUnavailableAlert = true
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-        .photosPicker(
-            isPresented: $showPhotoLibraryPicker,
-            selection: $adminPickerItems,
-            maxSelectionCount: max(1, PhotoUploadStore.maxPhotos - editablePhotos.count),
-            matching: .images
-        )
-        .onChange(of: adminPickerItems) { _, newItems in
-            guard !newItems.isEmpty else { return }
-            let itemsToUpload = newItems
-            adminPickerItems = []
-            Task { await uploadPickedAdminPhotos(items: itemsToUpload) }
-        }
-        .fullScreenCover(isPresented: $showPhotoCameraPicker) {
-            CameraPickerView { image in
-                Task { await uploadCameraAdminPhoto(image) }
-            }
-            .ignoresSafeArea()
-        }
-        .alert("Camera Unavailable", isPresented: $showCameraUnavailableAlert) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Camera access is not available on this device.")
         }
         .fullScreenCover(item: $zoomedPhoto) { item in
             FullScreenPhotoViewer(image: nil, url: URL(string: item.urlString)) {
@@ -856,7 +832,6 @@ struct AdminScreen: View {
             name = loaded.name
             descriptionText = loaded.description_
             markerType = loaded.type
-            isApproved = loaded.isApproved || loaded.isRejected
             latitude = loaded.latitude
             longitude = loaded.longitude
             originalLatitude = loaded.latitude
@@ -893,7 +868,7 @@ struct AdminScreen: View {
         isLoading = false
     }
 
-    private func submit() async {
+    private func submit(approve: Bool) async {
         guard marker != nil, coordinatesValid, !isUploadingAdminPhotos, busyPendingPhotoIds.isEmpty else { return }
         error = ""
         isSubmitting = true
@@ -908,7 +883,7 @@ struct AdminScreen: View {
             description: descriptionText,
             latitude: latitude,
             longitude: longitude,
-            isApproved: isApproved,
+            isApproved: approve,
             type: markerType,
             photoGuids: (destination.otp == nil && photosModified) ? finalPhotoGuids : nil,
             primaryPhotoGuid: (destination.otp == nil && photosModified) ? finalPrimaryGuid : nil
@@ -948,7 +923,10 @@ struct AdminScreen: View {
                         }
                     }
                 }
-                appState.showToast("Marker saved.")
+                let wasLive = isLive
+                appState.showToast(
+                    approve == wasLive ? "Marker saved." : approve ? "Marker approved." : "Marker moved back to pending."
+                )
                 onMarkerMutated?()
                 onDismiss()
             }
@@ -1109,108 +1087,28 @@ struct AdminScreen: View {
 
     private var inlinePhotoManagerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                BrassKicker(text: "PHOTOS · \(editablePhotos.count) / \(PhotoUploadStore.maxPhotos)")
+            BrassKicker(text: "PHOTOS · \(editablePhotos.count) / \(PhotoUploadStore.maxPhotos)")
 
-                Spacer()
-
-                Button {
-                    showPhotoSourceDialog = true
-                } label: {
-                    HStack(spacing: 4) {
-                        if isUploadingAdminPhotos {
-                            ProgressView()
-                                .scaleEffect(0.7)
-                                .tint(LahmColors.primary)
-                        } else {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11.5, weight: .bold))
-                        }
-                        Text(isUploadingAdminPhotos ? "Uploading..." : "Add Photo")
-                            .font(.system(size: 12.5, weight: .semibold))
-                    }
-                    .foregroundColor(
-                        editablePhotos.count >= PhotoUploadStore.maxPhotos
-                            ? LahmColors.textSecondary.opacity(0.5)
-                            : LahmColors.primary
-                    )
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(LahmColors.surfaceSecondary, in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(LahmColors.separator, lineWidth: 1)
-                    )
+            ImagePreviewPickerView(
+                photoStore: uploadStore,
+                disabled: isSubmitting || isDeleting,
+                hasLeading: !editablePhotos.isEmpty,
+                testId: TestIds.shared.ADMIN_ADD_PHOTO_BUTTON
+            ) {
+                ForEach(editablePhotos) { photo in
+                    savedPhotoTile(photo)
                 }
-                .buttonStyle(.plain)
-                .disabled(editablePhotos.count >= PhotoUploadStore.maxPhotos || isUploadingAdminPhotos || isSubmitting || isDeleting)
-                .accessibilityIdentifier(TestIds.shared.ADMIN_ADD_PHOTO_BUTTON)
             }
+            .frame(maxWidth: .infinity)
 
-            if !editablePhotos.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(Array(editablePhotos.enumerated()), id: \.element.id) { index, photo in
-                            let isCover = index == 0 || photo.guid == primaryPhotoGuid
-                            ZStack(alignment: .topTrailing) {
-                                Button {
-                                    setCoverPhoto(photo)
-                                } label: {
-                                    ZStack(alignment: .bottom) {
-                                        adminPhotoThumbnail(photo)
-                                            .frame(width: 78, height: 78)
-                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                                        if isCover {
-                                            Text("★ Cover")
-                                                .font(.system(size: 9.5, weight: .bold))
-                                                .foregroundColor(LahmColors.lightText)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(LahmColors.plaqueHeaderBar.opacity(0.90), in: Capsule())
-                                                .padding(.bottom, 4)
-                                        }
-                                    }
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .strokeBorder(
-                                                isCover ? LahmColors.accent : LahmColors.separator,
-                                                lineWidth: isCover ? 2 : 1
-                                            )
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(isCover ? "Cover photo" : "Set as cover photo")
-
-                                Button {
-                                    removeEditablePhoto(photo)
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 9.5, weight: .bold))
-                                        .foregroundColor(.white)
-                                        .frame(width: 22, height: 22)
-                                        .background(Color.black.opacity(0.72), in: Circle())
-                                        .overlay(Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.75))
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(isSubmitting || isDeleting)
-                                .offset(x: 5, y: -5)
-                                .accessibilityLabel("Remove photo")
-                            }
-                            .padding(.top, 5)
-                            .padding(.trailing, 5)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                Text(
+            if uploadStore.hasFailedUploads {
+                photoHint("Retry or remove the failed photo before you save.")
+            } else if !editablePhotos.isEmpty {
+                photoHint(
                     editablePhotos.count > 1
-                        ? "Tap a photo to set as cover. Changes apply when you tap Save."
-                        : "Changes apply when you tap Save."
+                        ? "Tap a photo to set as cover. Changes apply when you save."
+                        : "Changes apply when you save."
                 )
-                .font(.system(size: 11.5))
-                .foregroundColor(LahmColors.textSecondary)
             }
         }
         .padding(12)
@@ -1219,6 +1117,47 @@ struct AdminScreen: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(LahmColors.separator, lineWidth: 1)
         )
+    }
+
+    private func photoHint(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11.5))
+            .foregroundColor(LahmColors.textSecondary)
+    }
+
+    private func savedPhotoTile(_ photo: AdminEditablePhoto) -> some View {
+        let isCover = photo.guid == editablePhotos.first?.guid
+        return Button {
+            setCoverPhoto(photo)
+        } label: {
+            adminPhotoThumbnail(photo)
+                .frame(width: 140, height: 140)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(alignment: .bottom) {
+                    if isCover {
+                        Text("★ Cover")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(LahmColors.lightText)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(LahmColors.plaqueHeaderBar.opacity(0.90), in: Capsule())
+                            .padding(.bottom, 8)
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(isCover ? LahmColors.accent : LahmColors.separator, lineWidth: isCover ? 2 : 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(isSubmitting || isDeleting)
+        .accessibilityLabel(isCover ? "Cover photo" : "Set as cover photo")
+        .overlay(alignment: .topTrailing) {
+            IconBadge(kind: .trash) { removeEditablePhoto(photo) }
+                .disabled(isSubmitting || isDeleting)
+                .offset(x: 8, y: -8)
+                .accessibilityLabel("Remove photo")
+        }
     }
 
     @ViewBuilder
@@ -1404,69 +1343,18 @@ struct AdminScreen: View {
         }
     }
 
-    private func uploadPickedAdminPhotos(items: [PhotosPickerItem]) async {
-        let slots = max(0, PhotoUploadStore.maxPhotos - editablePhotos.count)
-        guard slots > 0 else { return }
-        isUploadingAdminPhotos = true
-        error = ""
-        defer { isUploadingAdminPhotos = false }
-
-        for item in items.prefix(slots) {
-            guard editablePhotos.count < PhotoUploadStore.maxPhotos else { break }
-            if let data = try? await item.loadTransferable(type: Data.self) {
-                await uploadSingleAdminPhotoData(data, previewImage: UIImage(data: data))
-            }
-        }
-    }
-
-    private func uploadCameraAdminPhoto(_ image: UIImage) async {
-        guard editablePhotos.count < PhotoUploadStore.maxPhotos else { return }
-        isUploadingAdminPhotos = true
-        error = ""
-        defer { isUploadingAdminPhotos = false }
-
-        let jpegData = await Task.detached(priority: .userInitiated) {
-            image.jpegData(compressionQuality: 0.92)
-        }.value
-        guard let jpegData else {
-            error = "Could not process captured photo."
-            return
-        }
-        await uploadSingleAdminPhotoData(jpegData, previewImage: image)
-    }
-
-    private func uploadSingleAdminPhotoData(_ rawData: Data, previewImage: UIImage?) async {
-        let fileName = "\(UUID().uuidString.lowercased()).png"
-        let api = appState.container.api
-        do {
-            let uploadedGuid: String = try await Task.detached(priority: .userInitiated) {
-                let rawBytes = ImageNormalizer_iosKt.nsDataToByteArray(data: rawData)
-                let pngBytes = ImageNormalizer_iosKt.normalizeImageToPng(rawBytes: rawBytes, maxDimension: 1280)
-                return try await api.uploadPhoto(pngBytes: pngBytes, fileName: fileName, onProgress: nil)
-            }.value
-            let cleanGuid = uploadedGuid
+    private func addFinishedUploads() {
+        let base = appState.container.config.photosUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        for upload in uploadStore.takeFinishedUploads() {
+            let guid = upload.guid
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
                 .replacingOccurrences(of: ".png", with: "")
-            guard !cleanGuid.isEmpty else { return }
-            let base = appState.container.config.photosUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let urlString = "\(base)/\(cleanGuid).png"
-            newlyUploadedGuids.insert(cleanGuid)
-            if let previewImage {
-                localUploadedThumbnails[cleanGuid] = previewImage
-            }
-            if !editablePhotos.contains(where: { $0.guid == cleanGuid }) && editablePhotos.count < PhotoUploadStore.maxPhotos {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    editablePhotos.append(AdminEditablePhoto(guid: cleanGuid, url: urlString))
-                    if primaryPhotoGuid == nil {
-                        primaryPhotoGuid = cleanGuid
-                    }
-                }
-            }
-        } catch {
-            self.error = error.localizedDescription.isEmpty
-                ? "Failed to upload photo. Please try again."
-                : error.localizedDescription
+            guard !guid.isEmpty, !newlyUploadedGuids.contains(guid) else { continue }
+            newlyUploadedGuids.insert(guid)
+            localUploadedThumbnails[guid] = upload.image
+            editablePhotos.append(AdminEditablePhoto(guid: guid, url: "\(base)/\(guid).png"))
+            if primaryPhotoGuid == nil { primaryPhotoGuid = guid }
         }
     }
 
@@ -1902,7 +1790,7 @@ struct AdminScreen: View {
             latitude: latitude,
             longitude: longitude,
             imageFileName: draftPhotos.first?.fileName,
-            isApproved: isApproved,
+            isApproved: isLive,
             createdTimestamp: currentMarker.createdTimestamp,
             distance: currentMarker.distance,
             type: markerType,

@@ -344,7 +344,8 @@ object TestIds {
     const val FEEDBACK_SUBMIT_BUTTON = "feedback_submit_button"
 
     // Admin
-    const val ADMIN_APPROVED_SWITCH = "admin_approved_switch"
+    const val ADMIN_SAVE_PENDING_BUTTON = "admin_save_pending_button"
+    const val ADMIN_MOVE_TO_PENDING_BUTTON = "admin_move_to_pending_button"
     const val ADMIN_SUBMIT_BUTTON = "admin_submit_button"
     const val ADMIN_ERROR_ALERT = "admin_error_alert"
     const val ADMIN_DUPLICATE_CARD = "admin_duplicate_card"

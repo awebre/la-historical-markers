@@ -46,8 +46,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -82,7 +80,6 @@ import com.austinwebre.lahistoricalmarkers.android.components.ConfirmDialog
 import com.austinwebre.lahistoricalmarkers.android.components.CoordinateInputFields
 import com.austinwebre.lahistoricalmarkers.android.components.EditorialKicker
 import com.austinwebre.lahistoricalmarkers.android.components.FormGroup
-import com.austinwebre.lahistoricalmarkers.android.components.FormLabel
 import com.austinwebre.lahistoricalmarkers.android.components.LahmAlert
 import com.austinwebre.lahistoricalmarkers.android.components.LahmButton
 import com.austinwebre.lahistoricalmarkers.android.components.LahmDivider
@@ -180,7 +177,6 @@ fun MergeMarkersScreen(
         mutableStateOf(initialPrimary.description.ifBlank { initialSecondary.description })
     }
     var markerType by remember { mutableStateOf(initialPrimary.type) }
-    var isApproved by remember { mutableStateOf(firstMarker.isApproved || secondMarker.isApproved) }
     var selectedPhotoGuids by remember { mutableStateOf(allPhotos.map { it.entry.guid }.toSet()) }
     var primaryPhotoGuid by remember {
         mutableStateOf(
@@ -308,7 +304,7 @@ fun MergeMarkersScreen(
                 latitude = chosenLat,
                 longitude = chosenLng,
                 type = markerType,
-                isApproved = isApproved,
+                isApproved = firstMarker.isApproved || secondMarker.isApproved,
                 keepPhotoGuids = orderedKept,
                 primaryPhotoGuid = primaryPhotoGuid,
             )
@@ -1020,29 +1016,6 @@ fun MergeMarkersScreen(
                             minHeight = 120.dp,
                             enabled = !isMerging,
                         )
-
-                        Spacer(modifier = Modifier.height(6.dp))
-                        LahmDivider()
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            FormLabel(text = "Approved:")
-                            Switch(
-                                checked = isApproved,
-                                onCheckedChange = { isApproved = it },
-                                enabled = !isMerging,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = palette.onPrimary,
-                                    checkedTrackColor = palette.primary,
-                                    uncheckedThumbColor = palette.textSecondary,
-                                    uncheckedTrackColor = palette.surfaceSecondary,
-                                    uncheckedBorderColor = palette.borderSubtle,
-                                ),
-                            )
-                        }
                     }
                 }
 

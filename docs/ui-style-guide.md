@@ -272,13 +272,13 @@ Pill, 12 semibold, padding 10 x 5 (iOS) or 10 x 4 (Android). The fill is brass a
 | Error                   | Warning `IconBadge`, plus "Failed · Tap to Retry" pill | Warning `IconBadge`, plus "Failed · Retry" pill    |
 | Delete                  | Trash `IconBadge`, top trailing, offset 8 outside      | Same                                               |
 | Carousel                | Height 230 in detail (default 240), radius 14          | Height 190 in detail (default 210), radius 14      |
-| Admin thumbnail         | 78, radius 10                                          | 80, radius 12                                      |
 | Admin cover photo       | 2 `accent` border, plus "Cover" label                  | Same                                               |
 
 **There is no `+ Add` tile in the app now.** The current controls are:
 
 - Submission: a tonal "Add Photos" `LahmButton` (or "Add More Photos" once photos exist) below the thumbnails.
-- Marker detail and admin: a small "Add Photo" pill.
+- Marker editor: the same picker and thumbnails as submission. Saved photos come first in the same grid.
+- Marker detail: a small "Add Photo" pill.
 
 **Guidance:** If a design needs an add tile, treat it as a new component. Use the thumbnail size and radius for the platform, a `surfaceSecondary` fill, the usual 1 border, and a `primary` plus icon. Include it in the design review.
 
@@ -435,7 +435,7 @@ Do not correct these as part of other work. Use the value for your platform.
 | `LahmAlert`                           | Icon, ghost "Dismiss"                                        | No icon, red title, filled "Dismiss"   |
 | Toast in dark mode                    | Dark pill                                                    | Light pill                             |
 | Warning color                         | `#D49A2A` / `#E6B44C`                                        | `#D99B26` / `#E5AE42`                  |
-| Location and approval switches        | Cypress                                                      | `primary`                              |
+| Location switches                     | Cypress                                                      | `primary`                              |
 | Text on dark-mode cypress (GO button) | `lightText`, contrast **2.9**                                | `onGoGreen`, contrast 5.5              |
 | Dark-mode plaque colors               | Lighter (`#56351A`, `#247A44`)                               | Same as light mode                     |
 | Context button                        | Circle                                                       | Radius 18                              |
